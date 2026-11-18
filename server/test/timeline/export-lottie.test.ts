@@ -174,6 +174,28 @@ test("export_lottie converts quadratic contour controls into relative cubic Lott
     }
 });
 
+test("export_lottie assigns separate layers and quadratic tangents to open paths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-open-path-slots-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const row = "S|0|0|L||open|0,0,0,0,15,5;20,0,15,5,20,0|#ff0000|4|round|miter|3|";
+    const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, [`${row}0`, `${row}1`]));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.equal(animation.layers.length, 2);
+        assert.notEqual(animation.layers[0].ind, animation.layers[1].ind);
+        for (const layer of animation.layers) {
+            const path = layer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+            assert.deepEqual(path.o[0], [10, 10 / 3]);
+            assert.deepEqual(path.i[1], [-10 / 3, 10 / 3]);
+        }
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
 test("export_lottie pads changing contour vertex counts per shape slot in both directions", async () => {
     for (const counts of [
         [8, 4],
@@ -205,6 +227,41 @@ test("export_lottie pads changing contour vertex counts per shape slot in both d
             await rm(root, { recursive: true, force: true });
             await rm(called.directory, { recursive: true, force: true });
         }
+    }
+});
+
+test("export_lottie keeps a surviving shape in its original slot when another shape is diagnosed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-diagnostic-slot-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const rows = [
+        "S|0|0|First|16711680|1|10,20;30,20;30,40;10,40",
+        "S|0|1|Second|255|1|50,20;70,20;70,40;50,40",
+        "D|1|First|curve",
+        "S|1|1|Second|255|1|60,20;80,20;80,40;60,40",
+    ];
+    const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const firstPath = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k;
+        const secondPath = animation.layers[1].shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k;
+        assert.deepEqual(firstPath[1].s[0].v, firstPath[0].s[0].v);
+        assert.deepEqual(secondPath[0].s[0].v, [
+            [50, 20],
+            [70, 20],
+            [70, 40],
+            [50, 40],
+        ]);
+        assert.deepEqual(secondPath[1].s[0].v, [
+            [60, 20],
+            [80, 20],
+            [80, 40],
+            [60, 40],
+        ]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
     }
 });
 
@@ -613,7 +670,7 @@ test("export_lottie holds the previous contour when one shape slot changes close
     const flaPath = join(root, "movie.fla");
     const rows = [
         "S|0|0|Topology|16711680|1|10,20;70,20;70,80;10,80",
-        "S|1|0|Topology||open|10,20,25,30;70,80,25,30|#ff0000|4|round|miter|3",
+        "S|1|0|Topology||open|10,20,10,20,25,30;70,80,25,30,70,80|#ff0000|4|round|miter|3|0",
         "S|2|0|Topology|16711680|1|20,20;80,20;80,80;20,80",
     ];
     const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows));
@@ -747,6 +804,22 @@ test("export_lottie rejects an incomplete rectangle record without writing", asy
     }
 });
 
+test("export_lottie rejects six-value points on a closed path", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-closed-six-value-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const row = "S|0|0|Layer%201|16711680|1|0,0,0,0,1,1;1,0,1,1,1,0;1,1,1,0,1,1;0,1,1,1,0,1";
+    const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, [row]));
+    try {
+        assert.equal(called.result.isError, true);
+        assert.match((called.result.content as { text: string }[])[0].text, /Invalid contour vertices at frame 1/);
+        await assert.rejects(readdir(outputDir));
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
 test("export_lottie reports unsupported fill color errors clearly", async () => {
     const root = await mkdtemp(join(tmpdir(), "lottie-invalid-fill-color-"));
     const outputDir = join(root, "out");
@@ -766,7 +839,7 @@ test("export_lottie reports unsupported fill color errors clearly", async () => 
     }
 });
 
-test("export_lottie rejects duplicate shape indexes in one frame", async () => {
+test("export_lottie rejects duplicate shape slots in one frame", async () => {
     const root = await mkdtemp(join(tmpdir(), "lottie-duplicate-shape-"));
     const outputDir = join(root, "out");
     const flaPath = join(root, "movie.fla");
@@ -774,7 +847,7 @@ test("export_lottie rejects duplicate shape indexes in one frame", async () => {
     const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, [row, row]));
     try {
         assert.equal(called.result.isError, true);
-        assert.match((called.result.content as { text: string }[])[0].text, /duplicate shape index 0 at frame 1/);
+        assert.match((called.result.content as { text: string }[])[0].text, /duplicate shape slot 0:0 at frame 1/);
         await assert.rejects(readdir(outputDir));
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -823,6 +896,8 @@ test("export_lottie JSFL extracts without selection or shape-edit calls and rest
  * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
  * @param options.shapePoints Optional contour vertices for geometric fixtures.
  * @param options.contourOpen Whether contour traversal ends rather than closing.
+ * @param options.openPaths Optional open contour edge graphs.
+ * @param options.reverseOpenWalk Whether to reverse open graph walk order.
  * @param options.noFill Whether the contour has no fill.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
@@ -845,6 +920,14 @@ async function runExportLottieJsfl(options: {
     sameLayerSymbolShape?: boolean;
     shapePoints?: [number, number][];
     contourOpen?: boolean;
+    openPaths?: {
+        from: [number, number];
+        to: [number, number];
+        control?: [number, number];
+        controlStart?: [number, number];
+        controlEnd?: [number, number];
+    }[][];
+    reverseOpenWalk?: boolean;
     noFill?: boolean;
     symbols?: {
         name: string;
@@ -878,54 +961,120 @@ async function runExportLottieJsfl(options: {
         id: index + 1,
         getVertex: () => ({ x: point[0], y: point[1] }),
         getNext: () => halfEdges[(index + 1) % halfEdges.length],
-        getEdge: () => ({
-            isLine: 1,
-            stroke: null,
-            ...options.edgeOverrides?.[index],
-            getControl: (point: number) => {
-                const edgeOverride = options.edgeOverrides?.[index];
-                if (point === 1 && edgeOverride?.controlFailure === "throw") {
-                    throw new Error("fixture control read failed");
-                }
-                if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
-                    return { x: Number.NaN, y: Number.NaN };
-                }
-                if (point === 0) {
+        getEdge: () => {
+            const edgeOverride = options.edgeOverrides?.[index];
+            const previous = points[(index + points.length - 1) % points.length];
+            /**
+             * Produces a stable undirected fixture ID for both half-edges.
+             * @param value Endpoint coordinates.
+             * @returns Coordinate key.
+             */
+            const endpointKey = (value: [number, number]) => `${value[0]},${value[1]}`;
+            const currentKey = endpointKey(point);
+            const previousKey = endpointKey(previous);
+            const curveOverride = options.edgeOverrides?.some((entry) => entry.isLine === 0);
+            return {
+                id: currentKey < previousKey ? `${currentKey}|${previousKey}` : `${previousKey}|${currentKey}`,
+                isLine: edgeOverride?.isLine ?? (curveOverride ? 0 : 1),
+                stroke: null,
+                ...edgeOverride,
+                getControl: (point: number) => {
+                    if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                        throw new Error("fixture control read failed");
+                    }
+                    if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                        return { x: Number.NaN, y: Number.NaN };
+                    }
+                    if (point === 0) {
+                        return {
+                            x: edgeOverride?.controlStart?.[0] ?? points[index][0],
+                            y: edgeOverride?.controlStart?.[1] ?? points[index][1],
+                        };
+                    }
+                    if (point === 1) {
+                        return {
+                            x:
+                                edgeOverride?.control?.[0] ??
+                                options.edgeOverrides?.find((entry) => entry.control)?.control?.[0] ??
+                                points[index][0],
+                            y:
+                                edgeOverride?.control?.[1] ??
+                                options.edgeOverrides?.find((entry) => entry.control)?.control?.[1] ??
+                                points[index][1],
+                        };
+                    }
                     return {
-                        x: edgeOverride?.controlStart?.[0] ?? points[index][0],
-                        y: edgeOverride?.controlStart?.[1] ?? points[index][1],
+                        x: edgeOverride?.controlEnd?.[0] ?? previous[0],
+                        y: edgeOverride?.controlEnd?.[1] ?? previous[1],
                     };
-                }
-                if (point === 1) {
-                    return {
-                        x: options.edgeOverrides?.[index]?.control?.[0] ?? points[index][0],
-                        y: options.edgeOverrides?.[index]?.control?.[1] ?? points[index][1],
-                    };
-                }
-                const previous = points[(index + points.length - 1) % points.length];
+                },
+            };
+        },
+    }));
+    const openContours = options.openPaths?.map((path, pathIndex) => {
+        const segments = options.reverseOpenWalk ? [...path].reverse() : path;
+        const directed = [
+            ...segments.map((segment, index) => ({ segment, reverse: false, index })),
+            ...segments.map((segment, index) => ({ segment, reverse: true, index })).reverse(),
+        ];
+        const contourEdges = directed.map(({ segment, reverse, index }, edgeIndex) => ({
+            id: `${pathIndex}-${edgeIndex}`,
+            getVertex: () => {
+                const point = reverse ? segment.from : segment.to;
+                return { x: point[0], y: point[1] };
+            },
+            getNext: () => contourEdges[(edgeIndex + 1) % contourEdges.length],
+            getEdge: () => {
+                const edgeOverride = options.edgeOverrides?.[index] ?? {};
+                const controlStart = segment.controlStart ?? segment.from;
+                const controlEnd = segment.controlEnd ?? segment.to;
+                const start = reverse ? controlEnd : controlStart;
+                const end = reverse ? controlStart : controlEnd;
                 return {
-                    x: edgeOverride?.controlEnd?.[0] ?? previous[0],
-                    y: edgeOverride?.controlEnd?.[1] ?? previous[1],
+                    id: `${pathIndex}-${index}`,
+                    isLine: segment.control ? 0 : 1,
+                    stroke: null,
+                    ...edgeOverride,
+                    getControl: (controlIndex: number) => {
+                        let value = end;
+                        if (controlIndex === 0) {
+                            value = start;
+                        } else if (controlIndex === 1) {
+                            value = segment.control ?? start;
+                        }
+                        return { x: value[0], y: value[1] };
+                    },
                 };
             },
-        }),
-    }));
+        }));
+        return {
+            interior: false,
+            orientation: 0,
+            fill: { style: "noFill" },
+            getHalfEdge: () => contourEdges[0],
+        };
+    });
     const solidContour = {
         interior: !options.contourOpen,
         orientation: options.contourOpen ? 0 : 1,
         fill: options.noFill ? { style: "noFill" } : { style: "solid", color: options.fillColor ?? "#123456" },
         getHalfEdge: () => halfEdges[0],
     };
+    let contours = [
+        { interior: false, fill: { style: "noFill" } },
+        ...(options.interiorNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
+        solidContour,
+        ...(options.duplicateSolid ? [solidContour] : []),
+    ];
+    if (options.contourOpen) {
+        contours = [solidContour];
+    }
+    if (options.openPaths) {
+        contours = openContours ?? [];
+    }
     const shape = {
         elementType: "shape",
-        contours: options.contourOpen
-            ? [solidContour]
-            : [
-                  { interior: false, fill: { style: "noFill" } },
-                  ...(options.interiorNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
-                  solidContour,
-                  ...(options.duplicateSolid ? [solidContour] : []),
-              ],
+        contours,
     };
     const secondShape = {
         ...shape,
@@ -1671,6 +1820,134 @@ test("production export_lottie JSFL diagnoses one-edge curves and unreadable qua
     }
 });
 
+test("production export_lottie JSFL splits open edge graphs into chains", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#ff0000",
+        thickness: 4,
+        capType: "round",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    /**
+     * Runs the extractor for open graph contours with the requested walk order.
+     * @param paths Open contours represented as edge lists.
+     * @param reverseOpenWalk Whether to reverse each contour's edge order.
+     * @param edgeOverrides Per-edge stroke and geometry overrides.
+     * @returns Raw JSFL extraction result.
+     */
+    const run = async (
+        paths: {
+            from: [number, number];
+            to: [number, number];
+            control?: [number, number];
+            controlStart?: [number, number];
+            controlEnd?: [number, number];
+        }[][],
+        reverseOpenWalk = false,
+        edgeOverrides = Array.from({ length: 8 }, () => ({ stroke })),
+    ) =>
+        runExportLottieJsfl({
+            noFill: true,
+            openPaths: paths,
+            reverseOpenWalk,
+            edgeOverrides,
+        });
+    const chain = [
+        { from: [0, 0] as [number, number], to: [10, 0] as [number, number] },
+        { from: [10, 0] as [number, number], to: [20, 0] as [number, number] },
+        { from: [20, 0] as [number, number], to: [30, 0] as [number, number] },
+    ];
+    for (const reverse of [false, true]) {
+        const lineChain = await run([chain], reverse);
+        assert.equal(lineChain.error, undefined);
+        assert.equal((String(lineChain.result).match(/\nS\|0\|/g) ?? []).length, 1);
+        assert.match(
+            String(lineChain.result),
+            /(?:0,0,0,0,0,0;10,0,10,0,10,0;20,0,20,0,20,0;30,0,30,0,30,0|30,0,30,0,30,0;20,0,20,0,20,0;10,0,10,0,10,0;0,0,0,0,0,0)/,
+        );
+        const curveChain = await run(
+            [[chain[0], { from: chain[1].from, to: chain[1].to, control: [15, 5] }, chain[2]]],
+            reverse,
+        );
+        assert.equal(curveChain.error, undefined);
+        assert.match(String(curveChain.result), /15,5/);
+        const branch = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                ],
+            ],
+            reverse,
+        );
+        assert.equal(branch.error, undefined);
+        assert.equal((String(branch.result).match(/\nS\|0\|/g) ?? []).length, 3);
+        const disjoint = await run([[{ from: [0, 0], to: [10, 0] }], [{ from: [20, 0], to: [30, 0] }]], reverse);
+        assert.equal(disjoint.error, undefined);
+        assert.equal((String(disjoint.result).match(/\nS\|0\|/g) ?? []).length, 2);
+        const cycle = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                    { from: [10, 10], to: [0, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.equal(cycle.error, undefined);
+        assert.match(String(cycle.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(cycle.result), /\nS\|/);
+        const tailedCycle = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                    { from: [10, 10], to: [0, 0] },
+                    { from: [0, 0], to: [-10, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(tailedCycle.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(tailedCycle.result), /\nS\|/);
+        const straightCurveLoop = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [0, 0], control: [5, 5] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(straightCurveLoop.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(straightCurveLoop.result), /\nS\|/);
+        const mixedStroke = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0] },
+                ],
+            ],
+            reverse,
+            [{ stroke }, { stroke: { ...stroke, color: "#0000ff" } }],
+        );
+        assert.match(String(mixedStroke.result), /D\|0\|Shapes\|mixed-stroke/);
+        const mismatchedCurve = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0], control: [15, 5], controlStart: [11, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(mismatchedCurve.result), /D\|0\|Shapes\|curve/);
+    }
+});
+
 test("production export_lottie JSFL diagnoses interior noFill and duplicate solids but exports translucent fill", async () => {
     const hole = await runExportLottieJsfl({ interiorNoFill: true });
     assert.equal(hole.error, undefined);
@@ -1713,7 +1990,10 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
     });
     assert.equal(openLine.error, undefined);
     const openLinePayload = String(openLine.result);
-    assert.match(openLinePayload, /S\|0\|0\|Shapes\|\|open\|10,20;70,80\|#ff0000\|4\|square\|miter\|3/);
+    assert.match(
+        openLinePayload,
+        /S\|0\|0\|Shapes\|\|open\|10,20,10,20,10,20;70,80,70,80,70,80\|#ff0000\|4\|square\|miter\|3\|0/,
+    );
 
     const emptyNoFill = await runExportLottieJsfl({ noFill: true });
     assert.equal(emptyNoFill.error, undefined);
@@ -1730,7 +2010,7 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
     });
     assert.equal(openCurve.error, undefined);
     const openCurvePayload = String(openCurve.result);
-    assert.match(openCurvePayload, /S\|0\|0\|Shapes\|\|open\|10,20,25,30/);
+    assert.match(openCurvePayload, /S\|0\|0\|Shapes\|\|open\|10,20,10,20,25,30;70,80,25,30,70,80/);
 
     const reverseCurveTraversal = await runExportLottieJsfl({
         noFill: true,
@@ -1751,7 +2031,7 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
         ],
     });
     assert.equal(reverseCurveTraversal.error, undefined);
-    assert.match(String(reverseCurveTraversal.result), /S\|0\|0\|Shapes\|\|open\|70,80,25,30/);
+    assert.match(String(reverseCurveTraversal.result), /S\|0\|0\|Shapes\|\|open\|.*25,30,.*\|0/);
 
     const root = await mkdtemp(join(tmpdir(), "lottie-open-line-"));
     const outputDir = join(root, "out");

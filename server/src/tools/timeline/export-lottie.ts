@@ -38,6 +38,7 @@ type ExportShape = {
     inTangents: [number, number][];
     outTangents: [number, number][];
 };
+type ExportFrame = Record<string, ExportShape | undefined>;
 type LottieDiagnostic = { frame: number; layer: string; kind: string };
 
 /**
@@ -127,7 +128,7 @@ function parseExtraction(
     totalFrameCount: number;
     startFrameIndex: number;
     endFrameIndex: number;
-    frames: ExportShape[][];
+    frames: ExportFrame[];
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
@@ -179,7 +180,7 @@ function parseExtraction(
     if (endFrameIndex - startFrameIndex + 1 > MAX_FRAMES) {
         throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
     }
-    const frames: ExportShape[][] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => []);
+    const frames: ExportFrame[] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => ({}));
     const diagnostics: LottieDiagnostic[] = [];
     for (const row of rows) {
         const fields = row.split("|");
@@ -216,6 +217,7 @@ function parseExtraction(
                 joinText,
                 miterText,
             ] = fields;
+            const pathIndexText = fields[12];
             let layer: string;
             try {
                 layer = decodeURIComponent(rawLayer ?? "");
@@ -223,9 +225,12 @@ function parseExtraction(
                 throw new Error("Animate returned invalid encoded layer metadata.");
             }
             const shapeIndex = Number(shapeIndexText);
+            const pathIndex = pathIndexText === undefined ? 0 : Number(pathIndexText);
             if (
                 !Number.isInteger(shapeIndex) ||
                 shapeIndex < 0 ||
+                !Number.isInteger(pathIndex) ||
+                pathIndex < 0 ||
                 fill === undefined ||
                 orientation === undefined ||
                 rawPoints === undefined
@@ -239,9 +244,6 @@ function parseExtraction(
             const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
             const curved = points.some((point) => point.length === 4);
             let invalidPointCount = points.length < 2;
-            if (!closed) {
-                invalidPointCount = points.length !== 2;
-            }
             if (closed && !curved) {
                 invalidPointCount = points.length !== 4;
             }
@@ -249,36 +251,30 @@ function parseExtraction(
                 invalidPointCount ||
                 points.some(
                     (point) =>
-                        (point.length !== 2 && point.length !== 4) ||
+                        (closed ? point.length !== 2 && point.length !== 4 : point.length !== 6) ||
                         point.some((coordinate) => !Number.isFinite(coordinate)),
                 )
             ) {
                 throw new Error(`Invalid contour vertices at frame ${absoluteFrame + 1}.`);
             }
             const vertices = points.map(([x, y]) => [x, y] as [number, number]);
-            const openCurve = !closed ? points.find((point) => point.length === 4) : undefined;
-            const inTangents = points.map((point, index): [number, number] => {
-                if (!closed && index === 0) {
-                    return [0, 0];
-                }
-                if (!closed && index === 1 && openCurve) {
-                    return toward(point, openCurve);
+            const inTangents = points.map((point): [number, number] => {
+                if (!closed) {
+                    return toward(point, [point[0], point[1], point[2], point[3]]);
                 }
                 return point.length === 4 ? toward(point, point) : [0, 0];
             });
             const outTangents = points.map((point, index): [number, number] => {
-                if (!closed && index === points.length - 1) {
-                    return [0, 0];
-                }
-                if (!closed && index === 0 && openCurve) {
-                    return toward(point, openCurve);
+                if (!closed) {
+                    return toward(point, [point[0], point[1], point[4], point[5]]);
                 }
                 const next = points[(index + 1) % points.length];
                 return next.length === 4 ? toward(point, next) : [0, 0];
             });
             const localFrame = absoluteFrame - startFrameIndex;
-            if (frames[localFrame][shapeIndex]) {
-                throw new Error(`Animate returned duplicate shape index ${shapeIndex} at frame ${absoluteFrame + 1}.`);
+            const slot = `${shapeIndex}:${pathIndex}`;
+            if (frames[localFrame][slot]) {
+                throw new Error(`Animate returned duplicate shape slot ${slot} at frame ${absoluteFrame + 1}.`);
             }
             const shape: ExportShape = {
                 layer,
@@ -312,7 +308,7 @@ function parseExtraction(
                     miterLimit,
                 };
             }
-            frames[localFrame][shapeIndex] = shape;
+            frames[localFrame][slot] = shape;
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -363,10 +359,17 @@ function pathShape(frame: ExportShape, vertexCount: number) {
  */
 function convertExtraction(input: ReturnType<typeof parseExtraction>) {
     const frameCount = input.frames.length;
-    const shapeCount = Math.max(0, ...input.frames.map((frame) => frame.length));
+    const shapeSlots = [...new Set(input.frames.flatMap((frame) => Object.keys(frame)))]
+        .map((key) => {
+            const [shapeIndex, pathIndex] = key.split(":").map(Number);
+            return { key, shapeIndex, pathIndex };
+        })
+        .sort((a, b) => a.shapeIndex - b.shapeIndex || a.pathIndex - b.pathIndex);
+    const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
+    let nextExtraLayerIndex = maxShapeIndex + 2;
     const layers = [];
-    for (let shapeIndex = 0; shapeIndex < shapeCount; shapeIndex++) {
-        const shapeFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[shapeIndex]);
+    for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
+        const shapeFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[slot]);
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
             let strokeStyle: string | undefined;
@@ -454,7 +457,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             );
             layers.push({
                 ddd: 0,
-                ind: shapeIndex + 1,
+                ind: pathIndex === 0 ? shapeIndex + 1 : nextExtraLayerIndex++,
                 ty: 4,
                 nm: "Rectangle",
                 sr: 1,
@@ -540,7 +543,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Single-contour paths with optional solid fills and uniform solid strokes (including alpha) are exported; single-edge open lines (straight or one curve) use none/round/square caps, and closed curved paths use exact quadratic-to-cubic conversion. One level of Graphic/MovieClip symbols with similarity transforms is supported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Holes, multiple contours and non-similarity symbol transforms remain unsupported. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Single-contour paths with optional solid fills and uniform solid strokes (including alpha) are exported; open chains, branches and disjoint subpaths are split into capped open paths, and closed curved paths use exact quadratic-to-cubic conversion. One level of Graphic/MovieClip symbols with similarity transforms is supported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Holes, cycles within open paths, and non-similarity symbol transforms remain unsupported. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",

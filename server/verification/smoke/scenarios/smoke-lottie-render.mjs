@@ -73,6 +73,20 @@ function requireToolSuccess(result, operation) {
     return result.structuredContent;
 }
 
+/** Builds expected diagnostics from the persistent unsupported symbol fixtures.
+ * @param startFrame First exported frame, 1-based.
+ * @param frameCount Number of frames in the export range.
+ * @returns Expected diagnostics in export order.
+ */
+function expectedPersistentSymbolDiagnostics(startFrame, frameCount) {
+    return Array.from({ length: frameCount }, (_, index) => [
+        { frame: startFrame + index, layer: "smoke_nested", kind: "nested-symbol" },
+        { frame: startFrame + index, layer: "smoke_matrix_degenerate", kind: "matrix" },
+        { frame: startFrame + index, layer: "smoke_inner_text", kind: "text" },
+        { frame: startFrame + index, layer: "smoke_color_effect", kind: "color-effect" },
+    ]).flat();
+}
+
 /** Runs JSFL through the smoke client's run_jsfl tool.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param code JSFL source.
@@ -464,6 +478,61 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
             }
             readbacks.push("open-curve\\t" + left + "\\t" + top + "\\t" + controlX + "," + controlY);
         }
+        /** Reads all half-edges and uniform stroke values for an open graph fixture.
+         * @param layerIndex Timeline layer containing the fixture.
+         * @param tag Readback tag.
+         * @param expectedEdges Expected unique edge count.
+         * @param expectedCurvedEdges Expected unique curved-edge count.
+         * @returns Nothing.
+         */
+        function readOpenGraph(layerIndex, tag, expectedEdges, expectedCurvedEdges) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT + 5}].elements, shape = elements && elements[0];
+            if (tag === "open-branch") elements = timeline.layers[layerIndex].frames[${FRAME_COUNT + 6}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing open graph fixture: " + tag);
+            var rawShape = shape.contours ? shape : shape.shape;
+            if (rawShape.contours.length !== 1) throw new Error("Open graph must have one contour: " + tag);
+            var contour = rawShape.contours[0], edge = contour.getHalfEdge(), firstId = edge && edge.id, guard = 0;
+            var halfEdges = 0, curvedEdges = 0, strokeValues = {}, geometries = {};
+            if (!contour || contour.interior || contour.orientation === 1 || contour.orientation === -1) {
+                throw new Error("Open graph must read back as a non-interior contour: " + tag);
+            }
+            while (edge && guard++ < 64) {
+                var info = edge.getEdge(), points = [];
+                if (!info) throw new Error("Open graph edge is unreadable: " + tag);
+                for (var controlIndex = 0; controlIndex < 3; controlIndex++) {
+                    var point = info.getControl(controlIndex);
+                    points.push([Number(point.x), Number(point.y)]);
+                }
+                var start = points[0], end = points[2];
+                var endpointA = start[0] + "," + start[1], endpointB = end[0] + "," + end[1];
+                var geometry = endpointA < endpointB ? endpointA + "|" + endpointB : endpointB + "|" + endpointA;
+                if (info.isLine === 0) {
+                    curvedEdges++;
+                    geometry += "|" + points[1][0] + "," + points[1][1];
+                }
+                geometries["$" + geometry] = true;
+                var strokeInfo = info.stroke;
+                if (!strokeInfo || strokeInfo.style !== "solid") throw new Error("Open graph stroke is not solid: " + tag);
+                strokeValues["$" + strokeInfo.color + ":" + strokeInfo.thickness + ":" + strokeInfo.capType] = true;
+                halfEdges++;
+                edge = edge.getNext();
+                if (edge && String(edge.id) === String(firstId)) break;
+            }
+            var geometryCount = 0, curvedCount = 0, geometryKey;
+            for (geometryKey in geometries) if (geometries.hasOwnProperty(geometryKey)) {
+                geometryCount++;
+                if (geometryKey.indexOf("|") !== geometryKey.lastIndexOf("|")) curvedCount++;
+            }
+            var strokeCount = 0;
+            for (var strokeKey in strokeValues) if (strokeValues.hasOwnProperty(strokeKey)) strokeCount++;
+            if (!edge || String(edge.id) !== String(firstId) || halfEdges !== expectedEdges * 2 ||
+                geometryCount !== expectedEdges || curvedCount !== expectedCurvedEdges || strokeCount !== 1 ||
+                String(strokeKey).indexOf("#FF0000:8:round") < 0) {
+                throw new Error("Open graph readback mismatch: " + tag + " edges=" + geometryCount +
+                    " curved=" + curvedCount + " halfEdges=" + halfEdges);
+            }
+            readbacks.push(tag + "\\t" + geometryCount + "\\t" + curvedCount + "\\t" + halfEdges);
+        }
         function readStrokeOnlyRectangle(layerIndex) {
             var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0];
             if (!shape) throw new Error("Missing no-fill rectangle");
@@ -559,6 +628,33 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
             doc.selection = timeline.layers[reverseLayer].frames[${FRAME_COUNT + 4}].elements;
             doc.setCustomStroke(stroke);
             doc.selectNone();
+            configureStroke("miter", 8, 3);
+            stroke.color = "#FF0000"; stroke.capType = "round"; doc.setCustomStroke(stroke);
+            for (var clearChainLayer = 0; clearChainLayer < timeline.layers.length; clearChainLayer++) {
+                timeline.currentLayer = clearChainLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 5});
+            }
+            timeline.currentFrame = ${FRAME_COUNT + 5};
+            var chainLayer = timeline.addNewLayer("lottie_open_chain_curve", "normal", true);
+            timeline.currentLayer = chainLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 5}); timeline.currentFrame = ${FRAME_COUNT + 5};
+            var chainPath = fl.drawingLayer.newPath();
+            chainPath.addCurve(120, 180, 150, 210, 180, 180);
+            chainPath.makeShape(true, false);
+            doc.selection = timeline.layers[chainLayer].frames[${FRAME_COUNT + 5}].elements;
+            doc.setCustomStroke(stroke); doc.selectNone();
+            doc.addNewLine({x: 180, y: 180}, {x: 250, y: 180});
+            doc.addNewLine({x: 250, y: 180}, {x: 320, y: 210});
+            readOpenGraph(chainLayer, "open-chain", 3, 1);
+            for (var clearBranchLayer = 0; clearBranchLayer < timeline.layers.length; clearBranchLayer++) {
+                timeline.currentLayer = clearBranchLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 6});
+            }
+            timeline.currentFrame = ${FRAME_COUNT + 6};
+            var branchLayer = timeline.addNewLayer("lottie_open_branch", "normal", true);
+            timeline.currentLayer = branchLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 6}); timeline.currentFrame = ${FRAME_COUNT + 6};
+            // Use three endpoint-to-junction segments; a line passing through the junction is split into two edges.
+            doc.addNewLine({x: 410, y: 170}, {x: 380, y: 170});
+            doc.addNewLine({x: 410, y: 170}, {x: 440, y: 170});
+            doc.addNewLine({x: 410, y: 170}, {x: 410, y: 220});
+            readOpenGraph(branchLayer, "open-branch", 3, 0);
         } catch (error) {
             operationError = String(error);
         } finally {
@@ -622,12 +718,18 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
     const curveRow = rows.find((line) => line.startsWith("open-curve\t"));
     assert.ok(curveRow, "Animate open-curve readback is missing");
     const [, curveLeft, curveTop, curveControl] = curveRow.split("\t");
+    const openChainRow = rows.find((line) => line.startsWith("open-chain\t"));
+    const openBranchRow = rows.find((line) => line.startsWith("open-branch\t"));
+    assert.deepEqual(openChainRow?.split("\t").slice(1), ["3", "1", "6"]);
+    assert.deepEqual(openBranchRow?.split("\t").slice(1), ["3", "0", "6"]);
     return {
         joins,
         alpha: { left: 450, top: 20, color: alphaColors[0] },
         closedNoFill: { left: 35, top: 280 },
         openCaps: capFixtures,
         openCurve: { left: Number(curveLeft), top: Number(curveTop), control: curveControl },
+        openChain: { left: 120, top: 140, right: 320, bottom: 220, frame: FRAME_COUNT + 5 },
+        openBranch: { left: 380, top: 160, right: 440, bottom: 230, frame: FRAME_COUNT + 6 },
     };
 }
 
@@ -801,6 +903,86 @@ async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, brows
                 region: alphaRegion,
             },
         };
+    } finally {
+        await browser?.close();
+    }
+}
+
+/** Compares an isolated open-graph stroke against lottie-web by red-pixel coverage.
+ * @param runJsfl Wrapped run_jsfl tool handler.
+ * @param pathURI Exact disposable document URI.
+ * @param animation Single-frame Lottie animation.
+ * @param playerBytes Pinned local lottie-web bundle.
+ * @param browserPath Local Chrome executable.
+ * @param fixture Open graph frame and comparison bounds.
+ * @param tag Evidence filename and diagnostic label.
+ * @returns Animate/Lottie red-pixel counts and image paths.
+ */
+async function compareOpenGraphRender(runJsfl, pathURI, animation, playerBytes, browserPath, fixture, tag) {
+    const referencePath = join(animatePngDir, `${tag}-animate.png`);
+    const referenceURI = pathToFileURL(referencePath).href;
+    const capture = await runValue(
+        runJsfl,
+        `(function(){var doc=fl.getDocumentDOM();if(!doc||doc.pathURI!==${JSON.stringify(pathURI)})throw new Error("Unexpected document before open graph PNG capture");var timeline=doc.getTimeline(),oldFrame=timeline.currentFrame;try{timeline.currentFrame=${fixture.frame};if(!doc.exportPNG(${JSON.stringify(referenceURI)},true,true)||!FLfile.exists(${JSON.stringify(referenceURI)}))throw new Error("Open graph reference PNG export failed");return true}finally{timeline.currentFrame=oldFrame}})()`,
+        `capture Animate ${tag} PNG`,
+    );
+    assert.equal(capture, true);
+    let browser;
+    try {
+        browser = await chromium.launch({ headless: true, executablePath: browserPath });
+        const page = await browser.newPage({
+            viewport: { width: animation.w, height: animation.h },
+            deviceScaleFactor: 1,
+        });
+        await page.setContent(
+            `<div id="stage" style="width:${animation.w}px;height:${animation.h}px;background:white"></div>`,
+        );
+        await page.addScriptTag({ content: playerBytes.toString("utf8") });
+        await page.evaluate((data) => {
+            const instance = globalThis.lottie.loadAnimation({
+                container: globalThis.document.getElementById("stage"),
+                renderer: "svg",
+                loop: false,
+                autoplay: false,
+                animationData: data,
+            });
+            globalThis.__openGraphLottie = instance;
+        }, animation);
+        await page.waitForFunction(() => globalThis.__openGraphLottie?.isLoaded, undefined, { timeout: 10000 });
+        await page.evaluate(() => globalThis.__openGraphLottie.goToAndStop(0, true));
+        const renderedPath = join(renderedDir, `${tag}-lottie.png`);
+        const rendered = PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
+        await writeFile(renderedPath, PNG.sync.write(rendered));
+        const expected = PNG.sync.read(await readFile(referencePath));
+        /** Counts red pixels inside the fixture's bounding box.
+         * @param png Decoded image.
+         * @returns Number of red pixels.
+         */
+        const countRedPixels = (png) => {
+            let count = 0;
+            for (let y = fixture.top; y <= fixture.bottom; y++) {
+                for (let x = fixture.left; x <= fixture.right; x++) {
+                    const offset = (y * png.width + x) * 4;
+                    if (
+                        png.data[offset] > 150 &&
+                        png.data[offset + 1] < 100 &&
+                        png.data[offset + 2] < 100 &&
+                        png.data[offset + 3] > 0
+                    ) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        };
+        const animateRedPixels = countRedPixels(expected);
+        const lottieRedPixels = countRedPixels(rendered);
+        assert.ok(animateRedPixels > 0 && lottieRedPixels > 0, `${tag} red stroke missing in Animate or lottie-web`);
+        assert.ok(
+            Math.abs(animateRedPixels - lottieRedPixels) <= Math.max(20, animateRedPixels * 0.2),
+            `${tag} stroke pixel counts differ: Animate=${animateRedPixels}, Lottie=${lottieRedPixels}`,
+        );
+        return { tag, animateRedPixels, lottieRedPixels, animatePng: referencePath, lottiePng: renderedPath };
     } finally {
         await browser?.close();
     }
@@ -985,12 +1167,7 @@ try {
     assert.equal(exported.width, WIDTH);
     assert.equal(exported.height, HEIGHT);
     assert.equal(exported.frameRate, FRAME_RATE);
-    const expectedSymbolDiagnostics = Array.from({ length: FRAME_COUNT }, (_, frameIndex) => [
-        { frame: frameIndex + 1, layer: "smoke_color_effect", kind: "color-effect" },
-        { frame: frameIndex + 1, layer: "smoke_matrix_degenerate", kind: "matrix" },
-        { frame: frameIndex + 1, layer: "smoke_inner_text", kind: "text" },
-        { frame: frameIndex + 1, layer: "smoke_nested", kind: "nested-symbol" },
-    ]).flat();
+    const expectedSymbolDiagnostics = expectedPersistentSymbolDiagnostics(1, FRAME_COUNT);
     for (const diagnostic of expectedSymbolDiagnostics) {
         assert.ok(
             exported.diagnostics.some(
@@ -1030,7 +1207,7 @@ try {
         await runExportLottie({ outputDir: lottieDir, startFrame: FRAME_COUNT + 1, endFrame: FRAME_COUNT + 3 }),
         "export_lottie stroked rectangle via execute_write",
     );
-    assert.deepEqual(strokeExport.diagnostics, []);
+    assert.deepEqual(strokeExport.diagnostics, expectedPersistentSymbolDiagnostics(FRAME_COUNT + 1, 3));
     const strokeAnimation = JSON.parse(await readFile(strokeExport.path, "utf8"));
     for (const { join, left, top } of strokeFixtures.joins) {
         assert.ok(
@@ -1074,7 +1251,7 @@ try {
         }),
         "export_lottie open curve via execute_write",
     );
-    assert.deepEqual(curveExport.diagnostics, []);
+    assert.deepEqual(curveExport.diagnostics, expectedPersistentSymbolDiagnostics(FRAME_COUNT + 4, 1));
     const curveAnimation = JSON.parse(await readFile(curveExport.path, "utf8"));
     const reverseExport = requireToolSuccess(
         await runExportLottie({
@@ -1084,7 +1261,7 @@ try {
         }),
         "export_lottie reversed open curve via execute_write",
     );
-    assert.deepEqual(reverseExport.diagnostics, []);
+    assert.deepEqual(reverseExport.diagnostics, expectedPersistentSymbolDiagnostics(FRAME_COUNT + 5, 1));
     const reverseAnimation = JSON.parse(await readFile(reverseExport.path, "utf8"));
     for (const [animationData, left, top, control] of [
         [curveAnimation, 440, 180, [480, 245]],
@@ -1123,6 +1300,57 @@ try {
     );
     assert.ok(openCurveLayer?.shapes.some(({ ty }) => ty === "st"));
     assert.ok(!openCurveLayer?.shapes.some(({ ty }) => ty === "fl"));
+    const graphFixtures = [];
+    for (const fixture of [strokeFixtures.openChain, strokeFixtures.openBranch]) {
+        const tag = fixture === strokeFixtures.openChain ? "open-chain" : "open-branch";
+        const graphExport = requireToolSuccess(
+            await runExportLottie({
+                outputDir: join(lottieDir, tag),
+                startFrame: fixture.frame + 1,
+                endFrame: fixture.frame + 1,
+            }),
+            `export_lottie ${tag} via execute_write`,
+        );
+        assert.deepEqual(graphExport.diagnostics, [], `${tag} exports without diagnostics`);
+        const graphAnimation = JSON.parse(await readFile(graphExport.path, "utf8"));
+        const graphPaths = graphAnimation.layers.map((layer) => ({
+            layer,
+            path: layer.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0],
+        }));
+        assert.ok(
+            graphPaths.every(({ path }) => path?.c === false),
+            `${tag} paths remain open`,
+        );
+        assert.ok(graphPaths.every(({ layer }) => layer.shapes.some(({ ty }) => ty === "st")));
+        assert.ok(graphPaths.every(({ layer }) => !layer.shapes.some(({ ty }) => ty === "fl")));
+        if (tag === "open-chain") {
+            assert.equal(graphPaths.length, 1, "curve-and-line chain exports as one continuous path");
+            assert.equal(graphPaths[0].path.v.length, 4, "three-edge chain has four vertices");
+            assert.ok(
+                graphPaths[0].path.i.some(([x, y]) => x !== 0 || y !== 0) &&
+                    graphPaths[0].path.o.some(([x, y]) => x !== 0 || y !== 0),
+                "the quadratic segment exports incoming and outgoing tangents",
+            );
+        } else {
+            assert.equal(graphPaths.length, 3, "T junction exports one open path for each branch chain");
+            assert.ok(graphPaths.every(({ path }) => path.v.length === 2));
+        }
+        graphFixtures.push(
+            await compareOpenGraphRender(
+                runJsfl,
+                document.pathURI,
+                graphAnimation,
+                browserMetadata.playerBytes,
+                browserMetadata.browserPath,
+                fixture,
+                tag,
+            ),
+        );
+    }
+    await writeFile(
+        join(outputDir, "open-graph-render-comparison.json"),
+        `${JSON.stringify(graphFixtures, null, 2)}\n`,
+    );
     const strokeBand = await compareStrokeBand(
         runJsfl,
         document.pathURI,

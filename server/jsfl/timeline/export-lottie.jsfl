@@ -36,24 +36,278 @@
         throw new Error("Lottie export is limited to 240 frames per call.");
     }
     /**
-     * Checks whether an open curve's endpoints match its current and previous vertices in either order.
-     * @param curve Curve record containing start and end coordinates.
-     * @param point Current contour vertex.
-     * @param previousPoint Previous contour vertex.
-     * @returns Whether the endpoint pair matches.
+     * Reads normalized stroke metadata from one edge.
+     * @param edgeInfo Animate edge.
+     * @returns Stroke metadata, or null when the edge has no stroke.
      */
-    function openCurveMatchesEndpoints(curve, point, previousPoint) {
-        return (
-            curve[1] === point[0] &&
-            curve[2] === point[1] &&
-            curve[3] === previousPoint[0] &&
-            curve[4] === previousPoint[1]
-        ) || (
-            curve[1] === previousPoint[0] &&
-            curve[2] === previousPoint[1] &&
-            curve[3] === point[0] &&
-            curve[4] === point[1]
-        );
+    function readEdgeStroke(edgeInfo) {
+        var currentStroke = edgeInfo.stroke;
+        if (!currentStroke || currentStroke.style === "noStroke") {
+            return null;
+        }
+        var thickness = Number(currentStroke.thickness);
+        var miterLimit = Number(currentStroke.miterLimit);
+        return {
+            style: String(currentStroke.style),
+            color: String(currentStroke.color).toLowerCase(),
+            thickness: thickness,
+            thicknessText: String(thickness),
+            capType: String(currentStroke.capType),
+            joinType: String(currentStroke.joinType),
+            miterLimit: miterLimit,
+            miterLimitText: String(miterLimit),
+            alpha: currentStroke.alpha,
+            alphaText: String(currentStroke.alpha)
+        };
+    }
+
+    /**
+     * Validates edge stroke coverage, uniformity and supported metadata.
+     * @param edgeStrokes Stroke metadata read from contour half-edges.
+     * @param edgeCount Number of traversed half-edges.
+     * @returns The shared stroke, or an unsupported kind.
+     */
+    function readUniformStroke(edgeStrokes, edgeCount) {
+        if (!edgeStrokes.length) {
+            return { stroke: null };
+        }
+        if (edgeStrokes.length !== edgeCount) {
+            return { kind: "mixed-stroke" };
+        }
+        var firstStroke = edgeStrokes[0];
+        for (var strokeIndex = 1; strokeIndex < edgeStrokes.length; strokeIndex++) {
+            var comparedStroke = edgeStrokes[strokeIndex];
+            if (
+                firstStroke.style !== comparedStroke.style ||
+                firstStroke.color !== comparedStroke.color ||
+                firstStroke.thicknessText !== comparedStroke.thicknessText ||
+                firstStroke.capType !== comparedStroke.capType ||
+                firstStroke.joinType !== comparedStroke.joinType ||
+                firstStroke.miterLimitText !== comparedStroke.miterLimitText ||
+                firstStroke.alphaText !== comparedStroke.alphaText
+            ) {
+                return { kind: "mixed-stroke" };
+            }
+        }
+        if (firstStroke.style !== "solid") {
+            return { kind: "non-solid-stroke" };
+        }
+        if (firstStroke.alpha !== undefined && Number(firstStroke.alpha) !== 100 && Number(firstStroke.alpha) !== 1) {
+            return { kind: "non-opaque-stroke" };
+        }
+        if (
+            !isFinite(firstStroke.thickness) ||
+            firstStroke.thickness <= 0 ||
+            (firstStroke.capType !== "none" && firstStroke.capType !== "round" && firstStroke.capType !== "square") ||
+            (firstStroke.joinType !== "miter" && firstStroke.joinType !== "round" && firstStroke.joinType !== "bevel") ||
+            !isFinite(firstStroke.miterLimit) ||
+            firstStroke.miterLimit <= 0
+        ) {
+            return { kind: "non-solid-stroke" };
+        }
+        return {
+            stroke: {
+                color: firstStroke.color,
+                thickness: firstStroke.thickness,
+                capType: firstStroke.capType,
+                joinType: firstStroke.joinType,
+                miterLimit: firstStroke.miterLimit
+            }
+        };
+    }
+
+    /**
+     * Reconstructs open contours as chains split at branch vertices.
+     * @param contours Animate open contours.
+     * @returns Extracted paths or an unsupported kind.
+     */
+    function readOpenContours(contours) {
+        var edges = [];
+        var edgeIndexes = {};
+        var vertices = {};
+        var edgeStrokes = [];
+        var halfEdgeCount = 0;
+        for (var contourIndex = 0; contourIndex < contours.length; contourIndex++) {
+            var contour = contours[contourIndex];
+            var halfEdge;
+            try {
+                halfEdge = contour.getHalfEdge();
+            } catch (error) {
+                return { kind: "open-contour" };
+            }
+            if (!halfEdge || typeof halfEdge.getNext !== "function" || typeof halfEdge.getVertex !== "function") {
+                return { kind: "open-contour" };
+            }
+            var firstId = halfEdge.id;
+            var currentId = null;
+            var guard = 0;
+            while (String(currentId) !== String(firstId)) {
+                var info;
+                var vertex;
+                try {
+                    info = halfEdge.getEdge();
+                    vertex = halfEdge.getVertex();
+                } catch (error) {
+                    return { kind: "open-contour" };
+                }
+                if (!info || info.id === undefined || !vertex || !isFinite(vertex.x) || !isFinite(vertex.y)) {
+                    return { kind: "open-contour" };
+                }
+                var start;
+                var control;
+                var end;
+                try {
+                    start = info.getControl(0);
+                    control = info.getControl(1);
+                    end = info.getControl(2);
+                } catch (error) {
+                    return { kind: info.isLine === 0 ? "curve" : "open-contour" };
+                }
+                if (
+                    !start || !control || !end ||
+                    !isFinite(start.x) || !isFinite(start.y) ||
+                    !isFinite(control.x) || !isFinite(control.y) ||
+                    !isFinite(end.x) || !isFinite(end.y)
+                ) {
+                    return { kind: info.isLine === 0 ? "curve" : "open-contour" };
+                }
+                var a = [Number(start.x), Number(start.y)];
+                var b = [Number(end.x), Number(end.y)];
+                var c = [Number(control.x), Number(control.y)];
+                var curved = info.isLine === 0;
+                var keyA = "$" + a[0] + "," + a[1];
+                var keyB = "$" + b[0] + "," + b[1];
+                var vertexKey = "$" + Number(vertex.x) + "," + Number(vertex.y);
+                if (vertexKey !== keyA && vertexKey !== keyB) {
+                    return { kind: curved ? "curve" : "open-contour" };
+                }
+                vertices[keyA] = a;
+                vertices[keyB] = b;
+                var edgeKey = "$" + info.id;
+                var edgeIndex = edgeIndexes[edgeKey];
+                if (edgeIndex === undefined) {
+                    edgeIndex = edges.length;
+                    edgeIndexes[edgeKey] = edgeIndex;
+                    edges.push({
+                        a: a,
+                        b: b,
+                        keyA: keyA,
+                        keyB: keyB,
+                        control: c,
+                        curved: curved,
+                        seenA: false,
+                        seenB: false,
+                        halfEdges: 0
+                    });
+                }
+                var graphEdge = edges[edgeIndex];
+                if (
+                    graphEdge.curved !== curved ||
+                    !((graphEdge.keyA === keyA && graphEdge.keyB === keyB) ||
+                        (graphEdge.keyA === keyB && graphEdge.keyB === keyA)) ||
+                    (curved && (graphEdge.control[0] !== c[0] || graphEdge.control[1] !== c[1]))
+                ) {
+                    return { kind: curved || graphEdge.curved ? "curve" : "open-contour" };
+                }
+                if (vertexKey === graphEdge.keyA) {
+                    graphEdge.seenA = true;
+                } else {
+                    graphEdge.seenB = true;
+                }
+                graphEdge.halfEdges++;
+                halfEdgeCount++;
+                var edgeStroke = readEdgeStroke(info);
+                if (edgeStroke) {
+                    edgeStrokes.push(edgeStroke);
+                }
+                try {
+                    halfEdge = halfEdge.getNext();
+                } catch (error) {
+                    return { kind: "open-contour" };
+                }
+                currentId = halfEdge && halfEdge.id;
+                if (!halfEdge || currentId === undefined || ++guard > 4096) {
+                    return { kind: guard > 4096 ? "too-many-edges" : "open-contour" };
+                }
+            }
+        }
+        var vertexCount = 0;
+        for (var vertexKey in vertices) {
+            if (vertices.hasOwnProperty(vertexKey)) {
+                vertexCount++;
+            }
+        }
+        if (edges.length + contours.length !== vertexCount) {
+            return { kind: "open-contour" };
+        }
+        for (var edgeCheck = 0; edgeCheck < edges.length; edgeCheck++) {
+            if (!edges[edgeCheck].seenA || !edges[edgeCheck].seenB || edges[edgeCheck].halfEdges !== 2) {
+                return { kind: edges[edgeCheck].curved ? "curve" : "open-contour" };
+            }
+        }
+        var strokeResult = readUniformStroke(edgeStrokes, halfEdgeCount);
+        if (strokeResult.kind) {
+            return { kind: strokeResult.kind };
+        }
+        if (!strokeResult.stroke) {
+            return { skip: true };
+        }
+        var stroke = strokeResult.stroke;
+        var adjacency = {};
+        for (var edgeIndex = 0; edgeIndex < edges.length; edgeIndex++) {
+            var item = edges[edgeIndex];
+            (adjacency[item.keyA] || (adjacency[item.keyA] = [])).push(edgeIndex);
+            (adjacency[item.keyB] || (adjacency[item.keyB] = [])).push(edgeIndex);
+        }
+        var visited = {};
+        var paths = [];
+        for (var branchVertexKey in adjacency) {
+            if (!adjacency.hasOwnProperty(branchVertexKey) || adjacency[branchVertexKey].length === 2) {
+                continue;
+            }
+            for (var branchEdgeIndex = 0; branchEdgeIndex < adjacency[branchVertexKey].length; branchEdgeIndex++) {
+                var chain = [];
+                var fromKey = branchVertexKey;
+                var nextEdgeIndex = adjacency[branchVertexKey][branchEdgeIndex];
+                while (!visited["$" + nextEdgeIndex]) {
+                    visited["$" + nextEdgeIndex] = true;
+                    var chainEdge = edges[nextEdgeIndex];
+                    var toKey = chainEdge.keyA === fromKey ? chainEdge.keyB : chainEdge.keyA;
+                    chain.push({ edge: chainEdge, from: fromKey, to: toKey });
+                    fromKey = toKey;
+                    if (adjacency[fromKey].length !== 2) {
+                        break;
+                    }
+                    var pair = adjacency[fromKey];
+                    nextEdgeIndex = pair[0] === nextEdgeIndex ? pair[1] : pair[0];
+                }
+                if (chain.length) {
+                    var startPoint = vertices[chain[0].from];
+                    var points = [[startPoint[0], startPoint[1], startPoint[0], startPoint[1], startPoint[0], startPoint[1]]];
+                    for (var chainIndex = 0; chainIndex < chain.length; chainIndex++) {
+                        var segment = chain[chainIndex];
+                        var segmentEdge = segment.edge;
+                        var endPoint = vertices[segment.to];
+                        var segmentControl = segmentEdge.curved ? segmentEdge.control : points[points.length - 1];
+                        points[points.length - 1][4] = segmentControl[0];
+                        points[points.length - 1][5] = segmentControl[1];
+                        points.push([
+                            endPoint[0], endPoint[1],
+                            segmentEdge.curved ? segmentEdge.control[0] : endPoint[0],
+                            segmentEdge.curved ? segmentEdge.control[1] : endPoint[1],
+                            endPoint[0], endPoint[1]
+                        ]);
+                    }
+                    paths.push({ fill: "", stroke: stroke, orientation: "open", closed: false, points: points });
+                }
+            }
+        }
+        for (var cycleEdge = 0; cycleEdge < edges.length; cycleEdge++) {
+            if (!visited["$" + cycleEdge]) {
+                return { kind: "open-contour" };
+            }
+        }
+        return { paths: paths };
     }
 
     /**
@@ -93,6 +347,16 @@
         if (!contours || !contours.length) {
             return { kind: "open-contour" };
         }
+        var allOpen = true;
+        for (var openIndex = 0; openIndex < contours.length; openIndex++) {
+            if (contours[openIndex].interior) {
+                allOpen = false;
+                break;
+            }
+        }
+        if (allOpen) {
+            return readOpenContours(contours);
+        }
         var contour = null;
         var solidInteriorCount = 0;
         var interiorNoFillContours = [];
@@ -120,9 +384,6 @@
         if (!solidInteriorCount && interiorNoFillContours.length === 1) {
             contour = interiorNoFillContours[0];
         }
-        if (!contour && contours.length === 1 && !contours[0].interior) {
-            contour = contours[0];
-        }
         if (!contour) {
             return { kind: "non-solid-fill" };
         }
@@ -145,11 +406,8 @@
         var curveEnds = [];
         var guard = 0;
         var curved = false;
-        var stroke = null;
-        var strokeCount = 0;
         var edgeCount = 0;
         var edgeStrokes = [];
-        var closed = true;
         while (String(edgeId) !== String(firstEdgeId)) {
             var edgeInfo;
             try {
@@ -165,23 +423,9 @@
             }
             // Real Animate returns a Stroke object even for stroke-less edges; "noStroke" is its empty style.
             edgeCount++;
-            if (edgeInfo.stroke && edgeInfo.stroke.style !== "noStroke") {
-                var currentStroke = edgeInfo.stroke;
-                strokeCount++;
-                var strokeColor = String(currentStroke.color).toLowerCase();
-                var strokeThickness = Number(currentStroke.thickness);
-                edgeStrokes.push({
-                    style: String(currentStroke.style),
-                    color: strokeColor,
-                    thickness: strokeThickness,
-                    thicknessText: String(strokeThickness),
-                    capType: String(currentStroke.capType),
-                    joinType: String(currentStroke.joinType),
-                    miterLimit: Number(currentStroke.miterLimit),
-                    miterLimitText: String(Number(currentStroke.miterLimit)),
-                    alpha: currentStroke.alpha,
-                    alphaText: String(currentStroke.alpha)
-                });
+            var edgeStroke = readEdgeStroke(edgeInfo);
+            if (edgeStroke) {
+                edgeStrokes.push(edgeStroke);
             }
             var vertex;
             try {
@@ -240,16 +484,7 @@
             }
         }
         if (orientation !== 1 && orientation !== -1) {
-            if (
-                contours.length !== 1 ||
-                contour.interior ||
-                edgeCount !== 2 ||
-                points.length !== 2 ||
-                (points[0][0] === points[1][0] && points[0][1] === points[1][1])
-            ) {
-                return { kind: "open-contour" };
-            }
-            closed = false;
+            return { kind: "open-contour" };
         }
         if (curved && points.length < 2) {
             return { kind: "curve" };
@@ -258,73 +493,28 @@
             var curveEnd = curveEnds[curveIndex];
             var previousPoint = points[(curveEnd[0] + points.length - 1) % points.length];
             if (
-                (closed &&
-                    (curveEnd[1] !== points[curveEnd[0]][0] ||
-                        curveEnd[2] !== points[curveEnd[0]][1] ||
-                        curveEnd[3] !== previousPoint[0] ||
-                        curveEnd[4] !== previousPoint[1])) ||
-                (!closed && !openCurveMatchesEndpoints(curveEnd, points[curveEnd[0]], previousPoint))
+                curveEnd[1] !== points[curveEnd[0]][0] ||
+                curveEnd[2] !== points[curveEnd[0]][1] ||
+                curveEnd[3] !== previousPoint[0] ||
+                curveEnd[4] !== previousPoint[1]
             ) {
                 return { kind: "curve" };
             }
         }
-        if (strokeCount && strokeCount !== edgeCount) {
-            return { kind: "mixed-stroke" };
+        var strokeResult = readUniformStroke(edgeStrokes, edgeCount);
+        if (strokeResult.kind) {
+            return { kind: strokeResult.kind };
         }
-        if (strokeCount) {
-            // Stroke diagnostics prioritize edge disagreement before the uniform stroke's unsupported style/opacity.
-            var firstStroke = edgeStrokes[0];
-            for (var strokeIndex = 1; strokeIndex < edgeStrokes.length; strokeIndex++) {
-                var comparedStroke = edgeStrokes[strokeIndex];
-                if (
-                    firstStroke.style !== comparedStroke.style ||
-                    firstStroke.color !== comparedStroke.color ||
-                    firstStroke.thicknessText !== comparedStroke.thicknessText ||
-                    firstStroke.capType !== comparedStroke.capType ||
-                    firstStroke.joinType !== comparedStroke.joinType ||
-                    firstStroke.miterLimitText !== comparedStroke.miterLimitText ||
-                    firstStroke.alphaText !== comparedStroke.alphaText
-                ) {
-                    return { kind: "mixed-stroke" };
-                }
-            }
-            if (firstStroke.style !== "solid") {
-                return { kind: "non-solid-stroke" };
-            }
-            if (firstStroke.alpha !== undefined && Number(firstStroke.alpha) !== 100 && Number(firstStroke.alpha) !== 1) {
-                return { kind: "non-opaque-stroke" };
-            }
-            if (!isFinite(firstStroke.thickness) || firstStroke.thickness <= 0) {
-                return { kind: "non-solid-stroke" };
-            }
-            if (
-                (firstStroke.capType !== "none" && firstStroke.capType !== "round" && firstStroke.capType !== "square") ||
-                (firstStroke.joinType !== "miter" && firstStroke.joinType !== "round" && firstStroke.joinType !== "bevel") ||
-                !isFinite(firstStroke.miterLimit) ||
-                firstStroke.miterLimit <= 0
-            ) {
-                return { kind: "non-solid-stroke" };
-            }
-            stroke = {
-                color: firstStroke.color,
-                thickness: firstStroke.thickness,
-                capType: firstStroke.capType,
-                joinType: firstStroke.joinType,
-                miterLimit: firstStroke.miterLimit
-            };
-        }
+        var stroke = strokeResult.stroke;
         var fillColor = contour.fill && contour.fill.style === "solid" ? String(contour.fill.color) : "";
         if (!stroke && !fillColor) {
             return { skip: true };
         }
-        if (closed && !curved && points.length !== 4) {
+        if (!curved && points.length !== 4) {
             return { kind: "curve" };
         }
         if (curved) {
-            return { fill: fillColor, stroke: stroke, orientation: closed ? String(orientation) : "open", closed: closed, points: points };
-        }
-        if (!closed) {
-            return { fill: fillColor, stroke: stroke, orientation: "open", closed: false, points: points };
+            return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points };
         }
         var minX = points[0][0];
         var maxX = points[0][0];
@@ -445,8 +635,8 @@
             innerFrame = loop === "loop"
                 ? (first + elapsedFrame) % length
                 : loop === "play once"
-                  ? Math.min(first + elapsedFrame, length - 1)
-                  : Math.min(first, length - 1);
+                    ? Math.min(first + elapsedFrame, length - 1)
+                    : Math.min(first, length - 1);
         }
         try {
             var itemKey = "$" + item.name;
@@ -476,20 +666,24 @@
                         } else if (rectangle.skip) {
                             continue;
                         } else {
-                            for (var point = 0; point < rectangle.points.length; point++) {
-                                var x = rectangle.points[point][0];
-                                var y = rectangle.points[point][1];
-                                var transformed = [matrix.a * x + matrix.c * y + matrix.tx,
-                                    matrix.b * x + matrix.d * y + matrix.ty];
-                                if (rectangle.points[point].length === 4) {
-                                    var controlX = rectangle.points[point][2];
-                                    var controlY = rectangle.points[point][3];
-                                    transformed.push(matrix.a * controlX + matrix.c * controlY + matrix.tx,
-                                        matrix.b * controlX + matrix.d * controlY + matrix.ty);
+                            var paths = rectangle.paths || [rectangle];
+                            for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
+                                for (var point = 0; point < paths[pathIndex].points.length; point++) {
+                                    var rawPoint = paths[pathIndex].points[point];
+                                    var transformed = [matrix.a * rawPoint[0] + matrix.c * rawPoint[1] + matrix.tx,
+                                        matrix.b * rawPoint[0] + matrix.d * rawPoint[1] + matrix.ty];
+                                    if (rawPoint.length > 2) {
+                                        for (var coordinate = 2; coordinate < rawPoint.length; coordinate += 2) {
+                                            var controlX = rawPoint[coordinate];
+                                            var controlY = rawPoint[coordinate + 1];
+                                            transformed.push(matrix.a * controlX + matrix.c * controlY + matrix.tx,
+                                                matrix.b * controlX + matrix.d * controlY + matrix.ty);
+                                        }
+                                    }
+                                    paths[pathIndex].points[point] = transformed;
                                 }
-                                rectangle.points[point] = transformed;
                             }
-                            if (rectangle.stroke) {
+                            if (paths[0].stroke) {
                                 var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
                                 var scaleY = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
                                 var dot = matrix.a * matrix.c + matrix.b * matrix.d;
@@ -501,7 +695,8 @@
                                     diag(parentFrame, layerName, "matrix");
                                     continue;
                                 }
-                                rectangle.stroke.thickness *= Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
+                                // open paths share one stroke object.
+                                paths[0].stroke.thickness *= Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
                             }
                             extracted.push({ layerName: layerName, rectangle: rectangle });
                         }
@@ -563,34 +758,40 @@
                 } else if (rectangle.skip) {
                     continue;
                 } else {
-                    var pointValues = [];
-                    for (var vertexIndex = 0; vertexIndex < rectangle.points.length; vertexIndex++) {
-                        pointValues.push(rectangle.points[vertexIndex].join(","));
+                    var outputPaths = rectangle.paths || [rectangle];
+                    for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
+                        var outputPath = outputPaths[outputPathIndex];
+                        var pointValues = [];
+                        for (var vertexIndex = 0; vertexIndex < outputPath.points.length; vertexIndex++) {
+                            pointValues.push(outputPath.points[vertexIndex].join(","));
+                        }
+                        output.push(
+                            "S|" +
+                                frameIndex +
+                                "|" +
+                                shapeIndex +
+                                "|" +
+                                encodeURIComponent(shapes[shapeIndex].layerName) +
+                                "|" +
+                                (outputPath.fill || "") +
+                                "|" +
+                                (outputPath.closed ? outputPath.orientation : "open") +
+                                "|" +
+                                pointValues.join(";") +
+                                "|" +
+                                (outputPath.stroke ? outputPath.stroke.color : "") +
+                                "|" +
+                                (outputPath.stroke ? outputPath.stroke.thickness : "") +
+                                "|" +
+                                (outputPath.stroke ? outputPath.stroke.capType : "") +
+                                "|" +
+                                (outputPath.stroke ? outputPath.stroke.joinType : "") +
+                                "|" +
+                                (outputPath.stroke ? outputPath.stroke.miterLimit : "") +
+                                "|" +
+                                outputPathIndex
+                        );
                     }
-                    output.push(
-                        "S|" +
-                            frameIndex +
-                            "|" +
-                            shapeIndex +
-                            "|" +
-                            encodeURIComponent(shapes[shapeIndex].layerName) +
-                            "|" +
-                            (rectangle.fill || "") +
-                            "|" +
-                            (rectangle.closed ? rectangle.orientation : "open") +
-                            "|" +
-                            pointValues.join(";") +
-                            "|" +
-                            (rectangle.stroke ? rectangle.stroke.color : "") +
-                            "|" +
-                            (rectangle.stroke ? rectangle.stroke.thickness : "") +
-                            "|" +
-                            (rectangle.stroke ? rectangle.stroke.capType : "") +
-                            "|" +
-                            (rectangle.stroke ? rectangle.stroke.joinType : "") +
-                            "|" +
-                            (rectangle.stroke ? rectangle.stroke.miterLimit : "")
-                    );
                 }
             }
         }
