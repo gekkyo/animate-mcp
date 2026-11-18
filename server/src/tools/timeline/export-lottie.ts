@@ -24,8 +24,10 @@ const EXPORT_LOTTIE_INPUT = {
 type ExportShape = {
     layer: string;
     color: [number, number, number];
+    alpha: number;
     stroke?: {
         color: [number, number, number];
+        alpha: number;
         width: number;
         cap: number;
         join: number;
@@ -38,13 +40,36 @@ type ExportShape = {
 type LottieDiagnostic = { frame: number; layer: string; kind: string };
 
 /**
- * Parses a decimal or hexadecimal Animate fill color as opaque RGB bytes.
+ * Builds held keyframes plus the terminal key at the exclusive end frame.
+ * @param frames Frame values.
+ * @param pick Serialized value for one frame.
+ * @param fallback Terminal value when the final frame is absent.
+ * @returns Hold keyframes.
+ */
+function holdKeys<T>(
+    frames: readonly (T | undefined)[],
+    pick: (frame: T | undefined, index: number) => number[],
+    fallback: number[],
+): { t: number; s: number[]; h?: number }[] {
+    const keys: { t: number; s: number[]; h?: number }[] = frames.map((frame, index) => ({
+        t: index,
+        s: pick(frame, index),
+        h: 1,
+    }));
+    const lastFrame = frames.at(-1);
+    keys.push({ t: frames.length, s: lastFrame === undefined ? fallback : pick(lastFrame, frames.length - 1) });
+    return keys;
+}
+// See docs/lottie-diagnostics.md for diagnostic kinds and precedence.
+
+/**
+ * Parses a decimal or hexadecimal Animate fill color and optional alpha.
  * @param value Fill color read from Animate.
  * @returns RGB byte values.
  */
-function parseFillColor(value: string): [number, number, number] {
+function parseFillColor(value: string): { color: [number, number, number]; alpha: number } {
     const text = value.trim();
-    const hex = /^(?:#|0x)?([0-9a-f]{6})(?:ff)?$/i.exec(text);
+    const hex = /^(?:#|0x)([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(text) ?? /^([0-9a-f]{6})$/i.exec(text);
     let number = Number.NaN;
     if (hex) {
         number = Number.parseInt(hex[1], 16);
@@ -52,9 +77,24 @@ function parseFillColor(value: string): [number, number, number] {
         number = Number(text);
     }
     if (!Number.isInteger(number) || number < 0 || number > 0xffffff) {
-        throw new Error(`Unsupported or non-opaque fill color: ${value}`);
+        throw new Error(`Unsupported fill color: ${value}`);
     }
-    return [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+    return {
+        color: [(number >> 16) & 255, (number >> 8) & 255, number & 255],
+        alpha: hex?.[2] ? Number.parseInt(hex[2], 16) : 255,
+    };
+}
+
+/**
+ * Parses an Animate stroke color including optional trailing alpha.
+ * @param value Stroke color read from Animate.
+ * @returns RGB bytes and alpha byte.
+ */
+function parseStrokeColor(value: string): { color: [number, number, number]; alpha: number } {
+    const text = value.trim();
+    const hex = /^(?:#|0x)?([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(text);
+    const color = parseFillColor(hex ? hex[1] : text).color;
+    return { color, alpha: hex?.[2] ? Number.parseInt(hex[2], 16) : 255 };
 }
 
 /**
@@ -213,7 +253,7 @@ function parseExtraction(
             }
             const shape: ExportShape = {
                 layer,
-                color: parseFillColor(fill),
+                ...parseFillColor(fill),
                 vertices,
                 inTangents,
                 outTangents,
@@ -235,7 +275,7 @@ function parseExtraction(
                     throw new Error(`Animate returned unsupported stroke metadata at frame ${absoluteFrame + 1}.`);
                 }
                 shape.stroke = {
-                    color: parseFillColor(strokeColor),
+                    ...parseStrokeColor(strokeColor),
                     width,
                     cap,
                     join,
@@ -335,37 +375,39 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: frameCount,
                 s: [pathShape(lastFrame, vertexCount)],
             });
-            const colorKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => {
-                lastFrame = frame ?? lastFrame;
-                return { t: index, s: [...lastFrame.color.map((value) => value / 255), 1], h: 1 };
-            });
-            const lastColor = [...lastFrame.color.map((value) => value / 255), 1];
-            colorKeys.push({ t: frameCount, s: lastColor });
+            let lastFillColor = [...lastFrame.color.map((value) => value / 255), 1];
+            const colorKeys = holdKeys(
+                shapeFrames,
+                (frame) => {
+                    if (frame) {
+                        lastFillColor = [...frame.color.map((value) => value / 255), 1];
+                    }
+                    return lastFillColor;
+                },
+                lastFillColor,
+            );
             const strokeFrames = shapeFrames.map((frame) => frame?.stroke);
             const firstStroke = strokeFrames.find((stroke) => stroke !== undefined);
             const strokeColors: { t: number; s: number[]; h?: number }[] = firstStroke
-                ? strokeFrames.map((stroke, index) => ({
-                      t: index,
-                      s: [...(stroke ?? firstStroke).color.map((value) => value / 255), 1],
-                      h: 1,
-                  }))
+                ? holdKeys(
+                      strokeFrames,
+                      (stroke) => [...(stroke ?? firstStroke).color.map((value) => value / 255), 1],
+                      [...firstStroke.color.map((value) => value / 255), 1],
+                  )
                 : [];
-            const lastStroke = strokeFrames.at(-1) ?? firstStroke;
-            if (firstStroke && lastStroke) {
-                strokeColors.push({ t: frameCount, s: [...lastStroke.color.map((value) => value / 255), 1] });
-            }
             const strokeWidths: { t: number; s: number[]; h?: number }[] = firstStroke
-                ? strokeFrames.map((stroke, index) => ({ t: index, s: [stroke?.width ?? 0], h: 1 }))
+                ? holdKeys(strokeFrames, (stroke) => [stroke?.width ?? 0], [0])
                 : [];
-            if (firstStroke) {
-                strokeWidths.push({ t: frameCount, s: [strokeFrames.at(-1)?.width ?? 0] });
-            }
-            const opacityKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => ({
-                t: index,
-                s: [frame ? 100 : 0],
-                h: 1,
-            }));
-            opacityKeys.push({ t: frameCount, s: [shapeFrames.at(-1) ? 100 : 0] });
+            const strokeOpacities: { t: number; s: number[]; h?: number }[] = firstStroke
+                ? holdKeys(strokeFrames, (stroke) => [stroke ? Math.round((stroke.alpha / 255) * 100) : 0], [
+                      Math.round((firstStroke.alpha / 255) * 100),
+                  ])
+                : [];
+            const opacityKeys = holdKeys(
+                shapeFrames,
+                (frame) => [frame ? Math.round((frame.alpha / 255) * 100) : 0],
+                [0],
+            );
             layers.push({
                 ddd: 0,
                 ind: shapeIndex + 1,
@@ -388,21 +430,13 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                         mn: "ADBE Vector Shape - Group",
                         hd: false,
                     },
-                    {
-                        ty: "fl",
-                        c: { a: 1, k: colorKeys },
-                        o: { a: 1, k: opacityKeys },
-                        r: 1,
-                        nm: "Fill",
-                        mn: "ADBE Vector Graphic - Fill",
-                        hd: false,
-                    },
+                    // Lottie draws earlier items on top, so the stroke precedes the fill to match Animate's stacking.
                     ...(firstStroke
                         ? [
                               {
                                   ty: "st",
                                   c: { a: 1, k: strokeColors },
-                                  o: { a: 0, k: 100 },
+                                  o: { a: 1, k: strokeOpacities },
                                   w: { a: 1, k: strokeWidths },
                                   lc: firstStroke.cap,
                                   lj: firstStroke.join,
@@ -413,6 +447,15 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                               },
                           ]
                         : []),
+                    {
+                        ty: "fl",
+                        c: { a: 1, k: colorKeys },
+                        o: { a: 1, k: opacityKeys },
+                        r: 1,
+                        nm: "Fill",
+                        mn: "ADBE Vector Graphic - Fill",
+                        hd: false,
+                    },
                     {
                         ty: "tr",
                         p: { a: 0, k: [0, 0] },
@@ -449,11 +492,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Solid-fill rectangles and single-contour closed paths with uniform solid opaque strokes (exact quadratic-to-cubic conversion), including one level of Graphic/MovieClip symbols with similarity transforms, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Stroke-only paths remain unsupported (`non-solid-fill`), as do holes, multiple contours and non-similarity symbol transforms. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Solid fills and uniform solid strokes (including alpha) on rectangles and single-contour closed paths (exact quadratic-to-cubic conversion), including one level of Graphic/MovieClip symbols with similarity transforms, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Stroke-only paths remain unsupported (`non-solid-fill`), as do holes, multiple contours and non-similarity symbol transforms. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
-        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge stroke fields (color, thickness, capType, joinType, miterLimit), Edge.getControl(1) quadratic controls, and symbol-local contour coordinates transformed by the instance matrix. Strokes require one matching solid opaque stroke on every edge; widths on similarity-transformed symbols are scaled uniformly. Unsupported symbol contents are returned as diagnostics.",
+        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge stroke fields (color, thickness, capType, joinType, miterLimit), Edge.getControl(1) quadratic controls, and symbol-local contour coordinates transformed by the instance matrix. Strokes require one matching solid stroke on every edge; widths on similarity-transformed symbols are scaled uniformly. Unsupported symbol contents are returned as diagnostics.",
     },
     inputSchema: EXPORT_LOTTIE_INPUT,
     run: async ({ outputDir, onConflict, startFrame, endFrame }, deps: ToolDeps) => {

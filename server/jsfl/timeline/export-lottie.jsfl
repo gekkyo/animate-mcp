@@ -236,11 +236,7 @@
             if (firstStroke.style !== "solid") {
                 return { kind: "non-solid-stroke" };
             }
-            var firstAlphaHex = /^(?:#|0x)?[0-9a-f]{6}([0-9a-f]{2})$/i.exec(firstStroke.color);
-            if (
-                (firstAlphaHex && firstAlphaHex[1].toLowerCase() !== "ff") ||
-                (firstStroke.alpha !== undefined && Number(firstStroke.alpha) !== 100 && Number(firstStroke.alpha) !== 1)
-            ) {
+            if (firstStroke.alpha !== undefined && Number(firstStroke.alpha) !== 100 && Number(firstStroke.alpha) !== 1) {
                 return { kind: "non-opaque-stroke" };
             }
             if (!isFinite(firstStroke.thickness) || firstStroke.thickness <= 0) {
@@ -266,10 +262,6 @@
             return { kind: "curve" };
         }
         var fillColor = String(contour.fill.color);
-        var rgba = /^(?:#|0x)?[0-9a-f]{6}([0-9a-f]{2})$/i.exec(fillColor);
-        if (rgba && rgba[1].toLowerCase() !== "ff") {
-            return { kind: "non-opaque-fill" };
-        }
         if (curved) {
             return { fill: fillColor, stroke: stroke, orientation: String(orientation), points: points };
         }

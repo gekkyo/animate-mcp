@@ -14,7 +14,8 @@ import { closeDocumentByPath, compareLottieFrames, createSavedAs3Document, toolH
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
 const PLAYER_VERSION = "5.13.0";
-const PLAYER_SHA256 = "64a21a840108667f30910048380a448504ae4b83839f404869674de8adf054f7";
+const PLAYER_SHA256 = "2eb762973aec914d981f426123040bfac9d26217239605e225ddc7cee17618ac";
+const BUNDLED_PLAYER = fileURLToPath(new URL("../../assets/lottie.min.js", import.meta.url));
 const FRAME_COUNT = 12;
 const WIDTH = 550;
 const HEIGHT = 400;
@@ -87,12 +88,10 @@ async function runValue(runJsfl, code, operation) {
  * @returns Player source bytes, checksum, and executable browser path.
  */
 async function checkRenderPrerequisites() {
-    const playerPath = process.env.LOTTIE_WEB_PATH;
+    const playerPath = process.env.LOTTIE_WEB_PATH || BUNDLED_PLAYER;
     const browserPath = process.env.LOTTIE_BROWSER_PATH;
-    if (!playerPath || !browserPath) {
-        throw new Error(
-            "BLOCKED: set LOTTIE_WEB_PATH and LOTTIE_BROWSER_PATH to approved local files; no files are downloaded.",
-        );
+    if (!browserPath) {
+        throw new Error("BLOCKED: set LOTTIE_BROWSER_PATH to an approved local Chrome; no files are downloaded.");
     }
     const resolvedPlayerPath = resolve(playerPath);
     const resolvedBrowserPath = resolve(browserPath);
@@ -336,14 +335,182 @@ async function captureAnimateFrames(runJsfl, pathURI) {
     return framePaths;
 }
 
-/** Draws one stroked rectangle on a new blank keyframe after the moving-rectangle frames.
+/** Draws the original stroke-band rectangle and isolated join fixtures on frame 13.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
- * @returns Resolves when Animate confirms the stroked rectangle was drawn.
+ * @returns Join and translucent-stroke fixture locations and Animate edge readbacks.
  */
-async function addStrokedRectangle(runJsfl, pathURI) {
-    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before stroked rectangle"); var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null; if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke"); var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"); fill.style = "solid"; fill.color = "#000000"; stroke.style = "solid"; stroke.color = "#FF0000"; stroke.thickness = 4; stroke.capType = "round"; stroke.joinType = "miter"; stroke.miterLimit = 3; try { doc.setCustomFill(fill); doc.setCustomStroke(stroke); var strokeLayer = timeline.addNewLayer("lottie_stroke_band", "normal", true); timeline.currentLayer = strokeLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT}; doc.addNewRectangle({left: 40, top: 40, right: 100, bottom: 100}, 0, false, false); } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError); if (operationError) throw new Error(operationError); return true; })()`;
-    assert.equal(await runValue(runJsfl, code, "draw stroked rectangle"), true);
+async function addStrokeComparisonFixtures(runJsfl, pathURI) {
+    const code = `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before stroked shapes");
+        var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
+        if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null;
+        var joins = ["miter", "round", "bevel"], readbacks = [];
+        function configureStroke(join, thickness, miterLimit) {
+            stroke.style = "solid"; stroke.color = "#FF0000"; stroke.thickness = thickness;
+            stroke.capType = "round"; stroke.joinType = join; stroke.miterLimit = miterLimit;
+            doc.setCustomStroke(stroke);
+        }
+        function readJoin(layerIndex, name, left) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0], contour = null;
+            if (!shape) throw new Error("Missing join shape: " + name);
+            var rawShape = shape.contours ? shape : shape.shape;
+            for (var i = 0; i < rawShape.contours.length; i++) {
+                if (rawShape.contours[i].interior && rawShape.contours[i].fill && rawShape.contours[i].fill.style === "solid") contour = rawShape.contours[i];
+            }
+            if (!contour) throw new Error("Missing solid join contour: " + name);
+            var edge = contour.getHalfEdge(), first = edge.id, id = null, values = [], guard = 0;
+            while (String(id) !== String(first) && guard++ < 128) {
+                values.push(String(edge.getEdge().stroke.joinType));
+                edge = edge.getNext(); id = edge && edge.id;
+            }
+            if (!edge || String(id) !== String(first)) throw new Error("Join contour did not close: " + name);
+            readbacks.push("join\\t" + name + "\\t" + left + "\\t" + values.join(","));
+        }
+        function readAlpha(layerIndex) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing translucent stroke shape");
+            var rawShape = shape.contours ? shape : shape.shape, colors = [];
+            for (var i = 0; i < rawShape.contours.length; i++) {
+                var contour = rawShape.contours[i];
+                if (!contour.interior || !contour.fill || contour.fill.style !== "solid") continue;
+                var edge = contour.getHalfEdge(), first = edge.id, id = null, guard = 0;
+                while (String(id) !== String(first) && guard++ < 128) {
+                    colors.push(String(edge.getEdge().stroke.color));
+                    edge = edge.getNext(); id = edge && edge.id;
+                }
+                if (!edge || String(id) !== String(first)) throw new Error("Translucent stroke contour did not close");
+            }
+            if (!colors.length) throw new Error("Missing translucent stroke edges");
+            readbacks.push("alpha\\t" + colors.join(","));
+        }
+        function readFillAlpha(layerIndex) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing translucent fill shape");
+            var rawShape = shape.contours ? shape : shape.shape, colors = [];
+            for (var i = 0; i < rawShape.contours.length; i++) {
+                var contour = rawShape.contours[i];
+                if (contour.interior && contour.fill && contour.fill.style === "solid") colors.push(String(contour.fill.color));
+            }
+            if (!colors.length) throw new Error("Missing translucent fill contour");
+            for (var c = 0; c < rawShape.contours.length; c++) {
+                var first = rawShape.contours[c].getHalfEdge(), edge = first, guard = 0;
+                do {
+                    var edgeStroke = edge.getEdge().stroke;
+                    if (edgeStroke && edgeStroke.style !== "noStroke") throw new Error("Fill-only fixture still has a stroke: " + edgeStroke.style);
+                    edge = edge.getNext();
+                } while (edge && String(edge.id) !== String(first.id) && guard++ < 128);
+            }
+            readbacks.push("fill\\t" + colors.join(","));
+        }
+        try {
+            fill.style = "solid"; fill.color = "#000000"; doc.setCustomFill(fill);
+            configureStroke("miter", 4, 3);
+            var bandLayer = timeline.addNewLayer("lottie_stroke_band", "normal", true);
+            timeline.currentLayer = bandLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+            doc.addNewRectangle({left: 40, top: 40, right: 100, bottom: 100}, 0, false, false);
+            for (var joinIndex = 0; joinIndex < joins.length; joinIndex++) {
+                var join = joins[joinIndex], left = 35 + joinIndex * 165;
+                var layer = timeline.addNewLayer("lottie_join_" + join, "normal", true);
+                timeline.currentLayer = layer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+                configureStroke(join, 24, 4);
+                doc.addNewRectangle({left: left, top: 160, right: left + 110, bottom: 260}, 0, false, false);
+                readJoin(layer, join, left);
+            }
+            fill.color = "#FFFFFF"; doc.setCustomFill(fill);
+            stroke.color = "#FF000080"; stroke.thickness = 4; stroke.joinType = "miter"; stroke.miterLimit = 3;
+            doc.setCustomStroke(stroke);
+            var alphaLayer = timeline.addNewLayer("lottie_stroke_alpha", "normal", true);
+            timeline.currentLayer = alphaLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+            doc.addNewRectangle({left: 450, top: 20, right: 510, bottom: 80}, 0, false, false);
+            readAlpha(alphaLayer);
+            // setCustomStroke only affects the selection, so select the keyframe's shape before recoloring.
+            timeline.insertKeyframe(${FRAME_COUNT + 1}); timeline.currentFrame = ${FRAME_COUNT + 1};
+            doc.selection = timeline.layers[alphaLayer].frames[${FRAME_COUNT + 1}].elements;
+            stroke.color = "#FF0000FF"; doc.setCustomStroke(stroke);
+            timeline.insertKeyframe(${FRAME_COUNT + 2}); timeline.currentFrame = ${FRAME_COUNT + 2};
+            doc.selection = timeline.layers[alphaLayer].frames[${FRAME_COUNT + 2}].elements;
+            stroke.color = "#FF000040"; doc.setCustomStroke(stroke);
+            doc.selectNone();
+            var varyingColors = [];
+            for (var alphaFrame = ${FRAME_COUNT}; alphaFrame < ${FRAME_COUNT + 3}; alphaFrame++) {
+                timeline.currentFrame = alphaFrame;
+                var alphaShape = timeline.layers[alphaLayer].frames[alphaFrame].elements[0], alphaRaw = alphaShape.contours ? alphaShape : alphaShape.shape;
+                varyingColors.push(String(alphaRaw.contours[1].getHalfEdge().getEdge().stroke.color));
+            }
+            readbacks.push("varying\\t" + varyingColors.join(","));
+            fill.style = "solid"; fill.color = "#0000FF80"; doc.setCustomFill(fill);
+            stroke.style = "noStroke"; doc.setCustomStroke(stroke);
+            var fillLayer = timeline.addNewLayer("lottie_fill_alpha", "normal", true);
+            timeline.currentLayer = fillLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+            // 4th argument suppresses the stroke; the toolbar noStroke style alone does not.
+            doc.addNewRectangle({left: 450, top: 100, right: 510, bottom: 160}, 0, false, true);
+            readFillAlpha(fillLayer);
+        } catch (error) {
+            operationError = String(error);
+        } finally {
+            try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); }
+            catch (error) { restoreError = String(error); }
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        return readbacks.join("\\n");
+    })()`;
+    const result = String(await runValue(runJsfl, code, "draw stroke join fixtures"));
+    const rows = result.split("\n");
+    const alphaRow = rows.find((line) => line.startsWith("alpha\t"));
+    assert.ok(alphaRow, "Animate translucent stroke readback is missing");
+    const alphaColors = alphaRow.split("\t")[1].split(",");
+    assert.ok(alphaColors.length > 0);
+    assert.deepEqual([...new Set(alphaColors.map((color) => color.toUpperCase()))], ["#FF000080"]);
+    const varyingRow = rows.find((line) => line.startsWith("varying\t"));
+    assert.deepEqual(
+        varyingRow
+            ?.split("\t")[1]
+            .split(",")
+            .map((color) => color.toUpperCase()),
+        ["#FF000080", "#FF0000", "#FF000040"], // opaque reads back as 6 digits
+    );
+    const fillRow = rows.find((line) => line.startsWith("fill\t"));
+    assert.ok(
+        fillRow
+            ?.split("\t")[1]
+            .split(",")
+            .some((color) => color.toUpperCase() === "#0000FF80"),
+    );
+    const joins = rows
+        .filter((line) => line.startsWith("join\t"))
+        .map((line) => {
+            const [, join, leftText, edgeValuesText] = line.split("\t");
+            const edgeValues = (edgeValuesText ?? "").split(",");
+            assert.ok(join && leftText && edgeValues.length > 0, `Invalid Animate join readback row: ${line}`);
+            assert.deepEqual([...new Set(edgeValues)], [join], `Animate join readback differs across ${join} edges`);
+            return { join, left: Number(leftText), top: 160 };
+        });
+    assert.deepEqual(
+        joins.map(({ join }) => join),
+        ["miter", "round", "bevel"],
+    );
+    return { joins, alpha: { left: 450, top: 20, color: alphaColors[0] } };
+}
+
+/** Finds the exported shape layer whose first path starts at the fixture's left/top (both, since fixtures share columns).
+ * @param animation Lottie JSON.
+ * @param left Minimum x of the fixture's first path.
+ * @param top Minimum y of the fixture's first path.
+ * @returns The matching Lottie layer, or undefined.
+ */
+function findShapeLayer(animation, left, top) {
+    return animation.layers.find((candidate) => {
+        const vertices = candidate.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0]?.v;
+        return (
+            vertices &&
+            Math.min(...vertices.map(([x]) => x)) === left &&
+            Math.min(...vertices.map(([, y]) => y)) === top
+        );
+    });
 }
 
 /** Captures the dedicated stroke frame from Animate and lottie-web for band-pixel comparison.
@@ -352,9 +519,10 @@ async function addStrokedRectangle(runJsfl, pathURI) {
  * @param animation Lottie animation containing the stroke frame.
  * @param playerBytes Pinned local lottie-web bundle.
  * @param browserPath Local Chrome executable.
+ * @param fixtures Animate-readback stroke fixtures and their stage positions.
  * @returns Expected and rendered red stroke-band pixel counts.
  */
-async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, browserPath) {
+async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, browserPath, fixtures) {
     const referencePath = join(animatePngDir, "stroke-band.png");
     const referenceURI = pathToFileURL(referencePath).href;
     const capture = await runValue(
@@ -389,14 +557,15 @@ async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, brows
         const renderedPath = join(renderedDir, "stroke-band.png");
         const renderedPng = PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
         await writeFile(renderedPath, PNG.sync.write(renderedPng));
-        /** Counts red pixels in the rectangle's expected stroke-band region.
+        /** Counts red pixels in a bounded region.
          * @param png Decoded PNG image.
+         * @param region Region bounds.
          * @returns Number of red band pixels.
          */
-        const countRedBandPixels = (png) => {
+        const countRedPixels = (png, region) => {
             let count = 0;
-            for (let y = 35; y <= 105; y++) {
-                for (let x = 35; x <= 105; x++) {
+            for (let y = region.top; y <= region.bottom; y++) {
+                for (let x = region.left; x <= region.right; x++) {
                     const offset = (y * png.width + x) * 4;
                     if (png.data[offset] > 150 && png.data[offset + 1] < 80 && png.data[offset + 2] < 80) {
                         count++;
@@ -405,18 +574,97 @@ async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, brows
             }
             return count;
         };
-        const expected = countRedBandPixels(PNG.sync.read(await readFile(referencePath)));
-        const actual = countRedBandPixels(renderedPng);
-        assert.ok(expected > 0 && actual > 0, `Stroke band pixels missing: Animate=${expected}, Lottie=${actual}`);
+        const animatePng = PNG.sync.read(await readFile(referencePath));
+        const bandRegion = { left: 35, top: 35, right: 105, bottom: 105 };
+        const expectedBand = countRedPixels(animatePng, bandRegion);
+        const actualBand = countRedPixels(renderedPng, bandRegion);
         assert.ok(
-            Math.abs(expected - actual) <= Math.max(12, expected * 0.15),
-            `Stroke band pixels differ: Animate=${expected}, Lottie=${actual}`,
+            expectedBand > 0 && actualBand > 0,
+            `Stroke band pixels missing: Animate=${expectedBand}, Lottie=${actualBand}`,
+        );
+        assert.ok(
+            Math.abs(expectedBand - actualBand) <= Math.max(12, expectedBand * 0.15),
+            "Stroke band pixel counts differ",
+        );
+
+        const joinEnums = { miter: 1, round: 2, bevel: 3 };
+        const cornerComparisons = fixtures.joins.map(({ join, left, top }) => {
+            const expectedLj = joinEnums[join];
+            assert.ok(expectedLj, `Unexpected Animate join readback: ${join}`);
+            const layer = findShapeLayer(animation, left, top);
+            assert.ok(layer, `No Lottie shape layer found at x=${left}, y=${top}`);
+            const stroke = layer.shapes.find(({ ty }) => ty === "st");
+            assert.equal(stroke?.lj, expectedLj, `${join} Animate readback must map to exported lj`);
+            const cornerRegion = { left: left - 20, top: top - 20, right: left - 1, bottom: top - 1 };
+            const animateRedPixels = countRedPixels(animatePng, cornerRegion);
+            const lottieRedPixels = countRedPixels(renderedPng, cornerRegion);
+            assert.ok(
+                Math.abs(animateRedPixels - lottieRedPixels) <= Math.max(12, animateRedPixels * 0.15),
+                `${join} corner pixels differ: Animate=${animateRedPixels}, Lottie=${lottieRedPixels}`,
+            );
+            return { join, lj: stroke.lj, animateRedPixels, lottieRedPixels, region: cornerRegion };
+        });
+        const miterPixels = cornerComparisons.find(({ join }) => join === "miter").animateRedPixels;
+        for (const join of ["round", "bevel"]) {
+            const otherPixels = cornerComparisons.find((item) => item.join === join).animateRedPixels;
+            assert.ok(
+                Math.abs(miterPixels - otherPixels) >= 15,
+                `Fixture does not distinguish miter and ${join} corners: ${miterPixels} vs ${otherPixels}`,
+            );
+        }
+        const alphaLayer = findShapeLayer(animation, fixtures.alpha.left, fixtures.alpha.top);
+        const alphaStroke = alphaLayer?.shapes.find(({ ty }) => ty === "st");
+        assert.ok(alphaStroke, "Dedicated translucent shape exports a stroke item");
+        const opacity = alphaStroke.o?.k;
+        const opacityValues = Array.isArray(opacity) ? opacity.map(({ s }) => s?.[0]) : [opacity];
+        assert.ok(
+            opacityValues.some((value) => Math.abs(value - 50) <= 1),
+            `#FF000080 must export stroke opacity near 50%, got ${JSON.stringify(opacity)}`,
+        );
+        const alphaRegion = { left: 460, top: 17, right: 500, bottom: 25 };
+        let comparedPixels = 0;
+        let colorDifference = 0;
+        for (let y = alphaRegion.top; y <= alphaRegion.bottom; y++) {
+            for (let x = alphaRegion.left; x <= alphaRegion.right; x++) {
+                const offset = (y * animatePng.width + x) * 4;
+                /**
+                 * Composites one channel over white, since Animate's PNG keeps transparency.
+                 * @param {{data: Uint8Array}} png Decoded image.
+                 * @param {number} channel RGB channel index.
+                 * @returns {number} Channel value over white.
+                 */
+                const overWhite = (png, channel) => {
+                    const alpha = png.data[offset + 3] / 255;
+                    return png.data[offset + channel] * alpha + 255 * (1 - alpha);
+                };
+                if (overWhite(animatePng, 1) > 245) {
+                    continue;
+                }
+                for (let channel = 0; channel < 3; channel++) {
+                    colorDifference += Math.abs(overWhite(animatePng, channel) - overWhite(renderedPng, channel));
+                }
+                comparedPixels++;
+            }
+        }
+        assert.ok(comparedPixels > 0, "Animate translucent stroke band has sample pixels");
+        const meanColorDifference = colorDifference / (comparedPixels * 3);
+        assert.ok(
+            meanColorDifference <= 20,
+            `Translucent stroke pixels differ: mean RGB error=${meanColorDifference.toFixed(2)}`,
         );
         return {
-            animateRedPixels: expected,
-            lottieRedPixels: actual,
+            animateRedPixels: expectedBand,
+            lottieRedPixels: actualBand,
             animatePng: referencePath,
             lottiePng: renderedPath,
+            joinCorners: cornerComparisons,
+            translucentStroke: {
+                color: fixtures.alpha.color,
+                opacity: opacity,
+                comparedPixels,
+                meanColorDifference,
+                region: alphaRegion,
+            },
         };
     } finally {
         await browser?.close();
@@ -606,7 +854,6 @@ try {
         { frame: frameIndex + 1, layer: "smoke_color_effect", kind: "color-effect" },
         { frame: frameIndex + 1, layer: "smoke_matrix_degenerate", kind: "matrix" },
         { frame: frameIndex + 1, layer: "smoke_inner_text", kind: "text" },
-        { frame: frameIndex + 1, layer: "smoke_inner_stroke", kind: "stroke" },
         { frame: frameIndex + 1, layer: "smoke_nested", kind: "nested-symbol" },
     ]).flat();
     for (const diagnostic of expectedSymbolDiagnostics) {
@@ -643,25 +890,44 @@ try {
     console.log(`Evidence: ${outputDir}`);
 
     // Runs after the render comparison so its evidence is already kept; frame 13 is outside the compared range.
-    await addStrokedRectangle(runJsfl, document.pathURI);
+    const strokeFixtures = await addStrokeComparisonFixtures(runJsfl, document.pathURI);
     const strokeExport = requireToolSuccess(
-        await runExportLottie({ outputDir: lottieDir, startFrame: FRAME_COUNT + 1, endFrame: FRAME_COUNT + 1 }),
+        await runExportLottie({ outputDir: lottieDir, startFrame: FRAME_COUNT + 1, endFrame: FRAME_COUNT + 3 }),
         "export_lottie stroked rectangle via execute_write",
     );
     assert.deepEqual(strokeExport.diagnostics, []);
     const strokeAnimation = JSON.parse(await readFile(strokeExport.path, "utf8"));
+    for (const { join, left, top } of strokeFixtures.joins) {
+        assert.ok(
+            findShapeLayer(strokeAnimation, left, top)?.shapes.some(({ ty }) => ty === "st"),
+            `dedicated ${join} shape layer exports a stroke item`,
+        );
+    }
+    const alphaLayer = findShapeLayer(strokeAnimation, strokeFixtures.alpha.left, strokeFixtures.alpha.top);
     assert.ok(
-        strokeAnimation.layers[0].shapes.some(({ ty }) => ty === "st"),
-        "dedicated shape layer exports a stroke item",
+        alphaLayer?.shapes.some(({ ty }) => ty === "st"),
+        "Dedicated translucent shape exports a stroke item",
     );
+    const varyingOpacity = alphaLayer?.shapes
+        .find(({ ty }) => ty === "st")
+        ?.o?.k.filter(({ s }) => Array.isArray(s))
+        .map(({ s }) => s[0]);
+    assert.deepEqual(varyingOpacity?.slice(0, 3), [50, 100, 25]);
+    const fillLayer = findShapeLayer(strokeAnimation, 450, 100);
+    assert.equal(fillLayer?.shapes.find(({ ty }) => ty === "fl")?.o?.k?.[0]?.s?.[0], 50);
     const strokeBand = await compareStrokeBand(
         runJsfl,
         document.pathURI,
         strokeAnimation,
         browserMetadata.playerBytes,
         browserMetadata.browserPath,
+        strokeFixtures,
     );
     await writeFile(join(outputDir, "stroke-band-comparison.json"), `${JSON.stringify(strokeBand, null, 2)}\n`);
+    await writeFile(
+        join(outputDir, "stroke-join-comparison.json"),
+        `${JSON.stringify(strokeBand.joinCorners, null, 2)}\n`,
+    );
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
