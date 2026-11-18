@@ -4,5 +4,5 @@
  * @returns Serialized panel data.
  */
 (function () {
-  return serialize(readOutputPanels());
+    return serialize(readOutputPanels());
 })()

@@ -4,24 +4,24 @@
  * @returns The selected document.
  */
 function selectDocument() {
-  var documents = fl.documents, document = null, documentIndex;
-  if (!documents || documents.length === 0) throw new Error("No document open");
-  if (__docName) {
-    for (documentIndex = 0; documentIndex < documents.length; documentIndex++) {
-      if (documents[documentIndex].name === __docName) document = documents[documentIndex];
+    var documents = fl.documents, document = null, documentIndex;
+    if (!documents || documents.length === 0) throw new Error("No document open");
+    if (__docName) {
+        for (documentIndex = 0; documentIndex < documents.length; documentIndex++) {
+            if (documents[documentIndex].name === __docName) document = documents[documentIndex];
+        }
+        if (!document) throw new Error("Document not open: " + __docName);
+    } else if (documents.length > 1) {
+        var documentNames = [];
+        for (documentIndex = 0; documentIndex < documents.length; documentIndex++) {
+            documentNames.push(documents[documentIndex].name);
+        }
+        throw new Error("Multiple documents open; specify `document`: " + documentNames.join(", "));
+    } else {
+        document = documents[0];
     }
-    if (!document) throw new Error("Document not open: " + __docName);
-  } else if (documents.length > 1) {
-    var documentNames = [];
-    for (documentIndex = 0; documentIndex < documents.length; documentIndex++) {
-      documentNames.push(documents[documentIndex].name);
+    if (document.type !== "Flash" && document.type !== "htmlcanvas") {
+        throw new Error("Unsupported document type: " + document.type);
     }
-    throw new Error("Multiple documents open; specify `document`: " + documentNames.join(", "));
-  } else {
-    document = documents[0];
-  }
-  if (document.type !== "Flash" && document.type !== "htmlcanvas") {
-    throw new Error("Unsupported document type: " + document.type);
-  }
-  return document;
+    return document;
 }

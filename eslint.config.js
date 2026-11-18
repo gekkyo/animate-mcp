@@ -73,22 +73,8 @@ export default [
     },
   },
   // Biome does not parse .jsfl, so indent is the only formatting check these files get.
-  // shortcut: files below predate the rule with mixed indents; reformat one and drop it from `ignores`.
   {
     files: ["server/jsfl/**/*.jsfl"],
-    ignores: [
-      "server/jsfl/timeline/export-lottie.jsfl",
-      ...[
-        "library/helpers", "library/index", "library/ops", "document/audit-document", "timeline/convert-to-symbol",
-        "timeline/distribute", "timeline/edit-elements", "timeline/edit-text", "timeline/frames", "timeline/helpers",
-        "timeline/index", "timeline/inspect-timeline", "timeline/layers", "timeline/tween",
-      ].map((name) => `server/jsfl/${name}.jsfl`),
-    ],
-    plugins: { "@stylistic": stylistic },
-    rules: { "@stylistic/indent": ["error", 2] },
-  },
-  {
-    files: ["server/jsfl/timeline/export-lottie.jsfl"],
     plugins: { "@stylistic": stylistic },
     rules: { "@stylistic/indent": ["error", 4] },
   },

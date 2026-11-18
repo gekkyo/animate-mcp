@@ -2,109 +2,109 @@
 // `var __timelineRef` (scene index or library item path) and `var __ops` are injected before this file.
 /** Defines shared layer and frame helpers for the timeline bundle.
  */
-  /** Finds a uniquely named layer and optionally verifies its index.
+/** Finds a uniquely named layer and optionally verifies its index.
    * @param timeline Timeline whose layers are inspected.
    * @param name Layer name to find.
    * @param requestedIndex The expected zero-based layer index, when specified.
    * @returns The matching zero-based layer index.
    */
-  function findLayerIndex(timeline, name, requestedIndex) {
+function findLayerIndex(timeline, name, requestedIndex) {
     var found = -1, matches = 0;
     for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-      if (timeline.layers[layerIndex].name === name) {
-        found = layerIndex;
-        matches++;
-      }
+        if (timeline.layers[layerIndex].name === name) {
+            found = layerIndex;
+            matches++;
+        }
     }
     if (requestedIndex !== undefined) {
-      if (requestedIndex < 0 || requestedIndex >= timeline.layers.length || timeline.layers[requestedIndex].name !== name) {
-        throw new Error('Layer not found: ' + name);
-      }
-      return requestedIndex;
+        if (requestedIndex < 0 || requestedIndex >= timeline.layers.length || timeline.layers[requestedIndex].name !== name) {
+            throw new Error('Layer not found: ' + name);
+        }
+        return requestedIndex;
     }
     if (matches === 0) throw new Error('Layer not found: ' + name);
     if (matches > 1) throw new Error('Layer name is ambiguous: ' + name);
     return found;
-  }
+}
 
-  /** Finds a layer's current zero-based position by object identity.
+/** Finds a layer's current zero-based position by object identity.
    * @param timeline Timeline whose layers are inspected.
    * @param targetLayer The layer object to locate.
    * @returns The layer's zero-based index, or -1 when it is not present.
    */
-  function layerPosition(timeline, targetLayer) {
+function layerPosition(timeline, targetLayer) {
     for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-      if (timeline.layers[layerIndex] === targetLayer) return layerIndex;
+        if (timeline.layers[layerIndex] === targetLayer) return layerIndex;
     }
     return -1;
-  }
+}
 
-  /** Verifies that the selected parent layer can contain the requested layer type.
+/** Verifies that the selected parent layer can contain the requested layer type.
    * @param timeline Timeline whose layers are inspected.
    * @param name Layer name to find.
    * @param layerType The type of layer that will use the parent.
    * @returns The matching parent layer, or null when no parent is specified.
    */
-  function parentFor(timeline, name, layerType) {
+function parentFor(timeline, name, layerType) {
     if (name === undefined) return null;
     var parentIndex = findLayerIndex(timeline, name, undefined), parent = timeline.layers[parentIndex];
     var expectedType = layerType === 'masked' ? 'mask' : 'folder';
     if (parent.layerType !== expectedType) throw new Error('Parent must be a ' + expectedType + ' layer');
     return parent;
-  }
+}
 
-  /** Verifies that relative placement does not put a child before its parent.
+/** Verifies that relative placement does not put a child before its parent.
    * @param timeline Timeline whose layers are inspected.
    * @param layerIndex Zero-based layer index.
    * @param parentLayer The parent layer to validate.
    * @returns Nothing.
    */
-  function validateParentPosition(timeline, layerIndex, parentLayer) {
+function validateParentPosition(timeline, layerIndex, parentLayer) {
     if (!parentLayer) return;
     var parentIndex = layerPosition(timeline, parentLayer);
     if (parentIndex < 0 || parentIndex >= layerIndex) throw new Error('Parent must appear above the layer');
-  }
+}
 
-  /** Returns the layers affected by a frame operation.
+/** Returns the layers affected by a frame operation.
    * @param timeline Timeline whose layers are inspected.
    * @param layerIndex Zero-based layer index.
    * @param ripple Whether the operation affects all non-folder layers.
    * @returns The layers affected by the operation.
    */
-  function affectedLayers(timeline, layerIndex, ripple) {
+function affectedLayers(timeline, layerIndex, ripple) {
     var layers = [];
     if (ripple) {
-      for (var index = 0; index < timeline.layers.length; index++) {
-        if (timeline.layers[index].layerType !== 'folder') layers.push(timeline.layers[index]);
-      }
+        for (var index = 0; index < timeline.layers.length; index++) {
+            if (timeline.layers[index].layerType !== 'folder') layers.push(timeline.layers[index]);
+        }
     } else {
-      layers.push(timeline.layers[layerIndex]);
+        layers.push(timeline.layers[layerIndex]);
     }
     return layers;
-  }
+}
 
-  /** Rejects a frame position inside a tween span.
+/** Rejects a frame position inside a tween span.
    * @param layer The layer containing the frame.
    * @param frameIndex The zero-based frame position to validate.
    * @returns Nothing.
    */
-  function rejectTween(layer, frameIndex) {
+function rejectTween(layer, frameIndex) {
     if (frameIndex >= layer.frames.length) return;
     var frame = layer.frames[frameIndex], spanStart = frame.startFrame;
     var span = layer.frames[spanStart];
     if (frameIndex !== spanStart && span && (span.tweenType || 'none') !== 'none') {
-      throw new Error('Frame is inside a tween');
+        throw new Error('Frame is inside a tween');
     }
-  }
+}
 
-  /** Rejects any tween interiors affected by removing a range.
+/** Rejects any tween interiors affected by removing a range.
    * @param layers Layers affected by the removal.
    * @param frameIndex The zero-based start of the range.
    * @param count The number of frames in the range.
    * @returns Nothing.
    */
-  function rejectTweenRange(layers, frameIndex, count) {
+function rejectTweenRange(layers, frameIndex, count) {
     for (var layerIndex = 0; layerIndex < layers.length; layerIndex++) {
-      for (var offset = 0; offset < count; offset++) rejectTween(layers[layerIndex], frameIndex + offset);
+        for (var offset = 0; offset < count; offset++) rejectTween(layers[layerIndex], frameIndex + offset);
     }
-  }
+}

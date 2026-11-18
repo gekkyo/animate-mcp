@@ -5,17 +5,17 @@
  * @returns The serialized scene export.
  */
 (function () {
-  var document = selectDocument(), timelineIndex;
+    var document = selectDocument(), timelineIndex;
 
-  var scenes = [];
-  for (timelineIndex = 0; timelineIndex < document.timelines.length; timelineIndex++) {
-    var timelineName = document.timelines[timelineIndex].name;
-    try {
-      var timeline = document.timelines[timelineIndex];
-      scenes.push({ name: timelineName, layers: exportTimeline(timeline), structureFingerprint: structureFingerprint(timeline) });
-    } catch (error) {
-      scenes.push({ name: timelineName, error: String(error && error.message ? error.message : error) });
+    var scenes = [];
+    for (timelineIndex = 0; timelineIndex < document.timelines.length; timelineIndex++) {
+        var timelineName = document.timelines[timelineIndex].name;
+        try {
+            var timeline = document.timelines[timelineIndex];
+            scenes.push({ name: timelineName, layers: exportTimeline(timeline), structureFingerprint: structureFingerprint(timeline) });
+        } catch (error) {
+            scenes.push({ name: timelineName, error: String(error && error.message ? error.message : error) });
+        }
     }
-  }
-  return serialize({ document: document.name, type: document.type, scenes: scenes, libraryFingerprint: libraryFingerprint(document.library) });
+    return serialize({ document: document.name, type: document.type, scenes: scenes, libraryFingerprint: libraryFingerprint(document.library) });
 })()

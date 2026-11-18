@@ -4,18 +4,18 @@
  * @returns Compiler output for AS3, or true for Canvas documents.
  */
 (function () {
-  var document = selectDocument();
-  if (document.type !== "Flash" && document.type !== "htmlcanvas") throw new Error("Unsupported document type");
-  if (!document.pathURI) throw new Error("Document is not saved; save first");
-  if (!fl.publishDocument(document.pathURI)) throw new Error("Publish failed");
-  if (document.type === "htmlcanvas") return serialize(true);
+    var document = selectDocument();
+    if (document.type !== "Flash" && document.type !== "htmlcanvas") throw new Error("Unsupported document type");
+    if (!document.pathURI) throw new Error("Document is not saved; save first");
+    if (!fl.publishDocument(document.pathURI)) throw new Error("Publish failed");
+    if (document.type === "htmlcanvas") return serialize(true);
 
-  // Compiler Errors follows the active document, so the caller activates this document in a prior Run.
-  var outputURI = FLfile.platformPathToURI(__publishOutputPath);
-  try {
-    fl.compilerErrors.save(outputURI);
-    return serialize(FLfile.exists(outputURI) ? FLfile.read(outputURI) : "");
-  } finally {
-    if (FLfile.exists(outputURI)) FLfile.remove(outputURI);
-  }
+    // Compiler Errors follows the active document, so the caller activates this document in a prior Run.
+    var outputURI = FLfile.platformPathToURI(__publishOutputPath);
+    try {
+        fl.compilerErrors.save(outputURI);
+        return serialize(FLfile.exists(outputURI) ? FLfile.read(outputURI) : "");
+    } finally {
+        if (FLfile.exists(outputURI)) FLfile.remove(outputURI);
+    }
 })()
