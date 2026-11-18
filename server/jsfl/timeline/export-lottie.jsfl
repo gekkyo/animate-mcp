@@ -36,6 +36,27 @@
         throw new Error("Lottie export is limited to 240 frames per call.");
     }
     /**
+     * Checks whether an open curve's endpoints match its current and previous vertices in either order.
+     * @param curve Curve record containing start and end coordinates.
+     * @param point Current contour vertex.
+     * @param previousPoint Previous contour vertex.
+     * @returns Whether the endpoint pair matches.
+     */
+    function openCurveMatchesEndpoints(curve, point, previousPoint) {
+        return (
+            curve[1] === point[0] &&
+            curve[2] === point[1] &&
+            curve[3] === previousPoint[0] &&
+            curve[4] === previousPoint[1]
+        ) || (
+            curve[1] === previousPoint[0] &&
+            curve[2] === previousPoint[1] &&
+            curve[3] === point[0] &&
+            curve[4] === point[1]
+        );
+    }
+
+    /**
      * Classifies a non-shape Animate element for the diagnostic output.
      * @param element Animate element.
      * @returns Element kind for the Lottie diagnostic.
@@ -63,7 +84,7 @@
         return String(element.elementType || element.instanceType || "unsupported");
     }
     /**
-     * Extracts one eligible closed, solid contour.
+     * Extracts one contour with an optional fill and uniform solid stroke.
      * @param shape Raw Animate shape.
      * @returns Extracted fill/stroke/orientation/points or an unsupported kind.
      */
@@ -74,7 +95,7 @@
         }
         var contour = null;
         var solidInteriorCount = 0;
-        var hasInteriorNoFill = false;
+        var interiorNoFillContours = [];
         for (var contourIndex = 0; contourIndex < contours.length; contourIndex++) {
             var candidate = contours[contourIndex];
             if (!candidate.interior) {
@@ -84,22 +105,28 @@
                 contour = candidate;
                 solidInteriorCount++;
             } else if (candidate.fill && candidate.fill.style === "noFill") {
-                hasInteriorNoFill = true;
+                interiorNoFillContours.push(candidate);
             }
         }
-        if (hasInteriorNoFill) {
+        if (solidInteriorCount && interiorNoFillContours.length) {
             return { kind: "hole" };
         }
         if (solidInteriorCount > 1) {
             return { kind: "multiple-contours" };
         }
-        if (solidInteriorCount !== 1) {
+        if (!solidInteriorCount && interiorNoFillContours.length > 1) {
+            return { kind: "multiple-contours" };
+        }
+        if (!solidInteriorCount && interiorNoFillContours.length === 1) {
+            contour = interiorNoFillContours[0];
+        }
+        if (!contour && contours.length === 1 && !contours[0].interior) {
+            contour = contours[0];
+        }
+        if (!contour) {
             return { kind: "non-solid-fill" };
         }
         var orientation = Number(contour.orientation);
-        if (orientation !== 1 && orientation !== -1) {
-            return { kind: "open-contour" };
-        }
         var edge;
         try {
             edge = contour.getHalfEdge();
@@ -122,6 +149,7 @@
         var strokeCount = 0;
         var edgeCount = 0;
         var edgeStrokes = [];
+        var closed = true;
         while (String(edgeId) !== String(firstEdgeId)) {
             var edgeInfo;
             try {
@@ -180,13 +208,18 @@
                     !controlStart || !control || !controlEnd ||
                     !isFinite(controlStart.x) || !isFinite(controlStart.y) ||
                     !isFinite(control.x) || !isFinite(control.y) ||
-                    !isFinite(controlEnd.x) || !isFinite(controlEnd.y) ||
-                    Number(controlStart.x) !== point[0] || Number(controlStart.y) !== point[1]
+                    !isFinite(controlEnd.x) || !isFinite(controlEnd.y)
                 ) {
                     return { kind: "curve" };
                 }
                 point.push(Number(control.x), Number(control.y));
-                curveEnds.push([points.length, Number(controlEnd.x), Number(controlEnd.y)]);
+                curveEnds.push([
+                    points.length,
+                    Number(controlStart.x),
+                    Number(controlStart.y),
+                    Number(controlEnd.x),
+                    Number(controlEnd.y)
+                ]);
             }
             points.push(point);
             try {
@@ -195,13 +228,28 @@
                 return { kind: "open-contour" };
             }
             edgeId = edge && edge.id;
+            if (!edge) {
+                return { kind: "open-contour" };
+            }
             guard++;
             if (guard > 4096) {
                 return { kind: "too-many-edges" };
             }
-            if (!edge || edgeId === undefined) {
+            if (edgeId === undefined) {
                 return { kind: "open-contour" };
             }
+        }
+        if (orientation !== 1 && orientation !== -1) {
+            if (
+                contours.length !== 1 ||
+                contour.interior ||
+                edgeCount !== 2 ||
+                points.length !== 2 ||
+                (points[0][0] === points[1][0] && points[0][1] === points[1][1])
+            ) {
+                return { kind: "open-contour" };
+            }
+            closed = false;
         }
         if (curved && points.length < 2) {
             return { kind: "curve" };
@@ -209,7 +257,14 @@
         for (var curveIndex = 0; curveIndex < curveEnds.length; curveIndex++) {
             var curveEnd = curveEnds[curveIndex];
             var previousPoint = points[(curveEnd[0] + points.length - 1) % points.length];
-            if (curveEnd[1] !== previousPoint[0] || curveEnd[2] !== previousPoint[1]) {
+            if (
+                (closed &&
+                    (curveEnd[1] !== points[curveEnd[0]][0] ||
+                        curveEnd[2] !== points[curveEnd[0]][1] ||
+                        curveEnd[3] !== previousPoint[0] ||
+                        curveEnd[4] !== previousPoint[1])) ||
+                (!closed && !openCurveMatchesEndpoints(curveEnd, points[curveEnd[0]], previousPoint))
+            ) {
                 return { kind: "curve" };
             }
         }
@@ -258,12 +313,18 @@
                 miterLimit: firstStroke.miterLimit
             };
         }
-        if (!curved && points.length !== 4) {
+        var fillColor = contour.fill && contour.fill.style === "solid" ? String(contour.fill.color) : "";
+        if (!stroke && !fillColor) {
+            return { skip: true };
+        }
+        if (closed && !curved && points.length !== 4) {
             return { kind: "curve" };
         }
-        var fillColor = String(contour.fill.color);
         if (curved) {
-            return { fill: fillColor, stroke: stroke, orientation: String(orientation), points: points };
+            return { fill: fillColor, stroke: stroke, orientation: closed ? String(orientation) : "open", closed: closed, points: points };
+        }
+        if (!closed) {
+            return { fill: fillColor, stroke: stroke, orientation: "open", closed: false, points: points };
         }
         var minX = points[0][0];
         var maxX = points[0][0];
@@ -287,7 +348,7 @@
         ) {
             return { kind: "non-rectangle" };
         }
-        return { fill: fillColor, stroke: stroke, orientation: String(orientation), points: points };
+        return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points };
     }
     var output = [
         "META|" +
@@ -412,6 +473,8 @@
                         var rectangle = readRectangle(child.contours ? child : child.shape);
                         if (rectangle.kind) {
                             diag(parentFrame, layerName, rectangle.kind);
+                        } else if (rectangle.skip) {
+                            continue;
                         } else {
                             for (var point = 0; point < rectangle.points.length; point++) {
                                 var x = rectangle.points[point][0];
@@ -497,6 +560,8 @@
                 var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);
                 if (rectangle.kind) {
                     diag(frameIndex, shapes[shapeIndex].layerName, rectangle.kind);
+                } else if (rectangle.skip) {
+                    continue;
                 } else {
                     var pointValues = [];
                     for (var vertexIndex = 0; vertexIndex < rectangle.points.length; vertexIndex++) {
@@ -510,9 +575,9 @@
                             "|" +
                             encodeURIComponent(shapes[shapeIndex].layerName) +
                             "|" +
-                            rectangle.fill +
+                            (rectangle.fill || "") +
                             "|" +
-                            rectangle.orientation +
+                            (rectangle.closed ? rectangle.orientation : "open") +
                             "|" +
                             pointValues.join(";") +
                             "|" +

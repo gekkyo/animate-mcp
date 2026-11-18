@@ -335,10 +335,10 @@ async function captureAnimateFrames(runJsfl, pathURI) {
     return framePaths;
 }
 
-/** Draws the original stroke-band rectangle and isolated join fixtures on frame 13.
+/** Draws stroke, fill-alpha and open-path fixtures on frame 13.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
- * @returns Join and translucent-stroke fixture locations and Animate edge readbacks.
+ * @returns Fixture locations and Animate edge readbacks.
  */
 async function addStrokeComparisonFixtures(runJsfl, pathURI) {
     const code = `(function () {
@@ -405,6 +405,76 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
             }
             readbacks.push("fill\\t" + colors.join(","));
         }
+        function readPathStroke(layerIndex, tag, expectedCap, left, top) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing path fixture: " + tag);
+            var rawShape = shape.contours ? shape : shape.shape, values = [], points = [];
+            for (var i = 0; i < rawShape.contours.length; i++) {
+                var contour = rawShape.contours[i], edge = contour.getHalfEdge(), firstId = edge && edge.id, guard = 0;
+                while (edge && guard++ < 128) {
+                    var edgeInfo = edge.getEdge(), strokeInfo = edgeInfo && edgeInfo.stroke;
+                    if (strokeInfo && strokeInfo.style !== "noStroke") {
+                        values.push(String(strokeInfo.capType) + ":" + String(strokeInfo.color));
+                        var vertex = edge.getVertex();
+                        points.push(String(vertex.x) + "," + String(vertex.y));
+                    }
+                    edge = edge.getNext();
+                    if (edge && String(edge.id) === String(firstId)) break;
+                }
+            }
+            if (!values.length) throw new Error("Missing path stroke edges: " + tag);
+            var unique = {};
+            for (var j = 0; j < values.length; j++) unique["$" + values[j]] = true;
+            var keys = [];
+            for (var key in unique) keys.push(key.substring(1));
+            if (keys.length !== 1 || keys[0] !== expectedCap + ":#FF0000") throw new Error("Unexpected path stroke readback: " + tag + " " + keys.join(","));
+            readbacks.push(tag + "\\t" + left + "\\t" + top + "\\t" + points.join(";") + "\\t" + keys[0]);
+        }
+        function readOpenCurve(layerIndex, left, top, controlX, controlY) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT + 3}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing open curve fixture");
+            var rawShape = shape.contours ? shape : shape.shape;
+            if (rawShape.contours.length !== 1) throw new Error("Open curve must have exactly one contour");
+            var contour = rawShape.contours[0], edge = contour.getHalfEdge(), firstId = edge && edge.id, rows = [], guard = 0;
+            if (contour.interior || contour.orientation === 1 || contour.orientation === -1) {
+                throw new Error("Open curve did not read back as a non-interior open contour");
+            }
+            while (edge && guard++ < 8) {
+                var edgeInfo = edge.getEdge(), vertex = edge.getVertex(), controls = [];
+                if (!edgeInfo || edgeInfo.isLine !== 0) throw new Error("Open curve edge did not read back as curved");
+                for (var controlIndex = 0; controlIndex < 3; controlIndex++) {
+                    var point = edgeInfo.getControl(controlIndex);
+                    controls.push(point && [Number(point.x), Number(point.y)]);
+                }
+                rows.push({vertex: [Number(vertex.x), Number(vertex.y)], controls: controls});
+                edge = edge.getNext();
+                if (edge && String(edge.id) === String(firstId)) break;
+            }
+            if (rows.length !== 2 || !edge || String(edge.id) !== String(firstId)) {
+                throw new Error("Open curve should walk exactly two half-edges");
+            }
+            var expected = [[left, top], [controlX, controlY], [520, 180]];
+            for (var rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+                for (var pointIndex = 0; pointIndex < 3; pointIndex++) {
+                    if (rows[rowIndex].controls[pointIndex][0] !== expected[pointIndex][0] ||
+                        rows[rowIndex].controls[pointIndex][1] !== expected[pointIndex][1]) {
+                        throw new Error("Open curve control readback mismatch");
+                    }
+                }
+            }
+            readbacks.push("open-curve\\t" + left + "\\t" + top + "\\t" + controlX + "," + controlY);
+        }
+        function readStrokeOnlyRectangle(layerIndex) {
+            var elements = timeline.layers[layerIndex].frames[${FRAME_COUNT}].elements, shape = elements && elements[0];
+            if (!shape) throw new Error("Missing no-fill rectangle");
+            var rawShape = shape.contours ? shape : shape.shape, styles = [];
+            for (var i = 0; i < rawShape.contours.length; i++) {
+                var contour = rawShape.contours[i];
+                if (contour.interior && contour.fill) styles.push(String(contour.fill.style));
+            }
+            if (styles.indexOf("solid") >= 0) throw new Error("Stroke-only rectangle unexpectedly has a solid fill");
+            readbacks.push("closed-no-fill\\t" + styles.join(","));
+        }
         try {
             fill.style = "solid"; fill.color = "#000000"; doc.setCustomFill(fill);
             configureStroke("miter", 4, 3);
@@ -448,6 +518,47 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
             // 4th argument suppresses the stroke; the toolbar noStroke style alone does not.
             doc.addNewRectangle({left: 450, top: 100, right: 510, bottom: 160}, 0, false, true);
             readFillAlpha(fillLayer);
+            doc.selectNone(); // with a selection, setCustom* recolors it instead of the toolbar
+            fill.color = "#00FF00"; doc.setCustomFill(fill);
+            // 6-digit color keeps the previous fixture's alpha in the toolbar stroke; state opaque explicitly.
+            stroke = doc.getCustomStroke("toolbar"); stroke.style = "solid";
+            stroke.color = "#FF0000FF"; stroke.thickness = 4; stroke.joinType = "miter"; stroke.miterLimit = 3;
+            stroke.capType = "round"; doc.setCustomStroke(stroke);
+            var noFillLayer = timeline.addNewLayer("lottie_closed_no_fill_stroke", "normal", true);
+            timeline.currentLayer = noFillLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+            doc.addNewRectangle({left: 35, top: 280, right: 105, bottom: 340}, 0, true, false);
+            readStrokeOnlyRectangle(noFillLayer);
+            readPathStroke(noFillLayer, "closed-no-fill-stroke", "round", 35, 280);
+            var caps = ["none", "round", "square"], capReadbacks = [];
+            for (var capIndex = 0; capIndex < caps.length; capIndex++) {
+                var cap = caps[capIndex], left = 145 + capIndex * 115;
+                stroke.capType = cap; doc.setCustomStroke(stroke);
+                var capLayer = timeline.addNewLayer("lottie_open_line_" + cap, "normal", true);
+                timeline.currentLayer = capLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT};
+                // unverified: addNewLine exposes a traversable open raw-shape contour in Animate.
+                doc.addNewLine({x: left, y: 310}, {x: left + 80, y: 350});
+                readPathStroke(capLayer, "open-line-" + cap, cap, left, 310);
+                capReadbacks.push({cap: cap, left: left, top: 310});
+            }
+            stroke.capType = "round"; doc.setCustomStroke(stroke);
+            var curveLayer = timeline.addNewLayer("lottie_open_curve", "normal", true);
+            timeline.currentLayer = curveLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 3}); timeline.currentFrame = ${FRAME_COUNT + 3};
+            var curvePath = fl.drawingLayer.newPath();
+            curvePath.addCurve(440, 180, 480, 245, 520, 180);
+            curvePath.makeShape(true, false);
+            doc.selection = timeline.layers[curveLayer].frames[${FRAME_COUNT + 3}].elements;
+            doc.setCustomStroke(stroke);
+            doc.selectNone();
+            readOpenCurve(curveLayer, 440, 180, 480, 245);
+            // Drawn end-to-start so the first half-edge starts at the opposite endpoint.
+            var reverseLayer = timeline.addNewLayer("lottie_open_curve_reversed", "normal", true);
+            timeline.currentLayer = reverseLayer; timeline.insertBlankKeyframe(${FRAME_COUNT + 4}); timeline.currentFrame = ${FRAME_COUNT + 4};
+            var reversePath = fl.drawingLayer.newPath();
+            reversePath.addCurve(520, 270, 480, 335, 440, 270);
+            reversePath.makeShape(true, false);
+            doc.selection = timeline.layers[reverseLayer].frames[${FRAME_COUNT + 4}].elements;
+            doc.setCustomStroke(stroke);
+            doc.selectNone();
         } catch (error) {
             operationError = String(error);
         } finally {
@@ -493,7 +604,31 @@ async function addStrokeComparisonFixtures(runJsfl, pathURI) {
         joins.map(({ join }) => join),
         ["miter", "round", "bevel"],
     );
-    return { joins, alpha: { left: 450, top: 20, color: alphaColors[0] } };
+    const closedNoFillRow = rows.find((line) => line.startsWith("closed-no-fill\t"));
+    assert.ok(closedNoFillRow, "Animate stroke-only closed rectangle readback is missing");
+    const capFixtures = rows
+        .filter((line) => line.startsWith("open-line-"))
+        .map((line) => {
+            const [tag, left, top, points, stroke] = line.split("\t");
+            const cap = tag.slice("open-line-".length);
+            assert.ok(points?.split(";").length >= 2, `Open-line readback has too few points: ${line}`);
+            assert.equal(stroke?.split(":")[0], cap, `Animate cap readback mismatch: ${line}`);
+            return { cap, left: Number(left), top: Number(top) };
+        });
+    assert.deepEqual(
+        capFixtures.map(({ cap }) => cap),
+        ["none", "round", "square"],
+    );
+    const curveRow = rows.find((line) => line.startsWith("open-curve\t"));
+    assert.ok(curveRow, "Animate open-curve readback is missing");
+    const [, curveLeft, curveTop, curveControl] = curveRow.split("\t");
+    return {
+        joins,
+        alpha: { left: 450, top: 20, color: alphaColors[0] },
+        closedNoFill: { left: 35, top: 280 },
+        openCaps: capFixtures,
+        openCurve: { left: Number(curveLeft), top: Number(curveTop), control: curveControl },
+    };
 }
 
 /** Finds the exported shape layer whose first path starts at the fixture's left/top (both, since fixtures share columns).
@@ -915,6 +1050,79 @@ try {
     assert.deepEqual(varyingOpacity?.slice(0, 3), [50, 100, 25]);
     const fillLayer = findShapeLayer(strokeAnimation, 450, 100);
     assert.equal(fillLayer?.shapes.find(({ ty }) => ty === "fl")?.o?.k?.[0]?.s?.[0], 50);
+    const noFillLayer = findShapeLayer(
+        strokeAnimation,
+        strokeFixtures.closedNoFill.left,
+        strokeFixtures.closedNoFill.top,
+    );
+    assert.equal(noFillLayer?.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0]?.c, true);
+    assert.ok(noFillLayer?.shapes.some(({ ty }) => ty === "st"));
+    assert.ok(!noFillLayer?.shapes.some(({ ty }) => ty === "fl"));
+    const capValues = { none: 1, round: 2, square: 3 };
+    for (const { cap, left, top } of strokeFixtures.openCaps) {
+        const layer = findShapeLayer(strokeAnimation, left, top);
+        assert.equal(layer?.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0]?.c, false);
+        assert.equal(layer?.shapes.find(({ ty }) => ty === "st")?.lc, capValues[cap]);
+        assert.ok(!layer?.shapes.some(({ ty }) => ty === "fl"));
+    }
+    // Slots are shared across exported frames, so the curve (different cap/join) exports alone.
+    const curveExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(lottieDir, "open-curve"),
+            startFrame: FRAME_COUNT + 4,
+            endFrame: FRAME_COUNT + 4,
+        }),
+        "export_lottie open curve via execute_write",
+    );
+    assert.deepEqual(curveExport.diagnostics, []);
+    const curveAnimation = JSON.parse(await readFile(curveExport.path, "utf8"));
+    const reverseExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(lottieDir, "open-curve-reversed"),
+            startFrame: FRAME_COUNT + 5,
+            endFrame: FRAME_COUNT + 5,
+        }),
+        "export_lottie reversed open curve via execute_write",
+    );
+    assert.deepEqual(reverseExport.diagnostics, []);
+    const reverseAnimation = JSON.parse(await readFile(reverseExport.path, "utf8"));
+    for (const [animationData, left, top, control] of [
+        [curveAnimation, 440, 180, [480, 245]],
+        [reverseAnimation, 440, 270, [480, 335]],
+    ]) {
+        const path = findShapeLayer(animationData, left, top)?.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0];
+        assert.equal(path?.v?.length, 2);
+        // A quadratic exports exactly as a cubic whose tangents are 2/3 of the way to the control point,
+        // whichever endpoint the first half-edge starts at.
+        const [v0, v1] = path.v;
+        /**
+         * Compares two numbers within a small tolerance.
+         * @param {number} a First value.
+         * @param {number} b Second value.
+         * @returns {boolean} Whether they match.
+         */
+        const near = (a, b) => Math.abs(a - b) < 0.01;
+        assert.ok(
+            near(path.o[0][0], ((control[0] - v0[0]) * 2) / 3) && near(path.o[0][1], ((control[1] - v0[1]) * 2) / 3),
+        );
+        assert.ok(
+            near(path.i[1][0], ((control[0] - v1[0]) * 2) / 3) && near(path.i[1][1], ((control[1] - v1[1]) * 2) / 3),
+        );
+    }
+    const openCurveLayer = findShapeLayer(curveAnimation, strokeFixtures.openCurve.left, strokeFixtures.openCurve.top);
+    const openCurvePath = openCurveLayer?.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0];
+    assert.equal(openCurvePath?.c, false);
+    assert.equal(openCurvePath?.v?.length, 2);
+    assert.ok(
+        openCurvePath?.i?.some(([x, y]) => x !== 0 || y !== 0),
+        "open curve exports an incoming tangent",
+    );
+    assert.ok(
+        openCurvePath?.o?.some(([x, y]) => x !== 0 || y !== 0),
+        "open curve exports an outgoing tangent",
+    );
+    assert.ok(openCurveLayer?.shapes.some(({ ty }) => ty === "st"));
+    assert.ok(!openCurveLayer?.shapes.some(({ ty }) => ty === "fl"));
     const strokeBand = await compareStrokeBand(
         runJsfl,
         document.pathURI,

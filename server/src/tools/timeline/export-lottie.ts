@@ -23,8 +23,9 @@ const EXPORT_LOTTIE_INPUT = {
 
 type ExportShape = {
     layer: string;
-    color: [number, number, number];
-    alpha: number;
+    color?: [number, number, number];
+    alpha?: number;
+    closed: boolean;
     stroke?: {
         color: [number, number, number];
         alpha: number;
@@ -38,6 +39,17 @@ type ExportShape = {
     outTangents: [number, number][];
 };
 type LottieDiagnostic = { frame: number; layer: string; kind: string };
+
+/**
+ * Returns the relative Lottie tangent from a vertex toward a quadratic control point.
+ * @param from Source vertex.
+ * @param control Point carrying the quadratic control coordinates.
+ * @returns Relative tangent vector.
+ */
+const toward = (from: number[], control: number[]): [number, number] => [
+    ((control[2] - from[0]) * 2) / 3,
+    ((control[3] - from[1]) * 2) / 3,
+];
 
 /**
  * Builds held keyframes plus the terminal key at the exclusive end frame.
@@ -220,13 +232,21 @@ function parseExtraction(
             ) {
                 throw new Error(`Incomplete rectangle record at frame ${absoluteFrame + 1}.`);
             }
-            if (!["-1", "1"].includes(orientation)) {
+            if (!["-1", "1", "open"].includes(orientation)) {
                 throw new Error(`Invalid rectangle contour metadata at frame ${absoluteFrame + 1}.`);
             }
+            const closed = orientation !== "open";
             const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
             const curved = points.some((point) => point.length === 4);
+            let invalidPointCount = points.length < 2;
+            if (!closed) {
+                invalidPointCount = points.length !== 2;
+            }
+            if (closed && !curved) {
+                invalidPointCount = points.length !== 4;
+            }
             if (
-                (curved ? points.length < 2 : points.length !== 4) ||
+                invalidPointCount ||
                 points.some(
                     (point) =>
                         (point.length !== 2 && point.length !== 4) ||
@@ -236,16 +256,25 @@ function parseExtraction(
                 throw new Error(`Invalid contour vertices at frame ${absoluteFrame + 1}.`);
             }
             const vertices = points.map(([x, y]) => [x, y] as [number, number]);
-            const inTangents = points.map((point): [number, number] => {
-                return point.length === 4
-                    ? ([((point[2] - point[0]) * 2) / 3, ((point[3] - point[1]) * 2) / 3] as [number, number])
-                    : [0, 0];
+            const openCurve = !closed ? points.find((point) => point.length === 4) : undefined;
+            const inTangents = points.map((point, index): [number, number] => {
+                if (!closed && index === 0) {
+                    return [0, 0];
+                }
+                if (!closed && index === 1 && openCurve) {
+                    return toward(point, openCurve);
+                }
+                return point.length === 4 ? toward(point, point) : [0, 0];
             });
             const outTangents = points.map((point, index): [number, number] => {
+                if (!closed && index === points.length - 1) {
+                    return [0, 0];
+                }
+                if (!closed && index === 0 && openCurve) {
+                    return toward(point, openCurve);
+                }
                 const next = points[(index + 1) % points.length];
-                return next.length === 4
-                    ? ([((next[2] - point[0]) * 2) / 3, ((next[3] - point[1]) * 2) / 3] as [number, number])
-                    : [0, 0];
+                return next.length === 4 ? toward(point, next) : [0, 0];
             });
             const localFrame = absoluteFrame - startFrameIndex;
             if (frames[localFrame][shapeIndex]) {
@@ -253,7 +282,8 @@ function parseExtraction(
             }
             const shape: ExportShape = {
                 layer,
-                ...parseFillColor(fill),
+                ...(fill ? parseFillColor(fill) : {}),
+                closed,
                 vertices,
                 inTangents,
                 outTangents,
@@ -323,7 +353,7 @@ function pathShape(frame: ExportShape, vertexCount: number) {
         inTangents.push([0, 0]);
         outTangents.push(vertices.length === vertexCount ? [...lastOutTangent] : [0, 0]);
     }
-    return { c: true, v: vertices, i: inTangents, o: outTangents };
+    return { c: frame.closed, v: vertices, i: inTangents, o: outTangents };
 }
 
 /**
@@ -357,6 +387,18 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     });
                 }
             }
+            const topology = firstSupported.closed;
+            for (let index = 0; index < shapeFrames.length; index++) {
+                const frame = shapeFrames[index];
+                if (frame && frame.closed !== topology) {
+                    shapeFrames[index] = undefined;
+                    input.diagnostics.push({
+                        frame: input.startFrameIndex + index + 1,
+                        layer: frame.layer,
+                        kind: "open-contour",
+                    });
+                }
+            }
             const vertexCount = Math.max(...shapeFrames.map((frame) => frame?.vertices.length ?? 0));
             let lastFrame = firstSupported;
             const pathKeys: {
@@ -375,16 +417,18 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: frameCount,
                 s: [pathShape(lastFrame, vertexCount)],
             });
-            let lastFillColor = [...lastFrame.color.map((value) => value / 255), 1];
+            const firstFill = shapeFrames.find((frame) => frame?.color !== undefined);
+            const lastFill = [...shapeFrames].reverse().find((frame) => frame?.color !== undefined);
+            let fillColor = [...(lastFill?.color ?? [0, 0, 0]).map((value) => value / 255), 1];
             const colorKeys = holdKeys(
                 shapeFrames,
                 (frame) => {
-                    if (frame) {
-                        lastFillColor = [...frame.color.map((value) => value / 255), 1];
+                    if (frame?.color) {
+                        fillColor = [...frame.color.map((value) => value / 255), 1];
                     }
-                    return lastFillColor;
+                    return fillColor;
                 },
-                lastFillColor,
+                fillColor,
             );
             const strokeFrames = shapeFrames.map((frame) => frame?.stroke);
             const firstStroke = strokeFrames.find((stroke) => stroke !== undefined);
@@ -405,7 +449,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 : [];
             const opacityKeys = holdKeys(
                 shapeFrames,
-                (frame) => [frame ? Math.round((frame.alpha / 255) * 100) : 0],
+                (frame) => [frame?.color ? Math.round(((frame.alpha ?? 255) / 255) * 100) : 0],
                 [0],
             );
             layers.push({
@@ -447,15 +491,19 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                               },
                           ]
                         : []),
-                    {
-                        ty: "fl",
-                        c: { a: 1, k: colorKeys },
-                        o: { a: 1, k: opacityKeys },
-                        r: 1,
-                        nm: "Fill",
-                        mn: "ADBE Vector Graphic - Fill",
-                        hd: false,
-                    },
+                    ...(firstFill
+                        ? [
+                              {
+                                  ty: "fl",
+                                  c: { a: 1, k: colorKeys },
+                                  o: { a: 1, k: opacityKeys },
+                                  r: 1,
+                                  nm: "Fill",
+                                  mn: "ADBE Vector Graphic - Fill",
+                                  hd: false,
+                              },
+                          ]
+                        : []),
                     {
                         ty: "tr",
                         p: { a: 0, k: [0, 0] },
@@ -492,7 +540,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Solid fills and uniform solid strokes (including alpha) on rectangles and single-contour closed paths (exact quadratic-to-cubic conversion), including one level of Graphic/MovieClip symbols with similarity transforms, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Stroke-only paths remain unsupported (`non-solid-fill`), as do holes, multiple contours and non-similarity symbol transforms. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Single-contour paths with optional solid fills and uniform solid strokes (including alpha) are exported; single-edge open lines (straight or one curve) use none/round/square caps, and closed curved paths use exact quadratic-to-cubic conversion. One level of Graphic/MovieClip symbols with similarity transforms is supported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Holes, multiple contours and non-similarity symbol transforms remain unsupported. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",

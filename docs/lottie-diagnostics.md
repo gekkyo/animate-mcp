@@ -6,10 +6,10 @@ Diagnostics are returned as `{ frame, layer, kind }`. Frame numbers are 1-based.
 
 | Kind | Meaning |
 | --- | --- |
-| `open-contour` | The contour is open or its half-edge/vertex data cannot be read. |
+| `open-contour` | An open contour is not a single-edge line/curve, half-edge/vertex data cannot be read, or a shape slot changes between open and closed topology. |
 | `hole` | The shape contains an interior no-fill contour (a hole). |
 | `multiple-contours` | More than one solid interior contour was found. |
-| `non-solid-fill` | The shape has no supported solid interior fill. Stroke-only contours currently use this diagnostic. |
+| `non-solid-fill` | The shape has an unsupported or non-solid fill; a stroke-only contour with a supported stroke is exported without a fill item. |
 | `non-finite-contour` | A contour vertex is not finite. |
 | `curve` | Curve controls are unreadable/inconsistent, or a non-curve path is not a supported rectangle. |
 | `too-many-edges` | Contour traversal exceeded its 4096-edge guard. |
@@ -36,4 +36,4 @@ Alpha and color effects on symbol instances are unsupported and produce `color-e
 
 ## Precedence
 
-For one raw shape, topology checks run in this order: `hole`, `multiple-contours`, `non-solid-fill`. Read/geometry failures can therefore precede stroke diagnostics. Within stroke diagnostics, edge disagreement yields `mixed-stroke` first; for uniform edges, unsupported style yields `non-solid-stroke`, then unsupported `stroke.alpha` metadata yields `non-opaque-stroke`, then width and cap/join/miter metadata yield `non-solid-stroke`. Alpha encoded in 8-digit fill and stroke colors is supported. Diagnostics are deduplicated by frame, layer, and kind.
+For one raw shape, topology checks run in this order: `hole`, `multiple-contours`, `non-solid-fill`. A contour with neither a supported fill nor a stroke is silently omitted. Read/geometry failures can therefore precede stroke diagnostics. Open paths are supported only when represented by a single edge (two distinct vertices); one quadratic segment is converted to open Lottie tangents. Other open contours yield `open-contour`. If one shape slot alternates between open and closed paths, frames whose topology differs from its first supported path yield `open-contour` and hold the previous supported path, so emitted Lottie `c` stays constant. Fill presence may vary in a slot: the exporter keeps the path and switches fill opacity between 0 and 100 rather than relying on Lottie fill-item topology changes. Within stroke diagnostics, edge disagreement yields `mixed-stroke` first; for uniform edges, unsupported style yields `non-solid-stroke`, then unsupported `stroke.alpha` metadata yields `non-opaque-stroke`, then width and cap/join/miter metadata yield `non-solid-stroke`. Alpha encoded in 8-digit fill and stroke colors is supported. Diagnostics are deduplicated by frame, layer, and kind.
