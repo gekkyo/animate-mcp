@@ -21,7 +21,12 @@ const EXPORT_LOTTIE_INPUT = {
     endFrame: z.number().int().positive().optional().describe("Last frame to export, 1-based and inclusive"),
 };
 
-type ExportShape = { color: [number, number, number]; vertices: [number, number][] };
+type ExportShape = {
+    color: [number, number, number];
+    vertices: [number, number][];
+    inTangents: [number, number][];
+    outTangents: [number, number][];
+};
 type LottieDiagnostic = { frame: number; layer: string; kind: string };
 
 /**
@@ -156,18 +161,40 @@ function parseExtraction(
             if (!["-1", "1"].includes(orientation)) {
                 throw new Error(`Invalid rectangle contour metadata at frame ${absoluteFrame + 1}.`);
             }
-            const vertices = rawPoints.split(";").map((point) => point.split(",").map(Number));
+            const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
+            const curved = points.some((point) => point.length === 4);
             if (
-                vertices.length !== 4 ||
-                vertices.some((point) => point.length !== 2 || point.some((coordinate) => !Number.isFinite(coordinate)))
+                (curved ? points.length < 2 : points.length !== 4) ||
+                points.some(
+                    (point) =>
+                        (point.length !== 2 && point.length !== 4) ||
+                        point.some((coordinate) => !Number.isFinite(coordinate)),
+                )
             ) {
-                throw new Error(`Invalid rectangle vertices at frame ${absoluteFrame + 1}.`);
+                throw new Error(`Invalid contour vertices at frame ${absoluteFrame + 1}.`);
             }
+            const vertices = points.map(([x, y]) => [x, y] as [number, number]);
+            const inTangents = points.map((point): [number, number] => {
+                return point.length === 4
+                    ? ([((point[2] - point[0]) * 2) / 3, ((point[3] - point[1]) * 2) / 3] as [number, number])
+                    : [0, 0];
+            });
+            const outTangents = points.map((point, index): [number, number] => {
+                const next = points[(index + 1) % points.length];
+                return next.length === 4
+                    ? ([((next[2] - point[0]) * 2) / 3, ((next[3] - point[1]) * 2) / 3] as [number, number])
+                    : [0, 0];
+            });
             const localFrame = absoluteFrame - startFrameIndex;
             if (frames[localFrame][shapeIndex]) {
                 throw new Error(`Animate returned duplicate shape index ${shapeIndex} at frame ${absoluteFrame + 1}.`);
             }
-            frames[localFrame][shapeIndex] = { color: parseFillColor(fill), vertices: vertices as [number, number][] };
+            frames[localFrame][shapeIndex] = {
+                color: parseFillColor(fill),
+                vertices,
+                inTangents,
+                outTangents,
+            };
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -188,6 +215,30 @@ function parseExtraction(
 }
 
 /**
+ * Pads a path to a consistent vertex count without changing its rendered contour.
+ * @param frame Extracted shape for one keyframe.
+ * @param vertexCount Required path vertex count.
+ * @returns Lottie shape path with padded vertices and tangents.
+ */
+function pathShape(frame: ExportShape, vertexCount: number) {
+    const vertices = frame.vertices.map((vertex) => [...vertex] as [number, number]);
+    const inTangents = frame.inTangents.map((tangent) => [...tangent] as [number, number]);
+    const outTangents = frame.outTangents.map((tangent) => [...tangent] as [number, number]);
+    const lastVertex = vertices.at(-1);
+    const lastOutTangent = outTangents.at(-1);
+    if (!lastVertex || !lastOutTangent) {
+        throw new Error("Cannot pad an empty Lottie path.");
+    }
+    while (vertices.length < vertexCount) {
+        outTangents[outTangents.length - 1] = [0, 0];
+        vertices.push([...lastVertex]);
+        inTangents.push([0, 0]);
+        outTangents.push(vertices.length === vertexCount ? [...lastOutTangent] : [0, 0]);
+    }
+    return { c: true, v: vertices, i: inTangents, o: outTangents };
+}
+
+/**
  * Converts extracted solid rectangles into one-layer hold-key Lottie.
  * @param input Parsed Animate extraction.
  * @returns Lottie animation data.
@@ -200,6 +251,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
         const shapeFrames = input.frames.map((frame) => frame[shapeIndex]);
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
+            const vertexCount = Math.max(...shapeFrames.map((frame) => frame?.vertices.length ?? 0));
             let lastFrame = firstSupported;
             const pathKeys: {
                 t: number;
@@ -209,27 +261,13 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 lastFrame = frame ?? lastFrame;
                 return {
                     t: index,
-                    s: [
-                        {
-                            c: true,
-                            v: lastFrame.vertices,
-                            i: lastFrame.vertices.map(() => [0, 0]),
-                            o: lastFrame.vertices.map(() => [0, 0]),
-                        },
-                    ],
+                    s: [pathShape(lastFrame, vertexCount)],
                     h: 1,
                 };
             });
             pathKeys.push({
                 t: frameCount,
-                s: [
-                    {
-                        c: true,
-                        v: lastFrame.vertices,
-                        i: lastFrame.vertices.map(() => [0, 0]),
-                        o: lastFrame.vertices.map(() => [0, 0]),
-                    },
-                ],
+                s: [pathShape(lastFrame, vertexCount)],
             });
             const colorKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => {
                 lastFrame = frame ?? lastFrame;
@@ -310,11 +348,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill raw rectangles and one level of Graphic/MovieClip symbol rectangles are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill rectangles and single-contour closed paths using exact quadratic-to-cubic conversion, including one level of Graphic/MovieClip symbols, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
-        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge.isLine/Edge.stroke classification, and symbol-local vertex coordinates transformed by the instance matrix. Solid raw rectangles and one-level Graphic/MovieClip rectangle symbols are supported; unsupported symbol contents are returned as diagnostics.",
+        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge.isLine/Edge.stroke classification, Edge.getControl(1) quadratic controls, and symbol-local contour coordinates transformed by the instance matrix. Solid single-contour rectangles and quadratic paths are supported; unsupported symbol contents are returned as diagnostics.",
     },
     inputSchema: EXPORT_LOTTIE_INPUT,
     run: async ({ outputDir, onConflict, startFrame, endFrame }, deps: ToolDeps) => {

@@ -63,7 +63,7 @@
         return String(element.elementType || element.instanceType || "unsupported");
     }
     /**
-     * Extracts one eligible closed, solid rectangle contour.
+     * Extracts one eligible closed, solid contour.
      * @param shape Raw Animate shape.
      * @returns Extracted color/orientation/points or an unsupported kind.
      */
@@ -115,6 +115,7 @@
         }
         var edgeId = null;
         var points = [];
+        var curveEnds = [];
         var guard = 0;
         var curved = false;
         var hasStroke = false;
@@ -144,7 +145,31 @@
             if (!vertex || !isFinite(vertex.x) || !isFinite(vertex.y)) {
                 return { kind: "non-finite-contour" };
             }
-            points.push([Number(vertex.x), Number(vertex.y)]);
+            var point = [Number(vertex.x), Number(vertex.y)];
+            if (edgeInfo.isLine === 0) {
+                var controlStart;
+                var control;
+                var controlEnd;
+                try {
+                    controlStart = edgeInfo.getControl(0);
+                    control = edgeInfo.getControl(1);
+                    controlEnd = edgeInfo.getControl(2);
+                } catch (error) {
+                    return { kind: "curve" };
+                }
+                if (
+                    !controlStart || !control || !controlEnd ||
+                    !isFinite(controlStart.x) || !isFinite(controlStart.y) ||
+                    !isFinite(control.x) || !isFinite(control.y) ||
+                    !isFinite(controlEnd.x) || !isFinite(controlEnd.y) ||
+                    Number(controlStart.x) !== point[0] || Number(controlStart.y) !== point[1]
+                ) {
+                    return { kind: "curve" };
+                }
+                point.push(Number(control.x), Number(control.y));
+                curveEnds.push([points.length, Number(controlEnd.x), Number(controlEnd.y)]);
+            }
+            points.push(point);
             try {
                 edge = edge.getNext();
             } catch (error) {
@@ -152,18 +177,36 @@
             }
             edgeId = edge && edge.id;
             guard++;
-            if (!edge || edgeId === undefined || guard > 64) {
+            if (guard > 4096) {
+                return { kind: "too-many-edges" };
+            }
+            if (!edge || edgeId === undefined) {
                 return { kind: "open-contour" };
             }
         }
-        if (curved) {
+        if (curved && points.length < 2) {
             return { kind: "curve" };
+        }
+        for (var curveIndex = 0; curveIndex < curveEnds.length; curveIndex++) {
+            var curveEnd = curveEnds[curveIndex];
+            var previousPoint = points[(curveEnd[0] + points.length - 1) % points.length];
+            if (curveEnd[1] !== previousPoint[0] || curveEnd[2] !== previousPoint[1]) {
+                return { kind: "curve" };
+            }
         }
         if (hasStroke) {
             return { kind: "stroke" };
         }
-        if (points.length !== 4) {
+        if (!curved && points.length !== 4) {
             return { kind: "curve" };
+        }
+        var fillColor = String(contour.fill.color);
+        var rgba = /^(?:#|0x)?[0-9a-f]{6}([0-9a-f]{2})$/i.exec(fillColor);
+        if (rgba && rgba[1].toLowerCase() !== "ff") {
+            return { kind: "non-opaque-fill" };
+        }
+        if (curved) {
+            return { fill: fillColor, orientation: String(orientation), points: points };
         }
         var minX = points[0][0];
         var maxX = points[0][0];
@@ -186,11 +229,6 @@
             !cornerKeys["$" + minX + "," + maxY]
         ) {
             return { kind: "non-rectangle" };
-        }
-        var fillColor = String(contour.fill.color);
-        var rgba = /^(?:#|0x)?[0-9a-f]{6}([0-9a-f]{2})$/i.exec(fillColor);
-        if (rgba && rgba[1].toLowerCase() !== "ff") {
-            return { kind: "non-opaque-fill" };
         }
         return { fill: fillColor, orientation: String(orientation), points: points };
     }
@@ -321,8 +359,15 @@
                             for (var point = 0; point < rectangle.points.length; point++) {
                                 var x = rectangle.points[point][0];
                                 var y = rectangle.points[point][1];
-                                rectangle.points[point] = [matrix.a * x + matrix.c * y + matrix.tx,
+                                var transformed = [matrix.a * x + matrix.c * y + matrix.tx,
                                     matrix.b * x + matrix.d * y + matrix.ty];
+                                if (rectangle.points[point].length === 4) {
+                                    var controlX = rectangle.points[point][2];
+                                    var controlY = rectangle.points[point][3];
+                                    transformed.push(matrix.a * controlX + matrix.c * controlY + matrix.tx,
+                                        matrix.b * controlX + matrix.d * controlY + matrix.ty);
+                                }
+                                rectangle.points[point] = transformed;
                             }
                             extracted.push({ layerName: layerName, rectangle: rectangle });
                         }
@@ -384,7 +429,7 @@
                 } else {
                     var pointValues = [];
                     for (var vertexIndex = 0; vertexIndex < rectangle.points.length; vertexIndex++) {
-                        pointValues.push(rectangle.points[vertexIndex][0] + "," + rectangle.points[vertexIndex][1]);
+                        pointValues.push(rectangle.points[vertexIndex].join(","));
                     }
                     output.push(
                         "S|" +

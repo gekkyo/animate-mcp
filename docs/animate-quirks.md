@@ -63,7 +63,12 @@ animate-mcp-isolated-publish-hXHKlo.js
 - A Graphic symbol with overlapping red/blue rectangles on separate inner layers rendered pixel-identically in Animate and lottie-web across all 12 captured frames, confirming the current inner-layer traversal order. Evidence is in `verification-runs/lottie-render-2026-11-18T08-39-00-262Z-41727/`.
 - For two overlapping elements on one Animate layer, `frame.elements` returned `[shape, symbol instance]` with element 0 behind; the export traversal reverses element order for Lottie while preserving the real-app visual stack. The final comparison is in `verification-runs/lottie-render-2026-11-18T08-58-22-577Z-59069/` (`same-layer-elements.txt`, `summary.json`).
 - Same-layer shapes are exported individually when Animate keeps them as separate shape elements; Animate may merge same-color shapes on a layer before export reads them.
+- On a disposable unsaved AS3 document in Animate 2027, an oval's `edge.getEdge()` returns an Edge with `getControl(0..2)`: indices 0 and 2 are the segment endpoints and 1 is its quadratic control point. For the oval drawn at `{left:10,top:20,right:90,bottom:70}`, the first curved edge returned `getVertex()=(50,20)` and controls `(50,20)`, `(66.55,20)`, `(78.25,27.3)`; subsequent edges confirmed the same endpoint/control/endpoint order. `HalfEdge.getControl` is undefined. The contour's half-edge traversal exposes these segments in reverse endpoint order: `getControl(0)` equals the current half-edge vertex and `getControl(2)` equals the previous half-edge vertex (including the final-to-first edge); this equality also passed the real Oval render smoke.
 - Real Animate runs: match the app by full executable path (`pgrep -f` with the full `.../MacOS/Adobe Animate NNNN` path); `pgrep -x Animate` finds nothing, and `-f "Adobe Animate"` also matches CrashProcessor.
+
+## Probing an unknown Animate API
+
+When no doc or fixture names the API you need, probe instead of guessing: create an empty temporary AS3 document, draw the smallest shape that exercises it, read the values read-only, and close only that document (no save, restart, Test Movie, or bulk-closing players). A probe like this falls within the approved smoke-run grant. Record the exact API name and real values in this file before implementing (example: the `getControl(1)` curve control point above).
 
 ## AIR preflight and Android packaging (Animate 2027, AIR SDK 51.3.1, macOS)
 

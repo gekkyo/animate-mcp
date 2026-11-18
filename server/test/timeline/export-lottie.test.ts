@@ -124,6 +124,90 @@ test("export_lottie writes a moving solid rectangle as hold-key Lottie beside th
     }
 });
 
+test("export_lottie converts quadratic contour controls into relative cubic Lottie tangents", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-quadratic-path-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const called = await callExportLottie(
+        flaPath,
+        { outputDir },
+        extractionWithRows(flaPath, ["S|0|0|Curves|16711680|1|10,20,10,10;30,20,20,10;20,40,30,30"]),
+    );
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const path = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0].shapes[0].ks.k[0].s[0];
+        assert.deepEqual(path.v, [
+            [10, 20],
+            [30, 20],
+            [20, 40],
+        ]);
+        assert.deepEqual(path.o[0], [20 / 3, -20 / 3]);
+        assert.deepEqual(path.i[0], [0, -20 / 3]);
+        assert.deepEqual(path.o[1], [0, 20 / 3]);
+        assert.deepEqual(path.i[1], [-20 / 3, -20 / 3]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie pads changing contour vertex counts per shape slot in both directions", async () => {
+    for (const counts of [
+        [8, 4],
+        [4, 8],
+    ]) {
+        const root = await mkdtemp(join(tmpdir(), "lottie-padded-path-"));
+        const outputDir = join(root, "out");
+        const flaPath = join(root, "movie.fla");
+        const rows = counts.map(
+            (count, frame) =>
+                `S|${frame}|0|Changing|16711680|1|${Array.from({ length: count }, (_, index) => `${index},0,${index},1`).join(";")}`,
+        );
+        const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows, 0, 1, 2));
+        try {
+            assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+            const keys = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0].shapes[0].ks.k;
+            const shorterIndex = counts[0] < counts[1] ? 0 : 1;
+            const shorterCount = counts[shorterIndex];
+            const padded = keys[shorterIndex].s[0];
+            assert.equal(padded.v.length, 8);
+            assert.deepEqual(
+                padded.v.slice(shorterCount),
+                Array.from({ length: 8 - shorterCount }, () => [shorterCount - 1, 0]),
+            );
+            assert.deepEqual(padded.o[shorterCount - 1], [0, 0]);
+            assert.ok(padded.i.slice(shorterCount).every(([x, y]: number[]) => x === 0 && y === 0));
+            assert.deepEqual(padded.o.at(-1), [((1 - shorterCount) * 2) / 3, 2 / 3]);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+            await rm(called.directory, { recursive: true, force: true });
+        }
+    }
+});
+
+test("export_lottie accepts a closed curved contour with two edges", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-two-edge-path-"));
+    const flaPath = join(root, "movie.fla");
+    const called = await callExportLottie(
+        flaPath,
+        { outputDir: join(root, "out") },
+        extractionWithRows(flaPath, ["S|0|0|TwoEdge|16711680|1|10,20,15,10;20,20,15,30"]),
+        undefined,
+    );
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const path = JSON.parse(await readFile(join(root, "out", "movie.json"), "utf8")).layers[0].shapes[0].ks.k[0]
+            .s[0];
+        assert.deepEqual(path.v, [
+            [10, 20],
+            [20, 20],
+        ]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
 test("export_lottie hides a shape layer outside the frames where its shape exists", async () => {
     const directory = await mkdtemp(join(tmpdir(), "lottie-intermittent-shape-"));
     const flaPath = join(directory, "movie.fla");
@@ -513,10 +597,16 @@ test("export_lottie JSFL extracts without selection or shape-edit calls and rest
  * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
  * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
  * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
+ * @param options.shapePoints Optional contour vertices for geometric fixtures.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
 async function runExportLottieJsfl(options: {
-    edgeOverrides?: { isLine?: number; stroke?: unknown }[];
+    edgeOverrides?: {
+        isLine?: number;
+        stroke?: unknown;
+        control?: [number, number];
+        controlFailure?: "throw" | "non-finite";
+    }[];
     throwAtFrame?: number;
     fillColor?: string;
     interiorNoFill?: boolean;
@@ -525,6 +615,7 @@ async function runExportLottieJsfl(options: {
     parentFrameCount?: number;
     symbolStartFrame?: number;
     sameLayerSymbolShape?: boolean;
+    shapePoints?: [number, number][];
     symbols?: {
         name: string;
         itemType?: string;
@@ -533,24 +624,55 @@ async function runExportLottieJsfl(options: {
         colorMode?: string;
         matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
         contents?: ("shape" | "nested" | "text" | "effect" | "bitmap")[][];
-        edgeOverrides?: { isLine?: number; stroke?: unknown }[];
+        edgeOverrides?: {
+            isLine?: number;
+            stroke?: unknown;
+            control?: [number, number];
+            controlFailure?: "throw" | "non-finite";
+        }[];
     }[];
 }) {
     // The runner bundles @requires files in front of the entry; mirror that, then decode like JsflRunner does.
     const common = await readFile(new URL("../../jsfl/shared/export-common.jsfl", import.meta.url), "utf8");
     const entry = await readFile(new URL("../../jsfl/timeline/export-lottie.jsfl", import.meta.url), "utf8");
     const source = `${common}\n${entry}`;
-    const points = [
-        [10, 20],
-        [70, 20],
-        [70, 80],
-        [10, 80],
-    ];
+    const points =
+        options.shapePoints ??
+        ([
+            [10, 20],
+            [70, 20],
+            [70, 80],
+            [10, 80],
+        ] as [number, number][]);
     const halfEdges = points.map((point, index) => ({
         id: index + 1,
         getVertex: () => ({ x: point[0], y: point[1] }),
         getNext: () => halfEdges[(index + 1) % halfEdges.length],
-        getEdge: () => ({ isLine: 1, stroke: null, ...options.edgeOverrides?.[index] }),
+        getEdge: () => ({
+            isLine: 1,
+            stroke: null,
+            ...options.edgeOverrides?.[index],
+            getControl: (point: number) => {
+                const edgeOverride = options.edgeOverrides?.[index];
+                if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                    throw new Error("fixture control read failed");
+                }
+                if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                    return { x: Number.NaN, y: Number.NaN };
+                }
+                if (point === 0) {
+                    return { x: points[index][0], y: points[index][1] };
+                }
+                if (point === 1) {
+                    return {
+                        x: options.edgeOverrides?.[index]?.control?.[0] ?? points[index][0],
+                        y: options.edgeOverrides?.[index]?.control?.[1] ?? points[index][1],
+                    };
+                }
+                const previous = points[(index + points.length - 1) % points.length];
+                return { x: previous[0], y: previous[1] };
+            },
+        }),
     }));
     const solidContour = {
         interior: true,
@@ -613,7 +735,31 @@ async function runExportLottieJsfl(options: {
                         id: index + 1,
                         getVertex: () => ({ x: point[0], y: point[1] }),
                         getNext: () => symbolHalfEdges[(index + 1) % symbolHalfEdges.length],
-                        getEdge: () => ({ isLine: 1, stroke: null, ...symbol.edgeOverrides?.[index] }),
+                        getEdge: () => ({
+                            isLine: 1,
+                            stroke: null,
+                            ...symbol.edgeOverrides?.[index],
+                            getControl: (point: number) => {
+                                const edgeOverride = symbol.edgeOverrides?.[index];
+                                if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                                    throw new Error("fixture control read failed");
+                                }
+                                if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                                    return { x: Number.NaN, y: Number.NaN };
+                                }
+                                if (point === 0) {
+                                    return { x: symbolPoints[index][0], y: symbolPoints[index][1] };
+                                }
+                                if (point === 1) {
+                                    return {
+                                        x: symbol.edgeOverrides?.[index]?.control?.[0] ?? symbolPoints[index][0],
+                                        y: symbol.edgeOverrides?.[index]?.control?.[1] ?? symbolPoints[index][1],
+                                    };
+                                }
+                                const previous = symbolPoints[(index + symbolPoints.length - 1) % symbolPoints.length];
+                                return { x: previous[0], y: previous[1] };
+                            },
+                        }),
                     }));
                     const contour = {
                         ...solidContour,
@@ -741,10 +887,74 @@ test("production export_lottie JSFL emits one shape per layer in stacking order 
             String(rectangles.result).indexOf("S|0|1|Back|#123456"),
     );
 
-    const diagnostic = await runExportLottieJsfl({ multipleShapes: true, edgeOverrides: [{ isLine: 0 }] });
+    const diagnostic = await runExportLottieJsfl({
+        multipleShapes: true,
+        edgeOverrides: [{ isLine: 0, control: [40, 10] }],
+    });
     assert.equal(diagnostic.error, undefined);
-    assert.match(String(diagnostic.result), /D\|0\|Front\|curve/);
-    assert.match(String(diagnostic.result), /D\|0\|Back\|curve/);
+    assert.match(String(diagnostic.result), /S\|0\|0\|Front\|#abcdef\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(diagnostic.result), /\|curve/);
+});
+
+test("production export_lottie JSFL extracts Oval and rounded-corner quadratic contours", async () => {
+    const fixtures = [
+        {
+            points: [
+                [50, 20],
+                [21.7, 27.3],
+                [10, 45],
+                [21.7, 62.65],
+                [50, 70],
+                [78.25, 62.65],
+                [90, 45],
+                [78.25, 27.3],
+            ],
+            controls: [
+                [66.55, 20],
+                [33.45, 20],
+                [10, 34.65],
+                [10, 55.35],
+                [33.45, 70],
+                [66.55, 70],
+                [90, 55.35],
+                [90, 34.65],
+            ],
+        },
+        {
+            points: [
+                [20, 10],
+                [80, 10],
+                [90, 20],
+                [90, 60],
+                [80, 70],
+                [20, 70],
+                [10, 60],
+                [10, 20],
+            ],
+            controls: [
+                [50, 10],
+                [80, 10],
+                [90, 15],
+                [90, 40],
+                [85, 70],
+                [50, 70],
+                [10, 65],
+                [10, 40],
+            ],
+        },
+    ] as const;
+    for (const fixture of fixtures) {
+        const { result, error } = await runExportLottieJsfl({
+            shapePoints: fixture.points.map(([x, y]) => [x, y]),
+            edgeOverrides: fixture.controls.map(([x, y]) => ({ isLine: 0, control: [x, y] })),
+        });
+        assert.equal(error, undefined);
+        const shape = String(result)
+            .split("\n")
+            .find((row) => row.startsWith("S|"));
+        assert.equal(shape?.split("|")[6].split(";").length, 8);
+        assert.doesNotMatch(String(result), /D\|0\|Shapes\|curve/);
+    }
 });
 
 test("production export_lottie JSFL applies Graphic loop, play-once and single-frame firstFrame rules", async () => {
@@ -863,6 +1073,24 @@ test("production export_lottie JSFL bakes the complete instance affine matrix in
     );
 });
 
+test("production export_lottie JSFL transforms symbol quadratic controls with the instance matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "CurvedAffine",
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+                edgeOverrides: [{ isLine: 0, control: [20, 30] }],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shapeRow = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("S|"));
+    const transformedPoint = shapeRow?.split("|")[6].split(";")[0].split(",").map(Number);
+    assert.deepEqual(transformedPoint, [79.88, 74.648, 88.883, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
+});
+
 test("production export_lottie JSFL diagnoses nested symbols and unreadable matrices", async () => {
     const nested = await runExportLottieJsfl({
         symbols: [{ name: "Outer", contents: [["nested"]] }],
@@ -895,9 +1123,9 @@ test("production export_lottie JSFL diagnoses color effects on the symbol instan
     assert.doesNotMatch(String(result), /\nS\|/);
 });
 
-test("production export_lottie JSFL diagnoses unsupported symbol curves, strokes, text and color effects", async () => {
+test("production export_lottie JSFL exports symbol curves and diagnoses strokes, text and color effects", async () => {
     const curve = await runExportLottieJsfl({
-        symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0 }] }],
+        symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0, control: [40, 10] }] }],
     });
     const stroke = await runExportLottieJsfl({
         symbols: [{ name: "Stroke", edgeOverrides: [{ stroke: { style: "solid" } }] }],
@@ -905,7 +1133,8 @@ test("production export_lottie JSFL diagnoses unsupported symbol curves, strokes
     const contents = await runExportLottieJsfl({
         symbols: [{ name: "Contents", contents: [["text", "effect"]] }],
     });
-    assert.match(String(curve.result), /D\|0\|Curve\|curve/);
+    assert.match(String(curve.result), /S\|0\|0\|Curve\|#123456\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(curve.result), /\|Curve\|curve/);
     assert.match(String(stroke.result), /D\|0\|Stroke\|stroke/);
     assert.match(String(contents.result), /D\|0\|Contents\|text/);
     assert.match(String(contents.result), /D\|0\|Contents\|color-effect/);
@@ -962,9 +1191,10 @@ test("production export_lottie JSFL diagnoses stroke and curved Edge records", a
     assert.equal(stroke.error, undefined);
     assert.match(String(stroke.result), /D\|0\|Shapes\|stroke/);
 
-    const curve = await runExportLottieJsfl({ edgeOverrides: [{ isLine: 0 }] });
+    const curve = await runExportLottieJsfl({ edgeOverrides: [{ isLine: 0, control: [40, 10] }] });
     assert.equal(curve.error, undefined);
-    assert.match(String(curve.result), /D\|0\|Shapes\|curve/);
+    assert.match(String(curve.result), /S\|0\|0\|Shapes\|#123456\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(curve.result), /D\|0\|Shapes\|curve/);
 
     // Real Animate returns a Stroke object with style "noStroke" for stroke-less edges.
     const noStroke = await runExportLottieJsfl({
@@ -973,6 +1203,24 @@ test("production export_lottie JSFL diagnoses stroke and curved Edge records", a
     assert.equal(noStroke.error, undefined);
     assert.match(String(noStroke.result), /S\|0\|0\|Shapes\|#123456\|1\|/);
     assert.doesNotMatch(String(noStroke.result), /\|stroke/);
+});
+
+test("production export_lottie JSFL diagnoses one-edge curves and unreadable quadratic controls", async () => {
+    const oneEdge = await runExportLottieJsfl({
+        shapePoints: [[10, 20]],
+        edgeOverrides: [{ isLine: 0, control: [15, 10] }],
+    });
+    const thrownControl = await runExportLottieJsfl({
+        edgeOverrides: [{ isLine: 0, controlFailure: "throw" }],
+    });
+    const nonFiniteControl = await runExportLottieJsfl({
+        edgeOverrides: [{ isLine: 0, controlFailure: "non-finite" }],
+    });
+    for (const result of [oneEdge, thrownControl, nonFiniteControl]) {
+        assert.equal(result.error, undefined);
+        assert.match(String(result.result), /D\|0\|Shapes\|curve/);
+        assert.doesNotMatch(String(result.result), /\nS\|/);
+    }
 });
 
 test("production export_lottie JSFL diagnoses interior noFill, duplicate solids, and non-opaque fill", async () => {
