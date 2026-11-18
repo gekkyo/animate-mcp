@@ -84,3 +84,7 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 **Document operation**: opening, creating, saving, or closing an Animate document (a `.fla`). Saving over an existing file requires explicit confirmation; closing discards unsaved changes and requires explicit consent. Targets are named explicitly, never the active document by default.
 
 **Entrance**: one of the few MCP tools the Server lists to the client (`search_tools`, `execute_readonly`, `execute_write`) instead of one listing per tool. A tool's full description and input schema are fetched through search; the tool is run by naming it in the execute entrance that matches its read-only or writing nature, so the client can approve the two kinds separately.
+
+**Lottie export**: writing a frame range of a document's current timeline as a Lottie animation file for web and app players. It reads the document and never changes it. Distinct from Export, which writes Timeline scripts. Defaults to the active document, to the `lottie` folder beside its `.fla`, and to the whole timeline. An existing file is never overwritten unless asked; a numbered name is used instead.
+
+**Lottie diagnostic**: a report that a Lottie export left out or approximated something it cannot express (for example, an unsupported element). Each names the frame, layer, and kind of element. A diagnostic is a result, not a tool error.

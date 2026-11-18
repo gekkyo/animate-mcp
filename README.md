@@ -223,6 +223,7 @@ The operations below are not separate MCP tools; pass them as `name` to `execute
 |  | `edit_tween` | Create tweens and change easing |
 |  | `edit_elements` | Edit or place symbol instances |
 |  | `edit_text` | Add and edit text fields |
+|  | `export_lottie` | Export a timeline or frame range as Lottie |
 |  | `convert_to_symbol` | Convert elements to a symbol |
 | Library | `edit_library` | Organize items, find usages, edit AS3 linkage |
 |  | `import_assets` | Import images and audio into the Library |

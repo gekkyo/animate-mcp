@@ -43,8 +43,8 @@ test("TOOLS includes every exported *Tool definition", async () => {
 });
 
 test("default registry exposes only Entrances and compact instructions", async () => {
-    assert.equal(TOOLS.length, 29);
-    assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, 29);
+    assert.equal(TOOLS.length, 30);
+    assert.equal(new Set(TOOLS.map((tool) => tool.name)).size, 30);
     assert.match(INSTRUCTIONS, /Use search_tools/);
     assert.match(INSTRUCTIONS, /run_jsfl remains a direct tool/);
     assert.ok(Buffer.byteLength(INSTRUCTIONS) < 11_500);
@@ -191,6 +191,12 @@ test("tool metadata describes behavior and the run_jsfl last-resort boundary", {
                 openWorldHint: false,
             },
             convert_to_symbol: {
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: false,
+            },
+            export_lottie: {
                 readOnlyHint: false,
                 destructiveHint: true,
                 idempotentHint: false,

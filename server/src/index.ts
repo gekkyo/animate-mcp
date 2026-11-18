@@ -36,6 +36,7 @@ import { editElementsTool } from "./tools/timeline/edit-elements.js";
 import { editTextTool } from "./tools/timeline/edit-text.js";
 import { editTimelineTool } from "./tools/timeline/edit-timeline.js";
 import { editTweenTool } from "./tools/timeline/edit-tween.js";
+import { exportLottieTool } from "./tools/timeline/export-lottie.js";
 import { inspectTimelineTool } from "./tools/timeline/inspect-timeline.js";
 
 export const TOOLS = [
@@ -45,6 +46,7 @@ export const TOOLS = [
     editTextTool,
     inspectTimelineTool,
     editTweenTool,
+    exportLottieTool,
     editLibraryTool,
     applyScriptsTool,
     installGreensockTool,

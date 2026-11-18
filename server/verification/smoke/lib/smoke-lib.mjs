@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { PNG } from "pngjs";
 import { jsflRun } from "../../../dist/runtime/jsfl-bundle.js";
 
 const execFileAsync = promisify(execFile);
@@ -172,6 +173,149 @@ export async function closeUnsavedDocumentByName(runJsfl, name) {
     if (result.name !== name || result.path !== null) {
         throw new Error("Animate closed a document other than the exact unsaved disposable document");
     }
+}
+
+/** Composites a PNG over white and marks non-white foreground pixels.
+ * @param png Decoded PNG image.
+ * @returns RGB buffer and foreground mask.
+ */
+function whiteForeground(png) {
+    const rgb = new Uint8Array(png.width * png.height * 3);
+    const mask = new Uint8Array(png.width * png.height);
+    for (let pixel = 0; pixel < mask.length; pixel++) {
+        const offset = pixel * 4;
+        const alpha = png.data[offset + 3] / 255;
+        for (let channel = 0; channel < 3; channel++) {
+            rgb[pixel * 3 + channel] = Math.round(png.data[offset + channel] * alpha + 255 * (1 - alpha));
+        }
+        mask[pixel] = rgb[pixel * 3] !== 255 || rgb[pixel * 3 + 1] !== 255 || rgb[pixel * 3 + 2] !== 255 ? 1 : 0;
+    }
+    return { rgb, mask };
+}
+
+/** Computes foreground bounds from a binary mask.
+ * @param mask Foreground mask.
+ * @param width Image width.
+ * @param height Image height.
+ * @returns Bounds or null for an empty mask.
+ */
+function maskBounds(mask, width, height) {
+    let left = width;
+    let top = height;
+    let right = -1;
+    let bottom = -1;
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            if (mask[y * width + x]) {
+                left = Math.min(left, x);
+                top = Math.min(top, y);
+                right = Math.max(right, x);
+                bottom = Math.max(bottom, y);
+            }
+        }
+    }
+    return right < 0 ? null : { left, top, right, bottom };
+}
+
+/** Marks foreground pixels inside a one-pixel contour band.
+ * @param mask Foreground mask.
+ * @param width Image width.
+ * @param height Image height.
+ * @returns Boundary mask.
+ */
+function contourBand(mask, width, height) {
+    const boundary = new Uint8Array(mask.length);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const index = y * width + x;
+            if (!mask[index]) {
+                continue;
+            }
+            for (let dy = -1; dy <= 1 && !boundary[index]; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height || !mask[ny * width + nx]) {
+                        boundary[index] = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return boundary;
+}
+
+/** Compares white-composited foreground masks and interior RGB values.
+ * @param expected Animate reference PNG.
+ * @param actual Lottie-rendered PNG.
+ * @returns Metrics, errors, and a visual difference PNG.
+ */
+export function compareLottieFrames(expected, actual) {
+    const errors = [];
+    if (actual.width !== expected.width || actual.height !== expected.height) {
+        return {
+            errors: [
+                `Frame dimensions differ: expected ${expected.width}x${expected.height}, got ${actual.width}x${actual.height}`,
+            ],
+            metrics: {},
+            difference: new PNG({ width: expected.width, height: expected.height }),
+        };
+    }
+    const { rgb: expectedRgb, mask: expectedMask } = whiteForeground(expected);
+    const { rgb: actualRgb, mask: actualMask } = whiteForeground(actual);
+    const expectedBounds = maskBounds(expectedMask, expected.width, expected.height);
+    const actualBounds = maskBounds(actualMask, actual.width, actual.height);
+    if (!expectedBounds || !actualBounds) {
+        errors.push("Expected and rendered images must both contain a non-white foreground");
+    }
+    if (expectedBounds && actualBounds) {
+        for (const edge of ["left", "top", "right", "bottom"]) {
+            if (Math.abs(actualBounds[edge] - expectedBounds[edge]) > 1) {
+                errors.push(`${edge} bounds differ by more than one pixel`);
+            }
+        }
+    }
+    const expectedBand = contourBand(expectedMask, expected.width, expected.height);
+    const actualBand = contourBand(actualMask, actual.width, actual.height);
+    const difference = new PNG({ width: expected.width, height: expected.height });
+    let interiorPixels = 0;
+    let maxChannelDelta = 0;
+    let boundaryMaskDifferences = 0;
+    for (let pixel = 0; pixel < expectedMask.length; pixel++) {
+        const rgbOffset = pixel * 3;
+        const pngOffset = pixel * 4;
+        let delta = 0;
+        for (let channel = 0; channel < 3; channel++) {
+            delta = Math.max(delta, Math.abs(expectedRgb[rgbOffset + channel] - actualRgb[rgbOffset + channel]));
+        }
+        difference.data[pngOffset] = delta;
+        difference.data[pngOffset + 1] = 0;
+        difference.data[pngOffset + 2] = 0;
+        difference.data[pngOffset + 3] = 255;
+        maxChannelDelta = Math.max(maxChannelDelta, delta);
+        const maskDiffers = expectedMask[pixel] !== actualMask[pixel];
+        if (maskDiffers) {
+            if (expectedBand[pixel] || actualBand[pixel]) {
+                boundaryMaskDifferences++;
+            } else {
+                errors.push(`Foreground mask differs outside the one-pixel contour band at pixel ${pixel}`);
+            }
+        } else if (expectedMask[pixel] && !expectedBand[pixel] && !actualBand[pixel]) {
+            interiorPixels++;
+            if (delta > 3) {
+                errors.push(`Interior RGB delta exceeds 3/255 at pixel ${pixel}: ${delta}/255`);
+            }
+        }
+    }
+    if (!interiorPixels) {
+        errors.push("No interior pixels were available for RGB comparison");
+    }
+    return {
+        errors: [...new Set(errors)],
+        metrics: { expectedBounds, actualBounds, interiorPixels, maxChannelDelta, boundaryMaskDifferences },
+        difference,
+    };
 }
 
 /** Runs the shared two-Run close sequence for one exact disposable target.

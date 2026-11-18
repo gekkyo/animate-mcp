@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Added `export_lottie` to export a timeline or inclusive frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
+
 ## 0.4.0
 
 ### Added

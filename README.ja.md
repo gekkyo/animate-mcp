@@ -224,6 +224,7 @@ Canvas 出力を Chrome で開いて、コンソールエラーがないか確�
 |  | `edit_tween` | トゥイーンの作成とイージング変更 |
 |  | `edit_elements` | シンボルインスタンスの編集・配置 |
 |  | `edit_text` | テキストの追加・編集 |
+|  | `export_lottie` | タイムラインまたはフレーム範囲を Lottie に書き出す |
 |  | `convert_to_symbol` | 要素をシンボルに変換 |
 | ライブラリ | `edit_library` | 整理・使用箇所の検索・AS3 リンケージ編集 |
 |  | `import_assets` | 画像・音声をライブラリに取り込む |

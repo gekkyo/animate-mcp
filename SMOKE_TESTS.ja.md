@@ -48,6 +48,7 @@ npm run test:prompt-e2e
 - 保存先: `VERIFICATION_RUN_DIR=/path/to/dir`。smoke 集計のみ: `SMOKE_REPORT=/path/to/report.json`
 - 旧 `verify:readme`・`test:readme-e2e`・`README_*E2E*` 環境変数は廃止しました。新名称へ変更してください。過去の診断ログ・検証証跡は移動・削除しません。
 - 個別スクリプト: `server/verification/smoke/scenarios/`。多くは使い捨て FLA を使用します。`smoke-publish.mjs <name.fla>...` は指定した既存文書を Publish するため注意してください。引数なしなら専用の使い捨て FLA を作成します。
+- **Lottie描画比較:** `npm run build && LOTTIE_WEB_PATH=/absolute/path/lottie.min.js LOTTIE_BROWSER_PATH=/absolute/path/Chrome node server/verification/smoke/scenarios/smoke-lottie-render.mjs`。固定SHA-256の lottie-web 5.13.0 と実行可能な Chrome が必要です。ダウンロードは行わず、PNG・ログは `verification-runs/` に保持します。両変数が未設定の `npm run smoke` では SKIP になります。
 
 </details>
 

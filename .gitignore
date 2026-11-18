@@ -7,6 +7,7 @@ smoke-report.json
 .scratch/
 reports/
 research_notes/
+/verification-runs/
 *.ai
 air-sample/*.p12
 air-sample/*.mobileprovision

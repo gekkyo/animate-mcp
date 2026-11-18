@@ -150,6 +150,12 @@ export async function runSmokeBatch({
     const entries = selection.scripts.map((script) => ({
         name: script.slice("smoke-".length, -".mjs".length),
         script,
+        ...(script === "smoke-lottie-render.mjs" && !(process.env.LOTTIE_WEB_PATH && process.env.LOTTIE_BROWSER_PATH)
+            ? {
+                  skipReason:
+                      "Set LOTTIE_WEB_PATH and LOTTIE_BROWSER_PATH to approved local files; nothing is downloaded.",
+              }
+            : {}),
     }));
     if (printEvidence) {
         log(`Evidence runDir: ${path.resolve(runDir)}`);

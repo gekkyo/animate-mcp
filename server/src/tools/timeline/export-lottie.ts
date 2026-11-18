@@ -1,0 +1,381 @@
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+
+// The JSFL entry repeats this limit (`lastFrame - firstFrame + 1 > 240`) so it can refuse before reading frames.
+const MAX_FRAMES = 240;
+const EXPORT_LOTTIE_RESULT = z.string();
+const EXPORT_LOTTIE_INPUT = {
+    outputDir: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Absolute output folder; defaults to a lottie folder beside the saved FLA"),
+    onConflict: z
+        .enum(["rename", "overwrite"])
+        .default("rename")
+        .describe("Rename existing files or explicitly overwrite"),
+    startFrame: z.number().int().positive().optional().describe("First frame to export, 1-based and inclusive"),
+    endFrame: z.number().int().positive().optional().describe("Last frame to export, 1-based and inclusive"),
+};
+
+type ExportFrame = { color: [number, number, number]; vertices: [number, number][] };
+type LottieDiagnostic = { frame: number; layer: string; kind: string };
+
+/**
+ * Parses a decimal or hexadecimal Animate fill color as opaque RGB bytes.
+ * @param value Fill color read from Animate.
+ * @returns RGB byte values.
+ */
+function parseFillColor(value: string): [number, number, number] {
+    const text = value.trim();
+    const hex = /^(?:#|0x)?([0-9a-f]{6})(?:ff)?$/i.exec(text);
+    let number = Number.NaN;
+    if (hex) {
+        number = Number.parseInt(hex[1], 16);
+    } else if (/^\d+$/.test(text)) {
+        number = Number(text);
+    }
+    if (!Number.isInteger(number) || number < 0 || number > 0xffffff) {
+        throw new Error(`Unsupported or non-opaque fill color: ${value}`);
+    }
+    return [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+}
+
+/**
+ * Parses the delimiter payload returned by the JSFL contour extraction.
+ * @param raw Raw extraction string.
+ * @param allowUnsaved Whether a custom output directory permits an unsaved document.
+ * @returns Document metadata and per-frame rectangle data.
+ */
+function parseExtraction(
+    raw: string,
+    allowUnsaved: boolean,
+): {
+    path: string;
+    name: string;
+    frameRate: number;
+    width: number;
+    height: number;
+    totalFrameCount: number;
+    startFrameIndex: number;
+    endFrameIndex: number;
+    frames: (ExportFrame | undefined)[];
+    diagnostics: LottieDiagnostic[];
+} {
+    const [meta, ...rows] = raw.trim().split(/\r?\n/);
+    const [
+        tag,
+        rawPath,
+        rawName,
+        frameRateText,
+        widthText,
+        heightText,
+        totalFrameCountText,
+        startFrameIndexText,
+        endFrameIndexText,
+    ] = meta?.split("|") ?? [];
+    let path: string;
+    let name: string;
+    try {
+        path = decodeURIComponent(rawPath ?? "");
+        name = decodeURIComponent(rawName ?? "");
+    } catch {
+        throw new Error("Animate returned invalid encoded document metadata.");
+    }
+    const frameRate = Number(frameRateText);
+    const width = Number(widthText);
+    const height = Number(heightText);
+    const totalFrameCount = Number(totalFrameCountText);
+    const startFrameIndex = Number(startFrameIndexText);
+    const endFrameIndex = Number(endFrameIndexText);
+    if (tag !== "META" || (!path && !allowUnsaved) || (!path && !name)) {
+        throw new Error("Lottie export requires a saved document with a valid path.");
+    }
+    if (
+        !Number.isFinite(frameRate) ||
+        frameRate <= 0 ||
+        !Number.isInteger(width) ||
+        width <= 0 ||
+        !Number.isInteger(height) ||
+        height <= 0 ||
+        !Number.isInteger(totalFrameCount) ||
+        totalFrameCount <= 0 ||
+        !Number.isInteger(startFrameIndex) ||
+        !Number.isInteger(endFrameIndex) ||
+        startFrameIndex < 0 ||
+        endFrameIndex < startFrameIndex ||
+        endFrameIndex >= totalFrameCount
+    ) {
+        throw new Error("Animate returned invalid Lottie document or frame metadata.");
+    }
+    if (endFrameIndex - startFrameIndex + 1 > MAX_FRAMES) {
+        throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
+    }
+    const frames: (ExportFrame | undefined)[] = Array(endFrameIndex - startFrameIndex + 1).fill(undefined);
+    const diagnostics: LottieDiagnostic[] = [];
+    for (const row of rows) {
+        const [rowType, frameText, rawLayer, field3, field4, field5] = row.split("|");
+        const absoluteFrame = Number(frameText);
+        if (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex) {
+            throw new Error("Animate returned a row outside the requested frame range.");
+        }
+        let layer: string;
+        try {
+            layer = decodeURIComponent(rawLayer ?? "");
+        } catch {
+            throw new Error("Animate returned invalid encoded layer metadata.");
+        }
+        if (rowType === "D") {
+            const kind = field3;
+            if (!kind) {
+                throw new Error(`Animate returned an invalid diagnostic at frame ${absoluteFrame + 1}.`);
+            }
+            diagnostics.push({ frame: absoluteFrame + 1, layer, kind });
+        } else if (rowType === "S") {
+            const fill = field3;
+            const orientation = field4;
+            const rawPoints = field5;
+            if (fill === undefined || rawPoints === undefined) {
+                throw new Error(`Incomplete rectangle record at frame ${absoluteFrame + 1}.`);
+            }
+            if (!["-1", "1"].includes(orientation)) {
+                throw new Error(`Invalid rectangle contour metadata at frame ${absoluteFrame + 1}.`);
+            }
+            const vertices = rawPoints.split(";").map((point) => point.split(",").map(Number));
+            if (
+                vertices.length !== 4 ||
+                vertices.some((point) => point.length !== 2 || point.some((coordinate) => !Number.isFinite(coordinate)))
+            ) {
+                throw new Error(`Invalid rectangle vertices at frame ${absoluteFrame + 1}.`);
+            }
+            const localFrame = absoluteFrame - startFrameIndex;
+            if (frames[localFrame]) {
+                throw new Error(`Animate returned multiple exportable shapes at frame ${absoluteFrame + 1}.`);
+            }
+            frames[localFrame] = { color: parseFillColor(fill), vertices: vertices as [number, number][] };
+        } else {
+            throw new Error("Animate returned an unknown Lottie extraction record.");
+        }
+    }
+    const uniqueDiagnostics = [...new Map(diagnostics.map((item) => [JSON.stringify(item), item])).values()];
+    return {
+        path,
+        name,
+        frameRate,
+        width,
+        height,
+        totalFrameCount,
+        startFrameIndex,
+        endFrameIndex,
+        frames,
+        diagnostics: uniqueDiagnostics,
+    };
+}
+
+/**
+ * Converts extracted solid rectangles into one-layer hold-key Lottie.
+ * @param input Parsed Animate extraction.
+ * @returns Lottie animation data.
+ */
+function convertExtraction(input: ReturnType<typeof parseExtraction>) {
+    const frameCount = input.frames.length;
+    const firstSupported = input.frames.find((frame): frame is ExportFrame => frame !== undefined);
+    const layers = firstSupported
+        ? (() => {
+              let lastFrame = firstSupported;
+              const pathKeys: {
+                  t: number;
+                  s: { c: boolean; v: [number, number][]; i: number[][]; o: number[][] }[];
+                  h?: number;
+              }[] = input.frames.map((frame, index) => {
+                  lastFrame = frame ?? lastFrame;
+                  return {
+                      t: index,
+                      s: [
+                          {
+                              c: true,
+                              v: lastFrame.vertices,
+                              i: lastFrame.vertices.map(() => [0, 0]),
+                              o: lastFrame.vertices.map(() => [0, 0]),
+                          },
+                      ],
+                      h: 1,
+                  };
+              });
+              pathKeys.push({
+                  t: frameCount,
+                  s: [
+                      {
+                          c: true,
+                          v: lastFrame.vertices,
+                          i: lastFrame.vertices.map(() => [0, 0]),
+                          o: lastFrame.vertices.map(() => [0, 0]),
+                      },
+                  ],
+              });
+              const colorKeys: { t: number; s: number[][]; h?: number }[] = input.frames.map((frame, index) => {
+                  lastFrame = frame ?? lastFrame;
+                  return { t: index, s: [[...lastFrame.color.map((value) => value / 255), 1]], h: 1 };
+              });
+              const lastColor = [...lastFrame.color.map((value) => value / 255), 1];
+              colorKeys.push({ t: frameCount, s: [lastColor] });
+              const opacityKeys: { t: number; s: number[]; h?: number }[] = input.frames.map((frame, index) => ({
+                  t: index,
+                  s: [frame ? 100 : 0],
+                  h: 1,
+              }));
+              opacityKeys.push({ t: frameCount, s: [input.frames.at(-1) ? 100 : 0] });
+              return [
+                  {
+                      ddd: 0,
+                      ind: 1,
+                      ty: 4,
+                      nm: "Rectangle",
+                      sr: 1,
+                      ks: {
+                          o: { a: 0, k: 100 },
+                          r: { a: 0, k: 0 },
+                          p: { a: 0, k: [0, 0, 0] },
+                          a: { a: 0, k: [0, 0, 0] },
+                          s: { a: 0, k: [100, 100, 100] },
+                      },
+                      ao: 0,
+                      shapes: [
+                          {
+                              ty: "sh",
+                              ks: { a: 1, k: pathKeys },
+                              nm: "Contour",
+                              mn: "ADBE Vector Shape - Group",
+                              hd: false,
+                          },
+                          {
+                              ty: "fl",
+                              c: { a: 1, k: colorKeys },
+                              o: { a: 1, k: opacityKeys },
+                              r: 1,
+                              nm: "Fill",
+                              mn: "ADBE Vector Graphic - Fill",
+                              hd: false,
+                          },
+                          {
+                              ty: "tr",
+                              p: { a: 0, k: [0, 0] },
+                              a: { a: 0, k: [0, 0] },
+                              s: { a: 0, k: [100, 100] },
+                              r: { a: 0, k: 0 },
+                              o: { a: 0, k: 100 },
+                              sk: { a: 0, k: 0 },
+                              sa: { a: 0, k: 0 },
+                              nm: "Transform",
+                          },
+                      ],
+                      ip: 0,
+                      op: frameCount,
+                      st: 0,
+                      bm: 0,
+                  },
+              ];
+          })()
+        : [];
+    return {
+        v: "5.12.2",
+        fr: input.frameRate,
+        ip: 0,
+        op: frameCount,
+        w: input.width,
+        h: input.height,
+        nm: basename(input.path || input.name, extname(input.path || input.name)),
+        ddd: 0,
+        assets: [],
+        layers,
+    };
+}
+
+export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
+    name: "export_lottie",
+    description:
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill raw rectangles are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    guidance: {
+        basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
+        notes: "unverified: Edge.isLine/Edge.stroke classification, reading contours without beginEdit, and whether vertex coordinates are stage-relative have not been confirmed in a real-app run; verify in ticket 05.",
+    },
+    inputSchema: EXPORT_LOTTIE_INPUT,
+    run: async ({ outputDir, onConflict, startFrame, endFrame }, deps: ToolDeps) => {
+        if (outputDir && !isAbsolute(outputDir)) {
+            throw new Error("outputDir must be an absolute path.");
+        }
+        if (startFrame !== undefined && endFrame !== undefined) {
+            if (endFrame < startFrame) {
+                throw new Error("startFrame must be less than or equal to endFrame.");
+            }
+            if (endFrame - startFrame + 1 > MAX_FRAMES) {
+                throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
+            }
+        }
+        const raw = await deps.jsfl.run(
+            "timeline/export-lottie",
+            {
+                __allowUnsaved: Boolean(outputDir),
+                __startFrame: startFrame ?? null,
+                __endFrame: endFrame ?? null,
+            },
+            EXPORT_LOTTIE_RESULT,
+        );
+        const extraction = parseExtraction(raw, Boolean(outputDir));
+        const outputFolder = outputDir ?? join(dirname(extraction.path), "lottie");
+        const outputName = `${basename(extraction.path ? extraction.path : extraction.name, extname(extraction.path || extraction.name))}.json`;
+        const outputPath = join(outputFolder, outputName);
+        await mkdir(dirname(outputPath), { recursive: true });
+        const content = `${JSON.stringify(convertExtraction(extraction), null, 2)}\n`;
+        let writtenPath = outputPath;
+        if (onConflict === "overwrite") {
+            // Write beside the target, then rename, so a failed write never truncates the existing file.
+            const temporaryPath = `${writtenPath}.${process.pid}.tmp`;
+            try {
+                await writeFile(temporaryPath, content);
+                await rename(temporaryPath, writtenPath);
+            } catch (error) {
+                await rm(temporaryPath, { force: true });
+                throw error;
+            }
+        } else {
+            let suffix = 1;
+            while (true) {
+                writtenPath =
+                    suffix === 1 ? outputPath : join(outputFolder, `${basename(outputName, ".json")}-${suffix}.json`);
+                try {
+                    await writeFile(writtenPath, content, { flag: "wx" });
+                    break;
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+                        throw error;
+                    }
+                    suffix++;
+                }
+            }
+        }
+        return {
+            data: {
+                path: writtenPath,
+                frameCount: extraction.frames.length,
+                width: extraction.width,
+                height: extraction.height,
+                frameRate: extraction.frameRate,
+                diagnostics: extraction.diagnostics,
+            },
+        };
+    },
+};
+
+/**
+ * Registers the export_lottie tool with the MCP server.
+ * @param server MCP server to register against.
+ * @param deps Tool dependencies used by the tool.
+ */
+export function registerExportLottie(server: McpServer, deps: ToolDeps): void {
+    registerToolDefinition(server, exportLottieTool, deps);
+}

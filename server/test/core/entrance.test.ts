@@ -20,6 +20,17 @@ test("entrances search exact names, all query terms, and prioritize name matches
             assert.equal(details.name, "get_air_descriptor");
             assert.ok(details.inputSchema.properties.descriptorPath);
             assert.ok(details.description.includes("AIR"));
+            const lottie = JSON.parse(
+                text(await client.callTool({ name: "search_tools", arguments: { query: "export_lottie" } })),
+            );
+            assert.equal(lottie.name, "export_lottie");
+            assert.equal(lottie.inputSchema.type, "object");
+            assert.deepEqual(Object.keys(lottie.inputSchema.properties).sort(), [
+                "endFrame",
+                "onConflict",
+                "outputDir",
+                "startFrame",
+            ]);
             const matches = JSON.parse(
                 text(await client.callTool({ name: "search_tools", arguments: { query: "timeline" } })),
             );
@@ -62,6 +73,12 @@ test("entrances dispatch real tools, preserve image content and enforce routing 
             assert.equal(readonlyReject.isError, true);
             assert.match(text(readonlyReject), /execute_readonly.*Nothing ran/);
             await assert.rejects(readFile(join(tempDir, "log")));
+            const lottieReadOnlyReject = await client.callTool({
+                name: "execute_readonly",
+                arguments: { name: "export_lottie", arguments: {} },
+            });
+            assert.equal(lottieReadOnlyReject.isError, true);
+            assert.match(text(lottieReadOnlyReject), /must use execute_write.*Nothing ran/);
 
             const write = await client.callTool({
                 name: "execute_write",
