@@ -5,10 +5,6 @@ server/dist/
 *.log
 smoke-report.json
 .scratch/
-docs/*
-!docs/animate-quirks.md
-AGENTS.md
-GLOSSARY.md
 reports/
 research_notes/
 *.ai

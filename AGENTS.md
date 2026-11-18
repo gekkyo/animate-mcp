@@ -1,0 +1,25 @@
+## Commands
+
+Run `npm run lint|build|test` from the repo root. `server/` has no package.json.
+Before closing each implementation lane, run Biome and ESLint on changed lintable files and relevant focused tests.
+
+## Commits and standards
+
+Commit only when the user asks, including during `implement`; review uncommitted work with `git diff HEAD` plus untracked files. Code standards live in `CODING_STANDARDS.md`.
+In shared worktrees, preserve other lanes' changes: do not use `git restore`, `git checkout`, or `git stash`; edit only files assigned to your lane.
+
+## Animate quirks
+
+Before implementing JSFL, AIR descriptor checks or driving real Animate, read `docs/animate-quirks.md` and any applicable feature ticket or prototype findings. `GLOSSARY.md` and `docs/adr/` are version-controlled.
+
+For a local built-server MCP call, run `npm run build`, then call through an Entrance, e.g. `npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'`; check the result before trusting a separately registered server.
+
+## Agent skills
+
+### Issue tracker
+
+Issues are local markdown files under `.scratch/<feature>/`. This directory is gitignored and is not included in a clone; when working from a referenced local issue, ask the user for its contents if it is missing. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+single-context (root `GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.

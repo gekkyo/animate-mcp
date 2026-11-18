@@ -1,0 +1,86 @@
+# Glossary
+
+**Animate**: Adobe Animate 2027, the application this project controls.
+
+**JSFL**: Animate's built-in scripting language. The only way to drive Animate from outside.
+
+**Server**: the MCP server process (stdio to the MCP client).
+
+**Run**: one JSFL execution request from the MCP client, with a timeout, and its result.
+
+**Launcher**: the part of the Server that opens a generated `.jsfl` file in Animate through the OS. Injectable, so tests use a fake.
+
+**Run file**: the generated `.jsfl` for one Run. It wraps the client's code, catches errors, and writes the Result file.
+
+**Result file**: JSON written by the Run file (`{result}` or `{error}`); the Server polls for it. Both files live in `~/.animate-mcp/runs/`.
+
+**Timeline script**: the code attached to one frame of one layer of one timeline (a scene or a library symbol). Instance code (AS2 `onClipEvent`) and external class files are not Timeline scripts.
+
+**As layer**: the layer named `as` (case-insensitive; topmost wins if several) that holds new Timeline scripts written by the client. Apply creates it at the top of the timeline when missing.
+
+**New script**: an exported-tree file at `<timeline>/<layer>/<frame>.as|js` that is not in the manifest. Apply writes it to that frame, inserting a keyframe first if needed. It is refused inside a tween span, beyond the timeline length, or when the frame already has a script. Only the As layer may be created; other layers must already exist.
+
+**Linked class**: the class a library symbol is linked to (linkage). Its source is an external `.as` file; the Server only reports which file, it never reads or writes it.
+
+**Export**: writing every Timeline script of the active document to files for the client to read and edit.
+
+**Export workspace**: the editable collection of Timeline scripts and timeline descriptions produced by Export, together with the record needed to compare them with the document during Apply.
+
+**Apply**: writing edited exported files back into the Timeline scripts of the active document.
+
+**Layer operation**: an `edit_timeline` operation that adds, deletes, moves, renames, or changes the type of a layer.
+
+**Frame operation**: an `edit_timeline` operation that inserts, removes, or shifts layer frames, changes keyframes or labels, or changes a span length.
+
+**Structure fingerprint**: a hash of one timeline's layer names, types, parent relationships, and keyframe starts and lengths. Apply compares it with the Export to reject edits made against a stale structure.
+
+**GreenSock library**: the TweenLite/TweenMax tween library (GreenSock-AS3 12.1.5), placed as `com/greensock` next to an ActionScript 3 document's .fla. It is fetched on the user's request, never bundled with this server.
+
+**Motion tween**: Animate's newer tween (a motion object) whose per-property keyframes and Bezier curves are edited in the Motion Editor graph. The default kind for `edit_tween`.
+_Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
+
+**Classic tween**: the older tween between two layer keyframes, eased per property group (position, rotation, scale, color, filters). Used when asked for or when the span already has one.
+
+**Shape tween**: a morph between two layer keyframes that contain only raw shapes (no groups, drawing objects, symbols or text). Created by `edit_tween`'s `createShapeTween`; eased by one number (-100..100) and blended `distributive` or `angular`. Shape hints are not supported.
+
+**Ease preset**: a named easing such as `quartInOut`, approximated by a cubic Bezier. Not identical to Animate's built-in presets.
+
+**Publish**: running Animate's Publish for the active document, as if the user pressed Publish. Writes the output files (SWF, HTML, JS, ...) to the locations in the document's publish settings, overwriting what is there.
+
+**Test Movie**: running an AS3 document in Animate's test Player to inspect its behavior without using Publish. The Player window is distinct from the editable `.fla` document.
+
+**Runtime output**: `trace()` messages and uncaught runtime exceptions emitted while a Test Movie runs. It is distinct from compiler diagnostics, which report compilation errors and warnings before the movie runs.
+
+**Browser output**: console errors, uncaught page exceptions, and failed requests a Publish output of an HTML5 Canvas document produces when loaded in a browser. It is distinct from Runtime output (AS3 Test Movie) and from the Build result.
+
+**Build result**: what Publish reports back: whether it compiled, and the compiler errors (file, line, message). A failed compile is a Build result, not a tool error.
+
+**Capture**: rendering one frame of the active document's current timeline to a PNG image, as the stage looks (stage size). Returned to the client as an image and also saved under `~/.animate-mcp/captures/<document>/` (separate from Export, whose files are edited and applied). Captures accumulate; the Server never deletes them.
+
+**Status**: Animate's state as seen from the Server: whether it responds to a Run, which documents are open, and which one is active. "Not responding" is a Status, not an error.
+
+**Element geometry**: the bounds and transform (position, scale, rotation, matrix) of an element on a given frame. Reported by timeline inspection on request; reading it never changes the document.
+
+**Preflight**: a read-only check of whether the active document is ready to Publish. Each check is reported as pass, fail, or unchecked. It never Publishes, writes output files, or fixes anything.
+
+**AIR document**: an Animate document whose publish target is Adobe AIR for desktop, Android, or iOS, as opposed to Flash Player or HTML5 Canvas. Preflight checks its packaging inputs, never the package itself.
+
+**Application descriptor**: the `-app.xml` file an AIR document publishes with. It names the app's id, version, and icon files, and the packager reads it.
+
+**Icon list**: the image files an Application descriptor names as the app's icons, one per pixel size.
+
+**Signing files**: the certificate and, for iOS, the provisioning profile used to sign an AIR package.
+
+**Baseline**: a named set of Captures kept as the reference for one document. Later Captures of the same timeline and frame are compared with it. Stored by the Server beside Captures, never in the user's project folder.
+
+**Text element**: a text field on the stage (static, dynamic, or input). Edited by `edit_text`, which is separate from `edit_elements` (symbol instances only). Styling is whole-field only, never per character run.
+
+**Asset import**: bringing an image or audio file into a document's Library. Never overwrites: an item with the same Library name is refused before anything is written. Video is out of scope.
+
+**Usage**: a place where a Library item is directly placed (timeline, layer, frame, element). Nesting is not followed; ask again for the parent symbol.
+
+**Document properties**: stage size, frame rate, and background color. Changing the stage size does not scale or move existing content. Editable on the active document by default.
+
+**Document operation**: opening, creating, saving, or closing an Animate document (a `.fla`). Saving over an existing file requires explicit confirmation; closing discards unsaved changes and requires explicit consent. Targets are named explicitly, never the active document by default.
+
+**Entrance**: one of the few MCP tools the Server lists to the client (`search_tools`, `execute_readonly`, `execute_write`) instead of one listing per tool. A tool's full description and input schema are fetched through search; the tool is run by naming it in the execute entrance that matches its read-only or writing nature, so the client can approve the two kinds separately.
