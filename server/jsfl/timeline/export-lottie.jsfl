@@ -68,7 +68,6 @@
      * @returns Extracted color/orientation/points or an unsupported kind.
      */
     function readRectangle(shape) {
-        // unverified: Contours are read without beginEdit; confirm this remains safe in the ticket 05 real-app check.
         var contours = shape.contours;
         if (!contours || !contours.length) {
             return { kind: "open-contour" };
@@ -157,7 +156,6 @@
                 return { kind: "open-contour" };
             }
         }
-        // unverified: Edge.isLine and Edge.stroke classification require real-app confirmation in ticket 05.
         if (curved) {
             return { kind: "curve" };
         }
@@ -194,7 +192,6 @@
         if (rgba && rgba[1].toLowerCase() !== "ff") {
             return { kind: "non-opaque-fill" };
         }
-        // unverified: Vertex coordinates may be local or stage-relative; confirm in the ticket 05 PNG comparison.
         return { fill: fillColor, orientation: String(orientation), points: points };
     }
     var output = [
@@ -241,6 +238,105 @@
         }
         return !!(element.contours || (element.shape && element.shape.contours));
     }
+    var enteredSymbolItems = {};
+    /**
+     * Extracts supported rectangles from one symbol instance.
+     * @param instance Animate symbol instance.
+     * @param parentFrame Parent timeline frame.
+     * @param elapsedFrame Frames elapsed since this layer exposure began.
+     * @param layerName Parent layer name.
+     * @returns Extracted shapes and diagnostics.
+     */
+    function readSymbol(instance, parentFrame, elapsedFrame, layerName) {
+        var item = instance.libraryItem;
+        if (!item || !item.timeline) {
+            diag(parentFrame, layerName, "symbol");
+            return [];
+        }
+        if (instance.colorMode && instance.colorMode !== "none") {
+            diag(parentFrame, layerName, "color-effect");
+            return [];
+        }
+        var matrix;
+        try {
+            matrix = instance.matrix;
+            if (!matrix || !isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
+                !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty)) {
+                throw new Error("invalid matrix");
+            }
+            // Animate's scaleX=0 readback is a small nonzero matrix value, not exact zero.
+            if (Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) <= 0.0001) {
+                throw new Error("degenerate matrix");
+            }
+        } catch (error) {
+            diag(parentFrame, layerName, "matrix");
+            return [];
+        }
+        var symbolTimeline = item.timeline;
+        var innerFrame = 0;
+        if (item.itemType === "graphic") {
+            var first = Number(instance.firstFrame);
+            var loop = String(instance.loop || "loop");
+            var length = symbolTimeline.frameCount || 1;
+            if (!isFinite(first) || first < 0) {
+                diag(parentFrame, layerName, "symbol");
+                return [];
+            }
+            if (loop !== "loop" && loop !== "play once" && loop !== "single frame") {
+                diag(parentFrame, layerName, "symbol");
+                return [];
+            }
+            innerFrame = loop === "loop"
+                ? (first + elapsedFrame) % length
+                : loop === "play once"
+                  ? Math.min(first + elapsedFrame, length - 1)
+                  : Math.min(first, length - 1);
+        }
+        try {
+            var itemKey = "$" + item.name;
+            if (!enteredSymbolItems[itemKey]) {
+                doc.library.editItem(item.name);
+                doc.exitEditMode();
+                enteredSymbolItems[itemKey] = true;
+            }
+            symbolTimeline = item.timeline;
+            var extracted = [];
+            for (var symbolLayer = 0; symbolLayer < symbolTimeline.layers.length; symbolLayer++) {
+                var frame = symbolTimeline.layers[symbolLayer].frames[innerFrame];
+                var elements = frame ? frame.elements : null;
+                if (!elements) {
+                    continue;
+                }
+                for (var symbolElement = elements.length - 1; symbolElement >= 0; symbolElement--) {
+                    var child = elements[symbolElement];
+                    if (child.instanceType === "symbol") {
+                        diag(parentFrame, layerName, "nested-symbol");
+                    } else if (child.colorMode && child.colorMode !== "none") {
+                        diag(parentFrame, layerName, "color-effect");
+                    } else if (isRawShape(child)) {
+                        var rectangle = readRectangle(child.contours ? child : child.shape);
+                        if (rectangle.kind) {
+                            diag(parentFrame, layerName, rectangle.kind);
+                        } else {
+                            for (var point = 0; point < rectangle.points.length; point++) {
+                                var x = rectangle.points[point][0];
+                                var y = rectangle.points[point][1];
+                                rectangle.points[point] = [matrix.a * x + matrix.c * y + matrix.tx,
+                                    matrix.b * x + matrix.d * y + matrix.ty];
+                            }
+                            extracted.push({ layerName: layerName, rectangle: rectangle });
+                        }
+                    } else {
+                        diag(parentFrame, layerName, elementKind(child));
+                    }
+                }
+            }
+            return extracted;
+        } catch (error) {
+            diag(parentFrame, layerName, "symbol");
+            return [];
+        }
+    }
     try {
         for (var frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++) {
             if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
@@ -258,12 +354,19 @@
                 }
                 var isMask = layer.layerType === "mask" || layer.layerType === "masked";
                 var isTween = layerFrame.tweenType && layerFrame.tweenType !== "none";
-                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                     var element = elements[elementIndex];
                     if (isMask) {
                         diag(frameIndex, layerName, "mask");
                     } else if (isTween) {
                         diag(frameIndex, layerName, "tween");
+                    } else if (element.elementType === "instance" && element.instanceType === "symbol") {
+                        var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
+                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName);
+                        for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
+                            shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
+                                rectangle: expanded[expandedIndex].rectangle });
+                        }
                     } else if (isRawShape(element)) {
                         shapes.push({
                             shape: element.contours ? element : element.shape,
@@ -274,14 +377,10 @@
                     }
                 }
             }
-            if (shapes.length > 1) {
-                for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
-                    diag(frameIndex, shapes[shapeIndex].layerName, "multiple-shapes");
-                }
-            } else if (shapes.length === 1) {
-                var rectangle = readRectangle(shapes[0].shape);
+            for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
+                var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);
                 if (rectangle.kind) {
-                    diag(frameIndex, shapes[0].layerName, rectangle.kind);
+                    diag(frameIndex, shapes[shapeIndex].layerName, rectangle.kind);
                 } else {
                     var pointValues = [];
                     for (var vertexIndex = 0; vertexIndex < rectangle.points.length; vertexIndex++) {
@@ -291,7 +390,9 @@
                         "S|" +
                             frameIndex +
                             "|" +
-                            encodeURIComponent(shapes[0].layerName) +
+                            shapeIndex +
+                            "|" +
+                            encodeURIComponent(shapes[shapeIndex].layerName) +
                             "|" +
                             rectangle.fill +
                             "|" +

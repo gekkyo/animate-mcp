@@ -110,14 +110,214 @@ async function checkRenderPrerequisites() {
     return { playerBytes, playerPath: resolvedPlayerPath, browserPath: resolvedBrowserPath, sha256 };
 }
 
-/** Creates a white 12-frame AS3 fixture with one moving black rectangle per frame.
+/** Creates a white 12-frame AS3 fixture with two overlapping moving rectangles per frame.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
  * @returns Resolves when Animate confirms fixture creation.
  */
 async function createMovingRectangleFixture(runJsfl, pathURI) {
-    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Lottie smoke document"); doc.backgroundColor = "#FFFFFF"; doc.width = ${WIDTH}; doc.height = ${HEIGHT}; doc.frameRate = ${FRAME_RATE}; var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), operationError = null, restoreError = null; if (!originalFill) throw new Error("Could not record toolbar fill"); var fill = doc.getCustomFill("toolbar"); fill.style = "solid"; fill.color = "#000000"; try { doc.setCustomFill(fill); timeline.layers[0].name = "lottie_smoke"; for (var key = 1; key < ${FRAME_COUNT}; key++) timeline.insertKeyframe(key); for (var frame = 0; frame < ${FRAME_COUNT}; frame++) { timeline.currentFrame = frame; var left = 40 + frame * 8; doc.addNewRectangle({left: left, top: 40, right: left + 60, bottom: 100}, 0, false, true); } } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill restore failed: " + restoreError); if (operationError) throw new Error(operationError); fl.setActiveWindow(doc); return true; })()`;
+    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Lottie smoke document"); doc.backgroundColor = "#FFFFFF"; doc.width = ${WIDTH}; doc.height = ${HEIGHT}; doc.frameRate = ${FRAME_RATE}; var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null; if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke"); var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"); fill.style = "solid"; fill.color = "#000000"; stroke.style = "noStroke"; try { doc.setCustomFill(fill); doc.setCustomStroke(stroke); timeline.layers[0].name = "lottie_smoke_back"; var backLayerObject = timeline.layers[0]; var frontLayer = timeline.addNewLayer("lottie_smoke_front", "normal", true), backLayer = -1; for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) if (timeline.layers[layerIndex] === backLayerObject) backLayer = layerIndex; if (backLayer < 0) throw new Error("Could not find Lottie smoke back layer"); for (var key = 1; key < ${FRAME_COUNT}; key++) { timeline.currentLayer = backLayer; timeline.insertKeyframe(key); timeline.currentLayer = frontLayer; timeline.insertKeyframe(key); } for (var frame = 0; frame < ${FRAME_COUNT}; frame++) { var left = 40 + frame * 8; timeline.currentFrame = frame; timeline.currentLayer = backLayer; fill.color = "#000000"; doc.setCustomFill(fill); doc.addNewRectangle({left: left, top: 40, right: left + 60, bottom: 100}, 0, false, true); timeline.currentLayer = frontLayer; fill.color = "#800000"; doc.setCustomFill(fill); doc.addNewRectangle({left: left + 30, top: 70, right: left + 90, bottom: 130}, 0, false, true); } } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError); if (operationError) throw new Error(operationError); fl.setActiveWindow(doc); return true; })()`;
     assert.equal(await runValue(runJsfl, code, "create moving rectangle fixture"), true);
+}
+
+/** Adds animated Graphic/MovieClip and unsupported-content instances to the fixture.
+ * @param runJsfl Wrapped run_jsfl handler.
+ * @param pathURI Exact disposable document URI.
+ * @returns Resolves when the symbol has been added.
+ */
+async function addTransformedSymbolFixture(runJsfl, pathURI) {
+    const code = `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Lottie smoke document");
+        var timeline = doc.getTimeline(), fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar");
+        if (!fill || !stroke) throw new Error("Could not record toolbar styles");
+        /** Creates a symbol with filled rectangle frames.
+         * @param name Library item name.
+         * @param count Number of frames.
+         * @param color Rectangle fill color.
+         * @param stroked Whether to add a visible stroke.
+         * @param itemType Library symbol type.
+         * @returns Nothing.
+         */
+        function makeGraphic(name, count, color, stroked, itemType) {
+            if (!doc.library.addNewItem(itemType || "graphic", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var inner = doc.getTimeline();
+            for (var key = 1; key < count; key++) { inner.currentLayer = 0; inner.insertKeyframe(key); }
+            for (var frame = 0; frame < count; frame++) {
+                inner.currentFrame = frame;
+                fill.style = "solid"; fill.color = color; doc.setCustomFill(fill);
+                stroke.style = stroked ? "solid" : "noStroke";
+                if (stroked) { stroke.color = "#FF0000"; stroke.thickness = 3; }
+                doc.setCustomStroke(stroke);
+                var left = stroked ? 0 : 10 + frame * 3;
+                doc.addNewRectangle({left: left, top: 0, right: left + 22, bottom: 25}, 0, false, !stroked);
+            }
+            doc.exitEditMode();
+        }
+        /** Creates a symbol containing an oval for curve-diagnostic coverage.
+         * @param name Library item name.
+         * @returns Nothing.
+         */
+        function makeOval(name) {
+            if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            doc.addNewOval({left: 0, top: 0, right: 30, bottom: 30}, false, true);
+            doc.exitEditMode();
+        }
+        /** Creates a symbol containing text for text-diagnostic coverage.
+         * @param name Library item name.
+         * @returns Nothing.
+         */
+        function makeText(name) {
+            if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var inner = doc.getTimeline();
+            inner.layers[0].name = name + "_layer";
+            doc.addNewText({left: 0, top: 0, right: 80, bottom: 20});
+            inner.layers[0].frames[0].elements[0].setTextString("unsupported");
+            doc.exitEditMode();
+        }
+        /** Creates a two-layer symbol with overlapping red and blue rectangles.
+         * @param name Library item name.
+         * @returns Nothing.
+         */
+        function makeStackedGraphic(name) {
+            if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var inner = doc.getTimeline();
+            inner.layers[0].name = "stack_bottom";
+            inner.addNewLayer("stack_top", "normal", true);
+            var bottomIndex = -1, topIndex = -1;
+            for (var layerIndex = 0; layerIndex < inner.layers.length; layerIndex++) {
+                if (inner.layers[layerIndex].name === "stack_bottom") bottomIndex = layerIndex;
+                if (inner.layers[layerIndex].name === "stack_top") topIndex = layerIndex;
+            }
+            if (bottomIndex < 0 || topIndex < 0) throw new Error("Could not find stacked symbol layers");
+            inner.currentFrame = 0;
+            inner.currentLayer = bottomIndex;
+            fill.style = "solid"; fill.color = "#FF0000"; doc.setCustomFill(fill);
+            doc.addNewRectangle({left: 0, top: 0, right: 60, bottom: 60}, 0, false, true);
+            inner.currentLayer = topIndex;
+            fill.color = "#0000FF"; doc.setCustomFill(fill);
+            doc.addNewRectangle({left: 25, top: 25, right: 85, bottom: 85}, 0, false, true);
+            doc.exitEditMode();
+        }
+        /** Places a symbol instance and applies optional playback, color and transform settings.
+         * @param name Library item name.
+         * @param layerName Stage timeline layer name.
+         * @param x Stage x position.
+         * @param y Stage y position.
+         * @param loop Optional symbol playback mode.
+         * @param firstFrame Optional zero-based inner frame.
+         * @param colorMode Optional instance color mode.
+         * @param rotation Optional rotation; enables the fixture's nonuniform scale too.
+         * @returns The placed Animate symbol instance.
+         */
+        function place(name, layerName, x, y, loop, firstFrame, colorMode, rotation) {
+            timeline = doc.getTimeline();
+            timeline.currentFrame = 0;
+            var layer = timeline.addNewLayer(layerName, "normal", true);
+            timeline.currentLayer = layer;
+            if (!doc.library.addItemToDocument({x: x, y: y}, name)) throw new Error("Could not place " + name);
+            var instance = timeline.layers[layer].frames[0].elements[0];
+            if (loop) instance.loop = loop;
+            if (firstFrame !== undefined) instance.firstFrame = firstFrame;
+            if (colorMode) {
+                instance.colorMode = colorMode; instance.colorAlphaPercent = 0;
+            }
+            if (rotation !== undefined) {
+                instance.rotation = rotation; instance.scaleX = 1.5; instance.scaleY = 0.8;
+            }
+            timeline.currentFrame = 0;
+            return instance;
+        }
+        fill.style = "solid"; stroke.style = "noStroke"; doc.setCustomStroke(stroke);
+        makeGraphic("lottie_loop", 3, "#008000", false);
+        makeGraphic("lottie_once", 15, "#0000FF", false);
+        makeGraphic("lottie_once_short", 3, "#FF00FF", false);
+        makeGraphic("lottie_single", 3, "#008080", false);
+        makeGraphic("lottie_long", 15, "#800080", false);
+        makeGraphic("lottie_movie", 3, "#FF8000", false, "movie clip");
+        makeGraphic("lottie_stroke", 1, "#000000", true);
+        makeOval("lottie_curve");
+        makeText("lottie_text");
+        makeStackedGraphic("lottie_stacked");
+        place("lottie_loop", "smoke_graphic_loop", 12, 160, "loop", 2, null, 30);
+        place("lottie_once", "smoke_graphic_once", 130, 160, "play once", 2);
+        place("lottie_once_short", "smoke_graphic_once_short", 12, 200, "play once", 2);
+        place("lottie_single", "smoke_graphic_single", 250, 160, "single frame", 2);
+        place("lottie_long", "smoke_graphic_long", 370, 160, "loop", 2);
+        place("lottie_movie", "smoke_movieclip", 12, 240);
+        place("lottie_movie", "smoke_matrix", 300, 300, null, undefined, null, 30);
+        place("lottie_loop", "smoke_color_effect", -500, -500, null, undefined, "alpha");
+        place("lottie_stroke", "smoke_inner_stroke", -500, -500);
+        place("lottie_curve", "smoke_inner_curve", -500, -500);
+        place("lottie_text", "smoke_inner_text", -500, -500);
+        place("lottie_stacked", "smoke_symbol_stacking", 400, 260);
+        var degenerate = place("lottie_loop", "smoke_matrix_degenerate", -500, -500);
+        degenerate.scaleX = 0;
+        if (!doc.library.addNewItem("graphic", "lottie_nested_outer")) throw new Error("Could not create nested parent");
+        doc.library.editItem("lottie_nested_outer");
+        timeline = doc.getTimeline();
+        if (!doc.library.addItemToDocument({x: 0, y: 0}, "lottie_loop")) throw new Error("Could not add nested child");
+        doc.exitEditMode();
+        place("lottie_nested_outer", "smoke_nested", -500, -500);
+        timeline = doc.getTimeline();
+        timeline.currentFrame = 0;
+        var mixedLayer = timeline.addNewLayer("smoke_same_layer_stack", "normal", true);
+        timeline.currentLayer = mixedLayer;
+        fill.style = "solid"; fill.color = "#FF0000"; doc.setCustomFill(fill);
+        doc.addNewRectangle({left: 420, top: 260, right: 500, bottom: 340}, 0, false, true);
+        if (!doc.library.addItemToDocument({x: 420, y: 260}, "lottie_loop")) {
+            throw new Error("Could not add same-layer overlapping symbol");
+        }
+        var mixedElements = timeline.layers[mixedLayer].frames[0].elements;
+        if (!mixedElements || mixedElements.length !== 2) {
+            throw new Error("Same-layer fixture did not retain exactly two elements");
+        }
+        var mixedOrder = [];
+        for (var elementIndex = 0; elementIndex < mixedElements.length; elementIndex++) {
+            var mixedElement = mixedElements[elementIndex];
+            mixedOrder.push(mixedElement.elementType === "instance"
+                ? "instance:" + mixedElement.libraryItem.name
+                : String(mixedElement.elementType));
+        }
+        doc.setCustomFill(fill); doc.setCustomStroke(stroke);
+        return mixedOrder.join("\\t");
+    })()`;
+    return String(await runValue(runJsfl, code, "add transformed Graphic fixture"));
+}
+
+/** Records instance playback and matrix values across parent keyframes.
+ * @param runJsfl Wrapped run_jsfl handler.
+ * @param pathURI Exact disposable document URI.
+ * @returns One tab-delimited record per symbol instance and parent frame.
+ */
+async function inspectSymbolPlayback(runJsfl, pathURI) {
+    const code = `(function () {
+        var doc = fl.getDocumentDOM(), timeline = doc.getTimeline(), oldFrame = timeline.currentFrame, rows = [];
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected document during symbol playback inspection");
+        try {
+            for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+                var layer = timeline.layers[layerIndex];
+                if (String(layer.name).indexOf("smoke_graphic_") !== 0 &&
+                    layer.name !== "smoke_movieclip" && layer.name !== "smoke_color_effect" &&
+                    layer.name !== "smoke_matrix_degenerate") continue;
+                for (var frameIndex = 0; frameIndex < ${FRAME_COUNT}; frameIndex++) {
+                    var frame = layer.frames[frameIndex], instance = frame && frame.elements && frame.elements[0];
+                    if (!instance) continue;
+                    timeline.currentFrame = frameIndex;
+                    var matrix = instance.matrix;
+                    rows.push([layer.name, frameIndex, instance.firstFrame, instance.loop, instance.colorMode,
+                        instance.colorAlphaPercent, instance.rotation,
+                        matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty, instance.lastFrame].join("\\t"));
+                }
+            }
+            return rows.join("\\n");
+        } finally { timeline.currentFrame = oldFrame; }
+    })()`;
+    return String(await runValue(runJsfl, code, "inspect Graphic frame progression"));
 }
 
 /** Captures each frame with Animate's PNG exporter into the evidence directory.
@@ -142,7 +342,6 @@ async function captureAnimateFrames(runJsfl, pathURI) {
  * @returns Resolves when Animate confirms the stroked rectangle was drawn.
  */
 async function addStrokedRectangle(runJsfl, pathURI) {
-    // unverified: getCustomStroke/setCustomStroke and the stroke contour layout of a stroked raw rectangle are untested in Animate.
     const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before stroked rectangle"); var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null; if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke"); var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"); fill.style = "solid"; fill.color = "#000000"; stroke.style = "solid"; stroke.color = "#FF0000"; stroke.thickness = 4; try { doc.setCustomFill(fill); doc.setCustomStroke(stroke); timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT}; doc.addNewRectangle({left: 40, top: 40, right: 100, bottom: 100}, 0, false, false); } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError); if (operationError) throw new Error(operationError); return true; })()`;
     assert.equal(await runValue(runJsfl, code, "draw stroked rectangle"), true);
 }
@@ -279,6 +478,44 @@ try {
         "",
     );
     await createMovingRectangleFixture(runJsfl, document.pathURI);
+    const sameLayerOrder = await addTransformedSymbolFixture(runJsfl, document.pathURI);
+    await writeFile(join(outputDir, "same-layer-elements.txt"), `${sameLayerOrder}\n`);
+    console.log(`Animate same-layer element order: ${sameLayerOrder}`);
+    assert.equal(sameLayerOrder, "shape\tinstance:lottie_loop", "Animate's element 0 is the rear element");
+    const symbolReadback = await inspectSymbolPlayback(runJsfl, document.pathURI);
+    await writeFile(join(outputDir, "symbol-playback-readback.tsv"), `${symbolReadback}\n`);
+    const playbackRows = symbolReadback.split("\n").map((line) => line.split("\t"));
+    for (let frame = 0; frame < FRAME_COUNT; frame++) {
+        const readback = playbackRows.find((row) => row[0] === "smoke_color_effect" && Number(row[1]) === frame);
+        assert.equal(readback?.[4], "alpha", `Animate colorMode at parent frame ${frame}`);
+        assert.equal(readback?.[5], "0", `Animate alpha amount at parent frame ${frame}`);
+        const matrixReadback = playbackRows.find(
+            (row) => row[0] === "smoke_matrix_degenerate" && Number(row[1]) === frame,
+        );
+        assert.ok(matrixReadback, `Animate degenerate matrix exists at parent frame ${frame}`);
+        const determinant =
+            Number(matrixReadback[7]) * Number(matrixReadback[10]) -
+            Number(matrixReadback[8]) * Number(matrixReadback[9]);
+        assert.ok(Math.abs(determinant) <= 0.0001, `Animate reports a degenerate matrix at parent frame ${frame}`);
+    }
+    for (const name of [
+        "smoke_graphic_loop",
+        "smoke_graphic_once",
+        "smoke_graphic_once_short",
+        "smoke_graphic_single",
+        "smoke_graphic_long",
+    ]) {
+        assert.deepEqual(
+            playbackRows.filter((row) => row[0] === name).map((row) => Number(row[2])),
+            Array(FRAME_COUNT).fill(2),
+            `Animate ${name} firstFrame remains fixed across parent frames`,
+        );
+        assert.deepEqual(
+            playbackRows.filter((row) => row[0] === name).map((row) => row[13]),
+            Array(FRAME_COUNT).fill("-1"),
+            `Animate ${name} leaves lastFrame at its default sentinel`,
+        );
+    }
 
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: lottieDir }),
@@ -288,7 +525,24 @@ try {
     assert.equal(exported.width, WIDTH);
     assert.equal(exported.height, HEIGHT);
     assert.equal(exported.frameRate, FRAME_RATE);
-    assert.deepEqual(exported.diagnostics, [], "fixture should export without unsupported-content diagnostics");
+    const expectedSymbolDiagnostics = Array.from({ length: FRAME_COUNT }, (_, frameIndex) => [
+        { frame: frameIndex + 1, layer: "smoke_color_effect", kind: "color-effect" },
+        { frame: frameIndex + 1, layer: "smoke_matrix_degenerate", kind: "matrix" },
+        { frame: frameIndex + 1, layer: "smoke_inner_curve", kind: "curve" },
+        { frame: frameIndex + 1, layer: "smoke_inner_text", kind: "text" },
+        { frame: frameIndex + 1, layer: "smoke_inner_stroke", kind: "stroke" },
+        { frame: frameIndex + 1, layer: "smoke_nested", kind: "nested-symbol" },
+    ]).flat();
+    for (const diagnostic of expectedSymbolDiagnostics) {
+        assert.ok(
+            exported.diagnostics.some(
+                (item) =>
+                    item.frame === diagnostic.frame && item.layer === diagnostic.layer && item.kind === diagnostic.kind,
+            ),
+            `missing expected real-Animate symbol diagnostic: ${JSON.stringify(diagnostic)}`,
+        );
+    }
+    await writeFile(join(outputDir, "symbol-diagnostics.json"), `${JSON.stringify(exported.diagnostics, null, 2)}\n`);
     const animationPath = resolve(exported.path);
     const animation = JSON.parse(await readFile(animationPath, "utf8"));
     assert.equal(animation.op - animation.ip, FRAME_COUNT);
@@ -315,7 +569,7 @@ try {
     await writeFile(join(outputDir, "stroke-diagnostics.json"), `${JSON.stringify(strokeExport, null, 2)}\n`);
     assert.deepEqual(
         strokeExport.diagnostics,
-        [{ frame: FRAME_COUNT + 1, layer: "lottie_smoke", kind: "stroke" }],
+        [{ frame: FRAME_COUNT + 1, layer: "smoke_same_layer_stack", kind: "stroke" }],
         "stroked rectangle should be skipped with a stroke diagnostic",
     );
 } catch (error) {

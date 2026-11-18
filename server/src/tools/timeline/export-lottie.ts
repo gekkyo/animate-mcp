@@ -21,7 +21,7 @@ const EXPORT_LOTTIE_INPUT = {
     endFrame: z.number().int().positive().optional().describe("Last frame to export, 1-based and inclusive"),
 };
 
-type ExportFrame = { color: [number, number, number]; vertices: [number, number][] };
+type ExportShape = { color: [number, number, number]; vertices: [number, number][] };
 type LottieDiagnostic = { frame: number; layer: string; kind: string };
 
 /**
@@ -62,7 +62,7 @@ function parseExtraction(
     totalFrameCount: number;
     startFrameIndex: number;
     endFrameIndex: number;
-    frames: (ExportFrame | undefined)[];
+    frames: ExportShape[][];
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
@@ -114,31 +114,43 @@ function parseExtraction(
     if (endFrameIndex - startFrameIndex + 1 > MAX_FRAMES) {
         throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
     }
-    const frames: (ExportFrame | undefined)[] = Array(endFrameIndex - startFrameIndex + 1).fill(undefined);
+    const frames: ExportShape[][] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => []);
     const diagnostics: LottieDiagnostic[] = [];
     for (const row of rows) {
-        const [rowType, frameText, rawLayer, field3, field4, field5] = row.split("|");
+        const fields = row.split("|");
+        const rowType = fields[0];
+        const frameText = fields[1];
         const absoluteFrame = Number(frameText);
         if (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex) {
             throw new Error("Animate returned a row outside the requested frame range.");
         }
-        let layer: string;
-        try {
-            layer = decodeURIComponent(rawLayer ?? "");
-        } catch {
-            throw new Error("Animate returned invalid encoded layer metadata.");
-        }
         if (rowType === "D") {
-            const kind = field3;
+            const [, , rawLayer, kind] = fields;
             if (!kind) {
                 throw new Error(`Animate returned an invalid diagnostic at frame ${absoluteFrame + 1}.`);
             }
+            let layer: string;
+            try {
+                layer = decodeURIComponent(rawLayer ?? "");
+            } catch {
+                throw new Error("Animate returned invalid encoded layer metadata.");
+            }
             diagnostics.push({ frame: absoluteFrame + 1, layer, kind });
         } else if (rowType === "S") {
-            const fill = field3;
-            const orientation = field4;
-            const rawPoints = field5;
-            if (fill === undefined || rawPoints === undefined) {
+            const [, , shapeIndexText, rawLayer, fill, orientation, rawPoints] = fields;
+            try {
+                decodeURIComponent(rawLayer ?? "");
+            } catch {
+                throw new Error("Animate returned invalid encoded layer metadata.");
+            }
+            const shapeIndex = Number(shapeIndexText);
+            if (
+                !Number.isInteger(shapeIndex) ||
+                shapeIndex < 0 ||
+                fill === undefined ||
+                orientation === undefined ||
+                rawPoints === undefined
+            ) {
                 throw new Error(`Incomplete rectangle record at frame ${absoluteFrame + 1}.`);
             }
             if (!["-1", "1"].includes(orientation)) {
@@ -152,10 +164,10 @@ function parseExtraction(
                 throw new Error(`Invalid rectangle vertices at frame ${absoluteFrame + 1}.`);
             }
             const localFrame = absoluteFrame - startFrameIndex;
-            if (frames[localFrame]) {
-                throw new Error(`Animate returned multiple exportable shapes at frame ${absoluteFrame + 1}.`);
+            if (frames[localFrame][shapeIndex]) {
+                throw new Error(`Animate returned duplicate shape index ${shapeIndex} at frame ${absoluteFrame + 1}.`);
             }
-            frames[localFrame] = { color: parseFillColor(fill), vertices: vertices as [number, number][] };
+            frames[localFrame][shapeIndex] = { color: parseFillColor(fill), vertices: vertices as [number, number][] };
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -182,104 +194,105 @@ function parseExtraction(
  */
 function convertExtraction(input: ReturnType<typeof parseExtraction>) {
     const frameCount = input.frames.length;
-    const firstSupported = input.frames.find((frame): frame is ExportFrame => frame !== undefined);
-    const layers = firstSupported
-        ? (() => {
-              let lastFrame = firstSupported;
-              const pathKeys: {
-                  t: number;
-                  s: { c: boolean; v: [number, number][]; i: number[][]; o: number[][] }[];
-                  h?: number;
-              }[] = input.frames.map((frame, index) => {
-                  lastFrame = frame ?? lastFrame;
-                  return {
-                      t: index,
-                      s: [
-                          {
-                              c: true,
-                              v: lastFrame.vertices,
-                              i: lastFrame.vertices.map(() => [0, 0]),
-                              o: lastFrame.vertices.map(() => [0, 0]),
-                          },
-                      ],
-                      h: 1,
-                  };
-              });
-              pathKeys.push({
-                  t: frameCount,
-                  s: [
-                      {
-                          c: true,
-                          v: lastFrame.vertices,
-                          i: lastFrame.vertices.map(() => [0, 0]),
-                          o: lastFrame.vertices.map(() => [0, 0]),
-                      },
-                  ],
-              });
-              const colorKeys: { t: number; s: number[][]; h?: number }[] = input.frames.map((frame, index) => {
-                  lastFrame = frame ?? lastFrame;
-                  return { t: index, s: [[...lastFrame.color.map((value) => value / 255), 1]], h: 1 };
-              });
-              const lastColor = [...lastFrame.color.map((value) => value / 255), 1];
-              colorKeys.push({ t: frameCount, s: [lastColor] });
-              const opacityKeys: { t: number; s: number[]; h?: number }[] = input.frames.map((frame, index) => ({
-                  t: index,
-                  s: [frame ? 100 : 0],
-                  h: 1,
-              }));
-              opacityKeys.push({ t: frameCount, s: [input.frames.at(-1) ? 100 : 0] });
-              return [
-                  {
-                      ddd: 0,
-                      ind: 1,
-                      ty: 4,
-                      nm: "Rectangle",
-                      sr: 1,
-                      ks: {
-                          o: { a: 0, k: 100 },
-                          r: { a: 0, k: 0 },
-                          p: { a: 0, k: [0, 0, 0] },
-                          a: { a: 0, k: [0, 0, 0] },
-                          s: { a: 0, k: [100, 100, 100] },
-                      },
-                      ao: 0,
-                      shapes: [
-                          {
-                              ty: "sh",
-                              ks: { a: 1, k: pathKeys },
-                              nm: "Contour",
-                              mn: "ADBE Vector Shape - Group",
-                              hd: false,
-                          },
-                          {
-                              ty: "fl",
-                              c: { a: 1, k: colorKeys },
-                              o: { a: 1, k: opacityKeys },
-                              r: 1,
-                              nm: "Fill",
-                              mn: "ADBE Vector Graphic - Fill",
-                              hd: false,
-                          },
-                          {
-                              ty: "tr",
-                              p: { a: 0, k: [0, 0] },
-                              a: { a: 0, k: [0, 0] },
-                              s: { a: 0, k: [100, 100] },
-                              r: { a: 0, k: 0 },
-                              o: { a: 0, k: 100 },
-                              sk: { a: 0, k: 0 },
-                              sa: { a: 0, k: 0 },
-                              nm: "Transform",
-                          },
-                      ],
-                      ip: 0,
-                      op: frameCount,
-                      st: 0,
-                      bm: 0,
-                  },
-              ];
-          })()
-        : [];
+    const shapeCount = Math.max(0, ...input.frames.map((frame) => frame.length));
+    const layers = [];
+    for (let shapeIndex = 0; shapeIndex < shapeCount; shapeIndex++) {
+        const shapeFrames = input.frames.map((frame) => frame[shapeIndex]);
+        const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
+        if (firstSupported) {
+            let lastFrame = firstSupported;
+            const pathKeys: {
+                t: number;
+                s: { c: boolean; v: [number, number][]; i: number[][]; o: number[][] }[];
+                h?: number;
+            }[] = shapeFrames.map((frame, index) => {
+                lastFrame = frame ?? lastFrame;
+                return {
+                    t: index,
+                    s: [
+                        {
+                            c: true,
+                            v: lastFrame.vertices,
+                            i: lastFrame.vertices.map(() => [0, 0]),
+                            o: lastFrame.vertices.map(() => [0, 0]),
+                        },
+                    ],
+                    h: 1,
+                };
+            });
+            pathKeys.push({
+                t: frameCount,
+                s: [
+                    {
+                        c: true,
+                        v: lastFrame.vertices,
+                        i: lastFrame.vertices.map(() => [0, 0]),
+                        o: lastFrame.vertices.map(() => [0, 0]),
+                    },
+                ],
+            });
+            const colorKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => {
+                lastFrame = frame ?? lastFrame;
+                return { t: index, s: [...lastFrame.color.map((value) => value / 255), 1], h: 1 };
+            });
+            const lastColor = [...lastFrame.color.map((value) => value / 255), 1];
+            colorKeys.push({ t: frameCount, s: lastColor });
+            const opacityKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => ({
+                t: index,
+                s: [frame ? 100 : 0],
+                h: 1,
+            }));
+            opacityKeys.push({ t: frameCount, s: [shapeFrames.at(-1) ? 100 : 0] });
+            layers.push({
+                ddd: 0,
+                ind: shapeIndex + 1,
+                ty: 4,
+                nm: "Rectangle",
+                sr: 1,
+                ks: {
+                    o: { a: 0, k: 100 },
+                    r: { a: 0, k: 0 },
+                    p: { a: 0, k: [0, 0, 0] },
+                    a: { a: 0, k: [0, 0, 0] },
+                    s: { a: 0, k: [100, 100, 100] },
+                },
+                ao: 0,
+                shapes: [
+                    {
+                        ty: "sh",
+                        ks: { a: 1, k: pathKeys },
+                        nm: "Contour",
+                        mn: "ADBE Vector Shape - Group",
+                        hd: false,
+                    },
+                    {
+                        ty: "fl",
+                        c: { a: 1, k: colorKeys },
+                        o: { a: 1, k: opacityKeys },
+                        r: 1,
+                        nm: "Fill",
+                        mn: "ADBE Vector Graphic - Fill",
+                        hd: false,
+                    },
+                    {
+                        ty: "tr",
+                        p: { a: 0, k: [0, 0] },
+                        a: { a: 0, k: [0, 0] },
+                        s: { a: 0, k: [100, 100] },
+                        r: { a: 0, k: 0 },
+                        o: { a: 0, k: 100 },
+                        sk: { a: 0, k: 0 },
+                        sa: { a: 0, k: 0 },
+                        nm: "Transform",
+                    },
+                ],
+                ip: 0,
+                op: frameCount,
+                st: 0,
+                bm: 0,
+            });
+        }
+    }
     return {
         v: "5.12.2",
         fr: input.frameRate,
@@ -297,11 +310,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill raw rectangles are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill raw rectangles and one level of Graphic/MovieClip symbol rectangles are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
-        notes: "unverified: Edge.isLine/Edge.stroke classification, reading contours without beginEdit, and whether vertex coordinates are stage-relative have not been confirmed in a real-app run; verify in ticket 05.",
+        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge.isLine/Edge.stroke classification, and symbol-local vertex coordinates transformed by the instance matrix. Solid raw rectangles and one-level Graphic/MovieClip rectangle symbols are supported; unsupported symbol contents are returned as diagnostics.",
     },
     inputSchema: EXPORT_LOTTIE_INPUT,
     run: async ({ outputDir, onConflict, startFrame, endFrame }, deps: ToolDeps) => {

@@ -22,7 +22,7 @@ const extraction = (path: string, start = 0, end = 2, total = 3) =>
         ...Array.from({ length: end - start + 1 }, (_, offset) => {
             const frame = start + offset;
             const left = 10 + frame * 10;
-            return `S|${frame}|Layer%201|16711680|1|${left},20;${left + 60},20;${left + 60},80;${left},80`;
+            return `S|${frame}|0|Layer%201|16711680|1|${left},20;${left + 60},20;${left + 60},80;${left},80`;
         }),
     ].join("\n");
 
@@ -108,7 +108,7 @@ test("export_lottie writes a moving solid rectangle as hold-key Lottie beside th
             ],
         );
         assert.deepEqual(animation.layers[0].shapes[0].ks.k[1].s[0].v[0], [20, 20]);
-        assert.deepEqual(animation.layers[0].shapes[1].c.k[0].s[0], [1, 0, 0, 1]);
+        assert.deepEqual(animation.layers[0].shapes[1].c.k[0].s, [1, 0, 0, 1]);
         assert.deepEqual(called.result.structuredContent, {
             path: outputPath,
             frameCount: 3,
@@ -121,6 +121,44 @@ test("export_lottie writes a moving solid rectangle as hold-key Lottie beside th
     } finally {
         await rm(directory, { recursive: true, force: true });
         await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie hides a shape layer outside the frames where its shape exists", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "lottie-intermittent-shape-"));
+    const flaPath = join(directory, "movie.fla");
+    /**
+     * Creates one canned extracted rectangle row.
+     * @param frame Zero-based timeline frame.
+     * @param shapeIndex Position in the layer stack.
+     * @param layer Encoded parent layer name.
+     * @param left Left vertex coordinate.
+     * @returns Delimited extraction row.
+     */
+    const rectangle = (frame: number, shapeIndex: number, layer: string, left: number) =>
+        `S|${frame}|${shapeIndex}|${encodeURIComponent(layer)}|16711680|1|${left},20;${left + 20},20;${left + 20},40;${left},40`;
+    const called = await callExportLottie(
+        flaPath,
+        {},
+        extractionWithRows(flaPath, [
+            rectangle(0, 0, "Base", 10),
+            rectangle(1, 0, "Base", 10),
+            rectangle(1, 1, "Intermittent", 40),
+            rectangle(2, 0, "Base", 10),
+        ]),
+    );
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(directory, "lottie", "movie.json"), "utf8"));
+        const intermittentLayer = animation.layers.find(({ ind }: { ind: number }) => ind === 2);
+        assert.ok(intermittentLayer);
+        assert.deepEqual(intermittentLayer.shapes[1].o.k.slice(0, 3), [
+            { t: 0, s: [0], h: 1 },
+            { t: 1, s: [100], h: 1 },
+            { t: 2, s: [0], h: 1 },
+        ]);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
     }
 });
 
@@ -281,14 +319,13 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
         flaPath,
         { outputDir },
         extractionWithRows(flaPath, [
-            "S|0|Layer%201|16711680|1|10,20;70,20;70,80;10,80",
+            "S|0|0|Layer%201|16711680|1|10,20;70,20;70,80;10,80",
             "D|0|Caption|text",
             "D|1|Layer%201|stroke",
-            "D|1|Layer%201|multiple-shapes",
             "D|1|Layer%201|non-opaque-fill",
             "D|2|Layer%201|open-contour",
             "D|2|Layer%201|open-contour",
-            "S|2|Layer%201|16711680|1|30,20;90,20;90,80;30,80",
+            "S|2|0|Layer%201|16711680|1|30,20;70,20;70,80;30,80",
         ]),
     );
     try {
@@ -299,13 +336,50 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, [
             { frame: 1, layer: "Caption", kind: "text" },
             { frame: 2, layer: "Layer 1", kind: "stroke" },
-            { frame: 2, layer: "Layer 1", kind: "multiple-shapes" },
             { frame: 2, layer: "Layer 1", kind: "non-opaque-fill" },
             { frame: 3, layer: "Layer 1", kind: "open-contour" },
         ]);
         assert.deepEqual(
             animation.layers[0].shapes[1].o.k.map(({ s }: { s: number[] }) => s[0]),
             [100, 0, 100, 100],
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie writes multiple rectangles in Lottie stacking order", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-multiple-shapes-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const called = await callExportLottie(
+        flaPath,
+        { outputDir },
+        extractionWithRows(flaPath, [
+            "S|0|0|Front|255|1|30,30;90,30;90,90;30,90",
+            "S|0|1|Back|16711680|1|10,20;70,20;70,80;10,80",
+        ]),
+    );
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.equal(animation.layers.length, 2);
+        assert.deepEqual(
+            animation.layers.map(({ shapes }: { shapes: { c: { k: { s: number[] }[] } }[] }) => shapes[1].c.k[0].s),
+            [
+                [0, 0, 1, 1],
+                [1, 0, 0, 1],
+            ],
+        );
+        assert.deepEqual(
+            animation.layers.map(
+                ({ shapes }: { shapes: { ks: { k: { s: { v: number[][] }[] }[] } }[] }) => shapes[0].ks.k[0].s[0].v[0],
+            ),
+            [
+                [30, 30],
+                [10, 20],
+            ],
         );
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -372,11 +446,27 @@ test("export_lottie rejects an incomplete rectangle record without writing", asy
     const called = await callExportLottie(
         flaPath,
         { outputDir },
-        extractionWithRows(flaPath, ["S|0|Layer%201|16711680|1"]),
+        extractionWithRows(flaPath, ["S|0|0|Layer%201|16711680|1"]),
     );
     try {
         assert.equal(called.result.isError, true);
         assert.match((called.result.content as { text: string }[])[0].text, /Incomplete rectangle record at frame 1/);
+        await assert.rejects(readdir(outputDir));
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie rejects duplicate shape indexes in one frame", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-duplicate-shape-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const row = "S|0|0|Layer%201|16711680|1|10,20;70,20;70,80;10,80";
+    const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, [row, row]));
+    try {
+        assert.equal(called.result.isError, true);
+        assert.match((called.result.content as { text: string }[])[0].text, /duplicate shape index 0 at frame 1/);
         await assert.rejects(readdir(outputDir));
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -402,7 +492,7 @@ test("export_lottie JSFL extracts without selection or shape-edit calls and rest
         assert.match(called.generatedJsfl, /finally/);
         assert.match(called.generatedJsfl, /uriToPlatformPath/);
         assert.match(called.generatedJsfl, /pathURI/);
-        assert.match(called.generatedJsfl, /multiple-shapes/);
+        assert.match(called.generatedJsfl, /shapeIndex/);
         assert.match(called.generatedJsfl, /non-finite-contour/);
         assert.match(called.generatedJsfl, /non-solid-fill/);
     } finally {
@@ -418,6 +508,11 @@ test("export_lottie JSFL extracts without selection or shape-edit calls and rest
  * @param options.fillColor Optional solid fill color.
  * @param options.interiorNoFill Whether to add an interior noFill contour.
  * @param options.duplicateSolid Whether to duplicate the solid contour.
+ * @param options.multipleShapes Whether to add a second overlapping raw shape.
+ * @param options.symbols Symbol instance fixtures with local timelines and transforms.
+ * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
+ * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
+ * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
 async function runExportLottieJsfl(options: {
@@ -426,6 +521,20 @@ async function runExportLottieJsfl(options: {
     fillColor?: string;
     interiorNoFill?: boolean;
     duplicateSolid?: boolean;
+    multipleShapes?: boolean;
+    parentFrameCount?: number;
+    symbolStartFrame?: number;
+    sameLayerSymbolShape?: boolean;
+    symbols?: {
+        name: string;
+        itemType?: string;
+        firstFrame?: number;
+        loop?: string;
+        colorMode?: string;
+        matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
+        contents?: ("shape" | "nested" | "text" | "effect" | "bitmap")[][];
+        edgeOverrides?: { isLine?: number; stroke?: unknown }[];
+    }[];
 }) {
     // The runner bundles @requires files in front of the entry; mirror that, then decode like JsflRunner does.
     const common = await readFile(new URL("../../jsfl/shared/export-common.jsfl", import.meta.url), "utf8");
@@ -458,7 +567,14 @@ async function runExportLottieJsfl(options: {
             ...(options.duplicateSolid ? [solidContour] : []),
         ],
     };
-    const frames = [{ elements: [shape] }, { elements: [shape] }];
+    const secondShape = {
+        ...shape,
+        contours: shape.contours.map((contour) =>
+            contour === solidContour ? { ...solidContour, fill: { style: "solid", color: "#abcdef" } } : contour,
+        ),
+    };
+    const elements = options.multipleShapes ? [shape, secondShape] : [shape];
+    const frames = [{ elements }, { elements }];
     if (options.throwAtFrame !== undefined) {
         Object.defineProperty(frames, options.throwAtFrame, {
             get() {
@@ -467,9 +583,106 @@ async function runExportLottieJsfl(options: {
         });
     }
     let currentFrame = 7;
+    const symbolTimelines = new Map(
+        (options.symbols ?? []).map((symbol) => {
+            const contents = symbol.contents ?? [["shape"]];
+            const frames = contents.map((frameContents, frameIndex) => ({
+                elements: frameContents.map((kind, childIndex) => {
+                    if (kind === "nested") {
+                        return {
+                            elementType: "instance",
+                            instanceType: "symbol",
+                            libraryItem: { itemType: "graphic" },
+                        };
+                    }
+                    if (kind === "text") {
+                        return { elementType: "text" };
+                    }
+                    if (kind === "effect") {
+                        return { ...shape, colorMode: "tint" };
+                    }
+                    if (kind === "bitmap") {
+                        return {
+                            elementType: "instance",
+                            instanceType: "bitmap",
+                            libraryItem: { itemType: "bitmap" },
+                        };
+                    }
+                    const symbolPoints = points.map(([x, y]) => [x + frameIndex * 10, y] as [number, number]);
+                    const symbolHalfEdges = symbolPoints.map((point, index) => ({
+                        id: index + 1,
+                        getVertex: () => ({ x: point[0], y: point[1] }),
+                        getNext: () => symbolHalfEdges[(index + 1) % symbolHalfEdges.length],
+                        getEdge: () => ({ isLine: 1, stroke: null, ...symbol.edgeOverrides?.[index] }),
+                    }));
+                    const contour = {
+                        ...solidContour,
+                        fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
+                        getHalfEdge: () => symbolHalfEdges[0],
+                    };
+                    return { elementType: "shape", contours: [{ interior: false }, contour] };
+                }),
+            }));
+            const item = {
+                name: symbol.name,
+                itemType: symbol.itemType ?? "graphic",
+                timeline: {
+                    frameCount: frames.length,
+                    layers: [{ name: "Inner", frames }],
+                },
+            };
+            return [symbol.name, item] as const;
+        }),
+    );
+    let editingSymbol = false;
+    const symbolInstances = (options.symbols ?? []).map((symbol) => ({
+        elementType: "instance",
+        instanceType: "symbol",
+        libraryItem: symbolTimelines.get(symbol.name),
+        matrix: symbol.matrix === undefined ? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } : symbol.matrix,
+        firstFrame: symbol.firstFrame ?? 0,
+        loop: symbol.loop ?? "loop",
+        colorMode: symbol.colorMode,
+    }));
+    const symbolFrameCount =
+        options.parentFrameCount ??
+        Math.max(2, ...(options.symbols ?? []).map((symbol) => symbol.contents?.length ?? 1));
+    let layers: { name: string; layerType: string; frames: { startFrame?: number; elements: unknown[] }[] }[];
+    if (options.sameLayerSymbolShape) {
+        layers = [
+            {
+                name: "Mixed",
+                layerType: "normal",
+                frames: Array.from({ length: symbolFrameCount }, () => ({
+                    startFrame: 0,
+                    elements: [shape, ...symbolInstances],
+                })),
+            },
+        ];
+    } else if (options.symbols) {
+        layers = symbolInstances.map((instance, index) => ({
+            name: options.symbols?.[index].name ?? "Symbol",
+            layerType: "normal",
+            frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => ({
+                startFrame: options.symbolStartFrame ?? 0,
+                elements: frameIndex >= (options.symbolStartFrame ?? 0) ? [instance] : [],
+            })),
+        }));
+    } else if (options.multipleShapes) {
+        layers = [
+            {
+                name: "Front",
+                layerType: "normal",
+                frames: [{ elements: [secondShape] }, { elements: [secondShape] }],
+            },
+            { name: "Back", layerType: "normal", frames: [{ elements: [shape] }, { elements: [shape] }] },
+        ];
+    } else {
+        layers = [{ name: "Shapes", layerType: "normal", frames }];
+    }
     const timeline = {
         currentLayer: 0,
-        layers: [{ name: "Shapes", layerType: "normal", frames }],
+        layers,
         get currentFrame() {
             return currentFrame;
         },
@@ -477,13 +690,23 @@ async function runExportLottieJsfl(options: {
             currentFrame = value;
         },
     };
+    const editedItems: string[] = [];
     const doc = {
         pathURI: "file:///movie.fla",
         name: "movie.fla",
         frameRate: 24,
         width: 100,
         height: 100,
-        getTimeline: () => timeline,
+        getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : timeline),
+        exitEditMode: () => {
+            editingSymbol = false;
+        },
+        library: {
+            editItem: (name: string) => {
+                editedItems.push(name);
+                editingSymbol = true;
+            },
+        },
     };
     const context = createContext({
         fl: { getDocumentDOM: () => doc },
@@ -499,15 +722,239 @@ async function runExportLottieJsfl(options: {
     } catch (caught) {
         error = caught;
     }
-    return { result, error, context, timeline };
+    return { result, error, context, timeline, editedItems };
 }
 
 test("production export_lottie JSFL accepts the expected exterior noFill plus interior solid contours", async () => {
     const { result, error, timeline } = await runExportLottieJsfl({});
     assert.equal(error, undefined);
-    assert.match(String(result), /S\|0\|Shapes\|#123456\|1\|/);
+    assert.match(String(result), /S\|0\|0\|Shapes\|#123456\|1\|/);
     assert.doesNotMatch(String(result), /\|hole(?:\n|$)/);
     assert.equal(timeline.currentFrame, 7);
+});
+
+test("production export_lottie JSFL emits one shape per layer in stacking order with layer diagnostics", async () => {
+    const rectangles = await runExportLottieJsfl({ multipleShapes: true });
+    assert.equal(rectangles.error, undefined);
+    assert.ok(
+        String(rectangles.result).indexOf("S|0|0|Front|#abcdef") <
+            String(rectangles.result).indexOf("S|0|1|Back|#123456"),
+    );
+
+    const diagnostic = await runExportLottieJsfl({ multipleShapes: true, edgeOverrides: [{ isLine: 0 }] });
+    assert.equal(diagnostic.error, undefined);
+    assert.match(String(diagnostic.result), /D\|0\|Front\|curve/);
+    assert.match(String(diagnostic.result), /D\|0\|Back\|curve/);
+});
+
+test("production export_lottie JSFL applies Graphic loop, play-once and single-frame firstFrame rules", async () => {
+    const contents = Array.from({ length: 8 }, () => ["shape" as const]);
+    /**
+     * Reads the first x coordinate from each extracted rectangle row.
+     * @param payload Raw JSFL result.
+     * @returns First x coordinate for each exported parent frame.
+     */
+    function readFirstX(payload: unknown): number[] {
+        return String(payload)
+            .split("\n")
+            .filter((line) => line.startsWith("S|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0]));
+    }
+
+    const loop = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Loop",
+                firstFrame: 2,
+                loop: "loop",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const playOnce = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "PlayOnce",
+                firstFrame: 2,
+                loop: "play once",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const singleFrame = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "SingleFrame",
+                firstFrame: 2,
+                loop: "single frame",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const longerThanParent = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Longer", firstFrame: 2, loop: "loop", contents }],
+    });
+    const afterExposureStart = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbolStartFrame: 2,
+        symbols: [{ name: "Delayed", firstFrame: 0, loop: "loop", contents: contents.slice(0, 3) }],
+    });
+    const reverse = await runExportLottieJsfl({
+        symbols: [{ name: "Reverse", loop: "reverse", contents: contents.slice(0, 3) }],
+    });
+    assert.equal(loop.error, undefined);
+    assert.equal(playOnce.error, undefined);
+    assert.equal(singleFrame.error, undefined);
+    assert.equal(longerThanParent.error, undefined);
+    assert.equal(afterExposureStart.error, undefined);
+    assert.equal(reverse.error, undefined);
+    assert.deepEqual(readFirstX(loop.result), [30, 10, 20, 30, 10]);
+    assert.deepEqual(readFirstX(playOnce.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(readFirstX(singleFrame.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(readFirstX(longerThanParent.result), [30, 40, 50, 60, 70]);
+    assert.deepEqual(readFirstX(afterExposureStart.result), [10, 20, 30]);
+    assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
+    assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
+    assert.doesNotMatch(String(reverse.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL uses MovieClip inner frame 1 only", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(
+        String(result)
+            .split("\n")
+            .filter((line) => line.startsWith("S|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
+        [10, 10, 10],
+    );
+});
+
+test("production export_lottie JSFL bakes the complete instance affine matrix into rectangle vertices", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Affine",
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shape = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        shape
+            ?.split("|")[6]
+            .split(";")
+            .map((point) => point.split(",").map(Number)),
+        [
+            [79.88, 74.648],
+            [157.736, 119.27600000000001],
+            [133.898, 160.856],
+            [56.041999999999994, 116.22800000000001],
+        ],
+    );
+});
+
+test("production export_lottie JSFL diagnoses nested symbols and unreadable matrices", async () => {
+    const nested = await runExportLottieJsfl({
+        symbols: [{ name: "Outer", contents: [["nested"]] }],
+    });
+    const unreadableMatrix = await runExportLottieJsfl({
+        symbols: [{ name: "NoMatrix", matrix: null }],
+    });
+    assert.equal(nested.error, undefined);
+    assert.match(String(nested.result), /D\|0\|Outer\|nested-symbol/);
+    assert.equal(unreadableMatrix.error, undefined);
+    assert.match(String(unreadableMatrix.result), /D\|0\|NoMatrix\|matrix/);
+    assert.doesNotMatch(String(unreadableMatrix.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL diagnoses degenerate symbol matrices", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Degenerate", matrix: { a: 0.000091552734375, b: 0, c: 0, d: 1, tx: 0, ty: 0 } }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Degenerate\|matrix/);
+    assert.doesNotMatch(String(result), /\nS\|/);
+});
+
+test("production export_lottie JSFL diagnoses color effects on the symbol instance itself", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Tinted", colorMode: "tint" }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Tinted\|color-effect/);
+    assert.doesNotMatch(String(result), /\nS\|/);
+});
+
+test("production export_lottie JSFL diagnoses unsupported symbol curves, strokes, text and color effects", async () => {
+    const curve = await runExportLottieJsfl({
+        symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0 }] }],
+    });
+    const stroke = await runExportLottieJsfl({
+        symbols: [{ name: "Stroke", edgeOverrides: [{ stroke: { style: "solid" } }] }],
+    });
+    const contents = await runExportLottieJsfl({
+        symbols: [{ name: "Contents", contents: [["text", "effect"]] }],
+    });
+    assert.match(String(curve.result), /D\|0\|Curve\|curve/);
+    assert.match(String(stroke.result), /D\|0\|Stroke\|stroke/);
+    assert.match(String(contents.result), /D\|0\|Contents\|text/);
+    assert.match(String(contents.result), /D\|0\|Contents\|color-effect/);
+});
+
+test("production export_lottie JSFL diagnoses bitmap instances inside symbols as images", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "BitmapHolder", contents: [["bitmap"]] }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|BitmapHolder\|image/);
+});
+
+test("production export_lottie JSFL keeps multiple symbol instances in parent layer order", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            { name: "Front", matrix: { a: 1, b: 0, c: 0, d: 1, tx: 30, ty: 0 } },
+            { name: "Back", matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shapeRows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.match(shapeRows[0], /\|Front\|/);
+    assert.match(shapeRows[1], /\|Back\|/);
+    assert.equal(shapeRows[0].split("|")[6].split(";")[0], "40,20");
+    assert.equal(shapeRows[1].split("|")[6].split(";")[0], "10,20");
+});
+
+test("production export_lottie JSFL reverses back-to-front elements within stage and symbol layers", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        sameLayerSymbolShape: true,
+        symbols: [{ name: "FrontSymbol", contents: [["shape", "shape"]] }],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        rows.map((row) => row.split("|")[4]),
+        ["#abcdef", "#123456", "#123456"],
+        "Animate element 0 is the rear element in both symbol and stage layer contents",
+    );
+    assert.deepEqual(
+        rows.map((row) => Number(row.split("|")[2])),
+        [0, 1, 2],
+    );
 });
 
 test("production export_lottie JSFL diagnoses stroke and curved Edge records", async () => {
@@ -524,7 +971,7 @@ test("production export_lottie JSFL diagnoses stroke and curved Edge records", a
         edgeOverrides: [{ stroke: { style: "noStroke" } }, { stroke: { style: "noStroke" } }],
     });
     assert.equal(noStroke.error, undefined);
-    assert.match(String(noStroke.result), /S\|0\|Shapes\|#123456\|1\|/);
+    assert.match(String(noStroke.result), /S\|0\|0\|Shapes\|#123456\|1\|/);
     assert.doesNotMatch(String(noStroke.result), /\|stroke/);
 });
 
