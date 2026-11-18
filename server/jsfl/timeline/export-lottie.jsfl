@@ -65,7 +65,7 @@
     /**
      * Extracts one eligible closed, solid contour.
      * @param shape Raw Animate shape.
-     * @returns Extracted color/orientation/points or an unsupported kind.
+     * @returns Extracted fill/stroke/orientation/points or an unsupported kind.
      */
     function readRectangle(shape) {
         var contours = shape.contours;
@@ -118,7 +118,10 @@
         var curveEnds = [];
         var guard = 0;
         var curved = false;
-        var hasStroke = false;
+        var stroke = null;
+        var strokeCount = 0;
+        var edgeCount = 0;
+        var edgeStrokes = [];
         while (String(edgeId) !== String(firstEdgeId)) {
             var edgeInfo;
             try {
@@ -133,8 +136,24 @@
                 curved = true;
             }
             // Real Animate returns a Stroke object even for stroke-less edges; "noStroke" is its empty style.
+            edgeCount++;
             if (edgeInfo.stroke && edgeInfo.stroke.style !== "noStroke") {
-                hasStroke = true;
+                var currentStroke = edgeInfo.stroke;
+                strokeCount++;
+                var strokeColor = String(currentStroke.color).toLowerCase();
+                var strokeThickness = Number(currentStroke.thickness);
+                edgeStrokes.push({
+                    style: String(currentStroke.style),
+                    color: strokeColor,
+                    thickness: strokeThickness,
+                    thicknessText: String(strokeThickness),
+                    capType: String(currentStroke.capType),
+                    joinType: String(currentStroke.joinType),
+                    miterLimit: Number(currentStroke.miterLimit),
+                    miterLimitText: String(Number(currentStroke.miterLimit)),
+                    alpha: currentStroke.alpha,
+                    alphaText: String(currentStroke.alpha)
+                });
             }
             var vertex;
             try {
@@ -194,8 +213,54 @@
                 return { kind: "curve" };
             }
         }
-        if (hasStroke) {
-            return { kind: "stroke" };
+        if (strokeCount && strokeCount !== edgeCount) {
+            return { kind: "mixed-stroke" };
+        }
+        if (strokeCount) {
+            // Stroke diagnostics prioritize edge disagreement before the uniform stroke's unsupported style/opacity.
+            var firstStroke = edgeStrokes[0];
+            for (var strokeIndex = 1; strokeIndex < edgeStrokes.length; strokeIndex++) {
+                var comparedStroke = edgeStrokes[strokeIndex];
+                if (
+                    firstStroke.style !== comparedStroke.style ||
+                    firstStroke.color !== comparedStroke.color ||
+                    firstStroke.thicknessText !== comparedStroke.thicknessText ||
+                    firstStroke.capType !== comparedStroke.capType ||
+                    firstStroke.joinType !== comparedStroke.joinType ||
+                    firstStroke.miterLimitText !== comparedStroke.miterLimitText ||
+                    firstStroke.alphaText !== comparedStroke.alphaText
+                ) {
+                    return { kind: "mixed-stroke" };
+                }
+            }
+            if (firstStroke.style !== "solid") {
+                return { kind: "non-solid-stroke" };
+            }
+            var firstAlphaHex = /^(?:#|0x)?[0-9a-f]{6}([0-9a-f]{2})$/i.exec(firstStroke.color);
+            if (
+                (firstAlphaHex && firstAlphaHex[1].toLowerCase() !== "ff") ||
+                (firstStroke.alpha !== undefined && Number(firstStroke.alpha) !== 100 && Number(firstStroke.alpha) !== 1)
+            ) {
+                return { kind: "non-opaque-stroke" };
+            }
+            if (!isFinite(firstStroke.thickness) || firstStroke.thickness <= 0) {
+                return { kind: "non-solid-stroke" };
+            }
+            if (
+                (firstStroke.capType !== "none" && firstStroke.capType !== "round" && firstStroke.capType !== "square") ||
+                (firstStroke.joinType !== "miter" && firstStroke.joinType !== "round" && firstStroke.joinType !== "bevel") ||
+                !isFinite(firstStroke.miterLimit) ||
+                firstStroke.miterLimit <= 0
+            ) {
+                return { kind: "non-solid-stroke" };
+            }
+            stroke = {
+                color: firstStroke.color,
+                thickness: firstStroke.thickness,
+                capType: firstStroke.capType,
+                joinType: firstStroke.joinType,
+                miterLimit: firstStroke.miterLimit
+            };
         }
         if (!curved && points.length !== 4) {
             return { kind: "curve" };
@@ -206,7 +271,7 @@
             return { kind: "non-opaque-fill" };
         }
         if (curved) {
-            return { fill: fillColor, orientation: String(orientation), points: points };
+            return { fill: fillColor, stroke: stroke, orientation: String(orientation), points: points };
         }
         var minX = points[0][0];
         var maxX = points[0][0];
@@ -230,7 +295,7 @@
         ) {
             return { kind: "non-rectangle" };
         }
-        return { fill: fillColor, orientation: String(orientation), points: points };
+        return { fill: fillColor, stroke: stroke, orientation: String(orientation), points: points };
     }
     var output = [
         "META|" +
@@ -369,6 +434,20 @@
                                 }
                                 rectangle.points[point] = transformed;
                             }
+                            if (rectangle.stroke) {
+                                var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
+                                var scaleY = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
+                                var dot = matrix.a * matrix.c + matrix.b * matrix.d;
+                                var scaleTolerance = 0.0001 * Math.max(1, scaleX, scaleY);
+                                if (
+                                    Math.abs(scaleX - scaleY) > scaleTolerance ||
+                                    Math.abs(dot) > scaleTolerance * Math.max(1, scaleX, scaleY)
+                                ) {
+                                    diag(parentFrame, layerName, "matrix");
+                                    continue;
+                                }
+                                rectangle.stroke.thickness *= Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
+                            }
                             extracted.push({ layerName: layerName, rectangle: rectangle });
                         }
                     } else {
@@ -443,7 +522,17 @@
                             "|" +
                             rectangle.orientation +
                             "|" +
-                            pointValues.join(";")
+                            pointValues.join(";") +
+                            "|" +
+                            (rectangle.stroke ? rectangle.stroke.color : "") +
+                            "|" +
+                            (rectangle.stroke ? rectangle.stroke.thickness : "") +
+                            "|" +
+                            (rectangle.stroke ? rectangle.stroke.capType : "") +
+                            "|" +
+                            (rectangle.stroke ? rectangle.stroke.joinType : "") +
+                            "|" +
+                            (rectangle.stroke ? rectangle.stroke.miterLimit : "")
                     );
                 }
             }

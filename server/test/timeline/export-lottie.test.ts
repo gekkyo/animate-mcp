@@ -405,7 +405,7 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
         extractionWithRows(flaPath, [
             "S|0|0|Layer%201|16711680|1|10,20;70,20;70,80;10,80",
             "D|0|Caption|text",
-            "D|1|Layer%201|stroke",
+            "D|1|Layer%201|mixed-stroke",
             "D|1|Layer%201|non-opaque-fill",
             "D|2|Layer%201|open-contour",
             "D|2|Layer%201|open-contour",
@@ -419,7 +419,7 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
         assert.equal(animation.layers.length, 1);
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, [
             { frame: 1, layer: "Caption", kind: "text" },
-            { frame: 2, layer: "Layer 1", kind: "stroke" },
+            { frame: 2, layer: "Layer 1", kind: "mixed-stroke" },
             { frame: 2, layer: "Layer 1", kind: "non-opaque-fill" },
             { frame: 3, layer: "Layer 1", kind: "open-contour" },
         ]);
@@ -427,6 +427,80 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
             animation.layers[0].shapes[1].o.k.map(({ s }: { s: number[] }) => s[0]),
             [100, 0, 100, 100],
         );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie emits held stroke color and width keys beside filled and curved paths", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-stroke-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const stroke = "|#ff0000|4|none|miter|3";
+    const roundStroke = "|#ff0000|4|round|miter|3";
+    const called = await callExportLottie(
+        flaPath,
+        { outputDir },
+        extractionWithRows(flaPath, [
+            `S|0|0|Rectangle|16711680|1|10,20;70,20;70,80;10,80${stroke}`,
+            "S|1|0|Rectangle|16711680|1|10,20;70,20;70,80;10,80",
+            `S|0|1|Curve|16711680|1|10,20,40,10;70,20;70,80;10,80${roundStroke}`,
+        ]),
+    );
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const strokedLayer = animation.layers[0];
+        assert.deepEqual(
+            strokedLayer.shapes.map(({ ty }: { ty: string }) => ty),
+            ["sh", "fl", "st", "tr"],
+        );
+        assert.deepEqual(strokedLayer.shapes[2].c.k[0].s, [1, 0, 0, 1]);
+        assert.deepEqual(
+            strokedLayer.shapes[2].w.k.map(({ s }: { s: number[] }) => s[0]),
+            [4, 0, 0, 0],
+        );
+        assert.equal(strokedLayer.shapes[2].lc, 1);
+        assert.equal(strokedLayer.shapes[2].lj, 1);
+        assert.equal(strokedLayer.shapes[2].ml, 3);
+        assert.deepEqual(
+            animation.layers[1].shapes.map(({ ty }: { ty: string }) => ty),
+            ["sh", "fl", "st", "tr"],
+        );
+        assert.equal(animation.layers[1].shapes[2].lc, 2);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie diagnoses frame-varying stroke cap, join, or miter settings without aborting", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-frame-stroke-style-"));
+    const outputDir = join(root, "out");
+    const flaPath = join(root, "movie.fla");
+    const points = "10,20;70,20;70,80;10,80";
+    const rows = [
+        `S|0|0|StrokeLayer|16711680|1|${points}|#ff0000|4|none|miter|3`,
+        `S|1|0|StrokeLayer|16711680|1|${points}|#ff0000|4|square|miter|3`,
+        `S|2|0|StrokeLayer|16711680|1|${points}|#ff0000|4|none|miter|3`,
+    ];
+    const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const stroke = animation.layers[0].shapes[2];
+        assert.deepEqual(
+            stroke.w.k.map(({ s }: { s: number[] }) => s[0]),
+            [4, 0, 4, 4],
+        );
+        assert.deepEqual(
+            animation.layers[0].shapes[1].o.k.map(({ s }: { s: number[] }) => s[0]),
+            [100, 0, 100, 100],
+        );
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, [
+            { frame: 2, layer: "StrokeLayer", kind: "mixed-stroke" },
+        ]);
     } finally {
         await rm(root, { recursive: true, force: true });
         await rm(called.directory, { recursive: true, force: true });
@@ -1114,6 +1188,21 @@ test("production export_lottie JSFL diagnoses degenerate symbol matrices", async
     assert.doesNotMatch(String(result), /\nS\|/);
 });
 
+test("production export_lottie JSFL scales symbol strokes only for similarity matrices", async () => {
+    const strokeEdges = Array.from({ length: 4 }, () => ({
+        stroke: { style: "solid", color: "#FF0000", thickness: 4, capType: "none", joinType: "bevel", miterLimit: 2 },
+    }));
+    const uniform = await runExportLottieJsfl({
+        symbols: [{ name: "Uniform", matrix: { a: 0, b: 2, c: -2, d: 0, tx: 10, ty: 20 }, edgeOverrides: strokeEdges }],
+    });
+    const skewed = await runExportLottieJsfl({
+        symbols: [{ name: "Skewed", matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 }, edgeOverrides: strokeEdges }],
+    });
+    assert.equal(uniform.error, undefined);
+    assert.match(String(uniform.result), /\|#ff0000\|8\|none\|bevel\|2/);
+    assert.match(String(skewed.result), /D\|0\|Skewed\|matrix/);
+});
+
 test("production export_lottie JSFL diagnoses color effects on the symbol instance itself", async () => {
     const { result, error } = await runExportLottieJsfl({
         symbols: [{ name: "Tinted", colorMode: "tint" }],
@@ -1128,14 +1217,14 @@ test("production export_lottie JSFL exports symbol curves and diagnoses strokes,
         symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0, control: [40, 10] }] }],
     });
     const stroke = await runExportLottieJsfl({
-        symbols: [{ name: "Stroke", edgeOverrides: [{ stroke: { style: "solid" } }] }],
+        symbols: [{ name: "Stroke", edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "solid" } })) }],
     });
     const contents = await runExportLottieJsfl({
         symbols: [{ name: "Contents", contents: [["text", "effect"]] }],
     });
     assert.match(String(curve.result), /S\|0\|0\|Curve\|#123456\|1\|10,20,40,10/);
     assert.doesNotMatch(String(curve.result), /\|Curve\|curve/);
-    assert.match(String(stroke.result), /D\|0\|Stroke\|stroke/);
+    assert.match(String(stroke.result), /D\|0\|Stroke\|non-solid-stroke/);
     assert.match(String(contents.result), /D\|0\|Contents\|text/);
     assert.match(String(contents.result), /D\|0\|Contents\|color-effect/);
 });
@@ -1186,10 +1275,161 @@ test("production export_lottie JSFL reverses back-to-front elements within stage
     );
 });
 
-test("production export_lottie JSFL diagnoses stroke and curved Edge records", async () => {
-    const stroke = await runExportLottieJsfl({ edgeOverrides: [{ stroke: { style: "solid" } }] });
+test("production export_lottie JSFL exports matching strokes and diagnoses unsupported stroke records", async () => {
+    const stroke = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
     assert.equal(stroke.error, undefined);
-    assert.match(String(stroke.result), /D\|0\|Shapes\|stroke/);
+    assert.match(String(stroke.result), /S\|0\|0\|Shapes\|#123456\|1\|.*\|#ff0000\|4\|round\|miter\|3/);
+
+    const caseOnlyColorDifference = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: "solid",
+                color: index === 1 ? "#ff0000" : "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(caseOnlyColorDifference.result), /\|#ff0000\|4\|round\|miter\|3/);
+    assert.doesNotMatch(String(caseOnlyColorDifference.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const mixed = await runExportLottieJsfl({
+        edgeOverrides: [
+            {
+                stroke: {
+                    style: "solid",
+                    color: "#FF0000",
+                    thickness: 4,
+                    capType: "round",
+                    joinType: "miter",
+                    miterLimit: 3,
+                },
+            },
+        ],
+    });
+    assert.match(String(mixed.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const differing = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: index === 2 ? 5 : 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(differing.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const capNone = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(capNone.result), /\|none\|miter\|3/);
+
+    const invalidCap = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "unknown",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(invalidCap.result), /D\|0\|Shapes\|non-solid-stroke/);
+    assert.doesNotMatch(String(invalidCap.result), /\nS\|/);
+
+    const invalidJoin = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "unknown",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(invalidJoin.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const invalidMiter = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "miter",
+                miterLimit: 0,
+            },
+        })),
+    });
+    assert.match(String(invalidMiter.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const invalidCapRoot = await mkdtemp(join(tmpdir(), "lottie-invalid-cap-"));
+    const invalidCapPath = join(invalidCapRoot, "movie.fla");
+    const exportedInvalidCap = await callExportLottie(
+        invalidCapPath,
+        { outputDir: join(invalidCapRoot, "out") },
+        String(invalidCap.result),
+    );
+    try {
+        assert.equal(exportedInvalidCap.result.isError, undefined);
+    } finally {
+        await rm(invalidCapRoot, { recursive: true, force: true });
+        await rm(exportedInvalidCap.directory, { recursive: true, force: true });
+    }
+
+    const nonSolid = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "dash" } })),
+    });
+    assert.match(String(nonSolid.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const mixedAndNonSolid = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: index === 0 ? "dash" : "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(mixedAndNonSolid.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const translucent = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "solid", color: "#FF000080" } })),
+    });
+    assert.match(String(translucent.result), /D\|0\|Shapes\|non-opaque-stroke/);
 
     const curve = await runExportLottieJsfl({ edgeOverrides: [{ isLine: 0, control: [40, 10] }] });
     assert.equal(curve.error, undefined);
@@ -1202,7 +1442,7 @@ test("production export_lottie JSFL diagnoses stroke and curved Edge records", a
     });
     assert.equal(noStroke.error, undefined);
     assert.match(String(noStroke.result), /S\|0\|0\|Shapes\|#123456\|1\|/);
-    assert.doesNotMatch(String(noStroke.result), /\|stroke/);
+    assert.doesNotMatch(String(noStroke.result), /\|mixed-stroke/);
 });
 
 test("production export_lottie JSFL diagnoses one-edge curves and unreadable quadratic controls", async () => {

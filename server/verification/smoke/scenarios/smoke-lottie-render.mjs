@@ -342,8 +342,85 @@ async function captureAnimateFrames(runJsfl, pathURI) {
  * @returns Resolves when Animate confirms the stroked rectangle was drawn.
  */
 async function addStrokedRectangle(runJsfl, pathURI) {
-    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before stroked rectangle"); var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null; if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke"); var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"); fill.style = "solid"; fill.color = "#000000"; stroke.style = "solid"; stroke.color = "#FF0000"; stroke.thickness = 4; try { doc.setCustomFill(fill); doc.setCustomStroke(stroke); timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT}; doc.addNewRectangle({left: 40, top: 40, right: 100, bottom: 100}, 0, false, false); } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError); if (operationError) throw new Error(operationError); return true; })()`;
+    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before stroked rectangle"); var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null; if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke"); var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"); fill.style = "solid"; fill.color = "#000000"; stroke.style = "solid"; stroke.color = "#FF0000"; stroke.thickness = 4; stroke.capType = "round"; stroke.joinType = "miter"; stroke.miterLimit = 3; try { doc.setCustomFill(fill); doc.setCustomStroke(stroke); var strokeLayer = timeline.addNewLayer("lottie_stroke_band", "normal", true); timeline.currentLayer = strokeLayer; timeline.insertBlankKeyframe(${FRAME_COUNT}); timeline.currentFrame = ${FRAME_COUNT}; doc.addNewRectangle({left: 40, top: 40, right: 100, bottom: 100}, 0, false, false); } catch (error) { operationError = String(error); } finally { try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); } catch (error) { restoreError = String(error); } } if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError); if (operationError) throw new Error(operationError); return true; })()`;
     assert.equal(await runValue(runJsfl, code, "draw stroked rectangle"), true);
+}
+
+/** Captures the dedicated stroke frame from Animate and lottie-web for band-pixel comparison.
+ * @param runJsfl Wrapped run_jsfl tool handler.
+ * @param pathURI Exact disposable document URI.
+ * @param animation Lottie animation containing the stroke frame.
+ * @param playerBytes Pinned local lottie-web bundle.
+ * @param browserPath Local Chrome executable.
+ * @returns Expected and rendered red stroke-band pixel counts.
+ */
+async function compareStrokeBand(runJsfl, pathURI, animation, playerBytes, browserPath) {
+    const referencePath = join(animatePngDir, "stroke-band.png");
+    const referenceURI = pathToFileURL(referencePath).href;
+    const capture = await runValue(
+        runJsfl,
+        `(function(){var doc=fl.getDocumentDOM();if(!doc||doc.pathURI!==${JSON.stringify(pathURI)})throw new Error("Unexpected document before stroke PNG capture");var t=doc.getTimeline(),old=t.currentFrame;try{t.currentFrame=${FRAME_COUNT};if(!doc.exportPNG(${JSON.stringify(referenceURI)},true,true)||!FLfile.exists(${JSON.stringify(referenceURI)}))throw new Error("Stroke reference PNG export failed");return true}finally{t.currentFrame=old}})()`,
+        "capture Animate stroke-band PNG",
+    );
+    assert.equal(capture, true);
+    let browser;
+    try {
+        browser = await chromium.launch({ headless: true, executablePath: browserPath });
+        const page = await browser.newPage({
+            viewport: { width: animation.w, height: animation.h },
+            deviceScaleFactor: 1,
+        });
+        await page.setContent(
+            `<div id="stage" style="width:${animation.w}px;height:${animation.h}px;background:white"></div>`,
+        );
+        await page.addScriptTag({ content: playerBytes.toString("utf8") });
+        await page.evaluate((data) => {
+            const instance = globalThis.lottie.loadAnimation({
+                container: globalThis.document.getElementById("stage"),
+                renderer: "svg",
+                loop: false,
+                autoplay: false,
+                animationData: data,
+            });
+            globalThis.__strokeLottie = instance;
+        }, animation);
+        await page.waitForFunction(() => globalThis.__strokeLottie?.isLoaded, undefined, { timeout: 10000 });
+        await page.evaluate(() => globalThis.__strokeLottie.goToAndStop(0, true));
+        const renderedPath = join(renderedDir, "stroke-band.png");
+        const renderedPng = PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
+        await writeFile(renderedPath, PNG.sync.write(renderedPng));
+        /** Counts red pixels in the rectangle's expected stroke-band region.
+         * @param png Decoded PNG image.
+         * @returns Number of red band pixels.
+         */
+        const countRedBandPixels = (png) => {
+            let count = 0;
+            for (let y = 35; y <= 105; y++) {
+                for (let x = 35; x <= 105; x++) {
+                    const offset = (y * png.width + x) * 4;
+                    if (png.data[offset] > 150 && png.data[offset + 1] < 80 && png.data[offset + 2] < 80) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        };
+        const expected = countRedBandPixels(PNG.sync.read(await readFile(referencePath)));
+        const actual = countRedBandPixels(renderedPng);
+        assert.ok(expected > 0 && actual > 0, `Stroke band pixels missing: Animate=${expected}, Lottie=${actual}`);
+        assert.ok(
+            Math.abs(expected - actual) <= Math.max(12, expected * 0.15),
+            `Stroke band pixels differ: Animate=${expected}, Lottie=${actual}`,
+        );
+        return {
+            animateRedPixels: expected,
+            lottieRedPixels: actual,
+            animatePng: referencePath,
+            lottiePng: renderedPath,
+        };
+    } finally {
+        await browser?.close();
+    }
 }
 
 /** Renders the exported animation offline and compares all frames.
@@ -571,12 +648,20 @@ try {
         await runExportLottie({ outputDir: lottieDir, startFrame: FRAME_COUNT + 1, endFrame: FRAME_COUNT + 1 }),
         "export_lottie stroked rectangle via execute_write",
     );
-    await writeFile(join(outputDir, "stroke-diagnostics.json"), `${JSON.stringify(strokeExport, null, 2)}\n`);
-    assert.deepEqual(
-        strokeExport.diagnostics,
-        [{ frame: FRAME_COUNT + 1, layer: "smoke_same_layer_stack", kind: "stroke" }],
-        "stroked rectangle should be skipped with a stroke diagnostic",
+    assert.deepEqual(strokeExport.diagnostics, []);
+    const strokeAnimation = JSON.parse(await readFile(strokeExport.path, "utf8"));
+    assert.ok(
+        strokeAnimation.layers[0].shapes.some(({ ty }) => ty === "st"),
+        "dedicated shape layer exports a stroke item",
     );
+    const strokeBand = await compareStrokeBand(
+        runJsfl,
+        document.pathURI,
+        strokeAnimation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+    );
+    await writeFile(join(outputDir, "stroke-band-comparison.json"), `${JSON.stringify(strokeBand, null, 2)}\n`);
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {

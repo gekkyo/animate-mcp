@@ -22,7 +22,15 @@ const EXPORT_LOTTIE_INPUT = {
 };
 
 type ExportShape = {
+    layer: string;
     color: [number, number, number];
+    stroke?: {
+        color: [number, number, number];
+        width: number;
+        cap: number;
+        join: number;
+        miterLimit: number;
+    };
     vertices: [number, number][];
     inTangents: [number, number][];
     outTangents: [number, number][];
@@ -142,9 +150,23 @@ function parseExtraction(
             }
             diagnostics.push({ frame: absoluteFrame + 1, layer, kind });
         } else if (rowType === "S") {
-            const [, , shapeIndexText, rawLayer, fill, orientation, rawPoints] = fields;
+            const [
+                ,
+                ,
+                shapeIndexText,
+                rawLayer,
+                fill,
+                orientation,
+                rawPoints,
+                strokeColor,
+                strokeWidthText,
+                capText,
+                joinText,
+                miterText,
+            ] = fields;
+            let layer: string;
             try {
-                decodeURIComponent(rawLayer ?? "");
+                layer = decodeURIComponent(rawLayer ?? "");
             } catch {
                 throw new Error("Animate returned invalid encoded layer metadata.");
             }
@@ -189,12 +211,38 @@ function parseExtraction(
             if (frames[localFrame][shapeIndex]) {
                 throw new Error(`Animate returned duplicate shape index ${shapeIndex} at frame ${absoluteFrame + 1}.`);
             }
-            frames[localFrame][shapeIndex] = {
+            const shape: ExportShape = {
+                layer,
                 color: parseFillColor(fill),
                 vertices,
                 inTangents,
                 outTangents,
             };
+            if (strokeColor) {
+                const width = Number(strokeWidthText);
+                // unverified: The numeric cap/join enum appearance is not pixel-rendered against Animate.
+                const cap = ({ none: 1, round: 2, square: 3 } as Record<string, number>)[capText ?? ""];
+                const join = ({ miter: 1, round: 2, bevel: 3 } as Record<string, number>)[joinText ?? ""];
+                const miterLimit = Number(miterText);
+                if (
+                    !Number.isFinite(width) ||
+                    width <= 0 ||
+                    cap === undefined ||
+                    join === undefined ||
+                    !Number.isFinite(miterLimit) ||
+                    miterLimit <= 0
+                ) {
+                    throw new Error(`Animate returned unsupported stroke metadata at frame ${absoluteFrame + 1}.`);
+                }
+                shape.stroke = {
+                    color: parseFillColor(strokeColor),
+                    width,
+                    cap,
+                    join,
+                    miterLimit,
+                };
+            }
+            frames[localFrame][shapeIndex] = shape;
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -248,9 +296,27 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
     const shapeCount = Math.max(0, ...input.frames.map((frame) => frame.length));
     const layers = [];
     for (let shapeIndex = 0; shapeIndex < shapeCount; shapeIndex++) {
-        const shapeFrames = input.frames.map((frame) => frame[shapeIndex]);
+        const shapeFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[shapeIndex]);
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
+            let strokeStyle: string | undefined;
+            for (let index = 0; index < shapeFrames.length; index++) {
+                const frame = shapeFrames[index];
+                if (!frame?.stroke) {
+                    continue;
+                }
+                const style = JSON.stringify([frame.stroke.cap, frame.stroke.join, frame.stroke.miterLimit]);
+                if (strokeStyle === undefined) {
+                    strokeStyle = style;
+                } else if (style !== strokeStyle) {
+                    shapeFrames[index] = undefined;
+                    input.diagnostics.push({
+                        frame: input.startFrameIndex + index + 1,
+                        layer: frame.layer,
+                        kind: "mixed-stroke",
+                    });
+                }
+            }
             const vertexCount = Math.max(...shapeFrames.map((frame) => frame?.vertices.length ?? 0));
             let lastFrame = firstSupported;
             const pathKeys: {
@@ -275,6 +341,25 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             });
             const lastColor = [...lastFrame.color.map((value) => value / 255), 1];
             colorKeys.push({ t: frameCount, s: lastColor });
+            const strokeFrames = shapeFrames.map((frame) => frame?.stroke);
+            const firstStroke = strokeFrames.find((stroke) => stroke !== undefined);
+            const strokeColors: { t: number; s: number[]; h?: number }[] = firstStroke
+                ? strokeFrames.map((stroke, index) => ({
+                      t: index,
+                      s: [...(stroke ?? firstStroke).color.map((value) => value / 255), 1],
+                      h: 1,
+                  }))
+                : [];
+            const lastStroke = strokeFrames.at(-1) ?? firstStroke;
+            if (firstStroke && lastStroke) {
+                strokeColors.push({ t: frameCount, s: [...lastStroke.color.map((value) => value / 255), 1] });
+            }
+            const strokeWidths: { t: number; s: number[]; h?: number }[] = firstStroke
+                ? strokeFrames.map((stroke, index) => ({ t: index, s: [stroke?.width ?? 0], h: 1 }))
+                : [];
+            if (firstStroke) {
+                strokeWidths.push({ t: frameCount, s: [strokeFrames.at(-1)?.width ?? 0] });
+            }
             const opacityKeys: { t: number; s: number[]; h?: number }[] = shapeFrames.map((frame, index) => ({
                 t: index,
                 s: [frame ? 100 : 0],
@@ -312,6 +397,22 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                         mn: "ADBE Vector Graphic - Fill",
                         hd: false,
                     },
+                    ...(firstStroke
+                        ? [
+                              {
+                                  ty: "st",
+                                  c: { a: 1, k: strokeColors },
+                                  o: { a: 0, k: 100 },
+                                  w: { a: 1, k: strokeWidths },
+                                  lc: firstStroke.cap,
+                                  lj: firstStroke.join,
+                                  ml: firstStroke.miterLimit,
+                                  nm: "Stroke",
+                                  mn: "ADBE Vector Graphic - Stroke",
+                                  hd: false,
+                              },
+                          ]
+                        : []),
                     {
                         ty: "tr",
                         p: { a: 0, k: [0, 0] },
@@ -348,11 +449,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Supported solid-fill rectangles and single-contour closed paths using exact quadratic-to-cubic conversion, including one level of Graphic/MovieClip symbols, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and allows an unsaved document. Existing files are renamed with a number unless onConflict is explicitly overwrite. Solid-fill rectangles and single-contour closed paths with uniform solid opaque strokes (exact quadratic-to-cubic conversion), including one level of Graphic/MovieClip symbols with similarity transforms, are exported; unsupported elements are skipped and returned as frame/layer/kind diagnostics. Stroke-only paths remain unsupported (`non-solid-fill`), as do holes, multiple contours and non-similarity symbol transforms. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
-        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge.isLine/Edge.stroke classification, Edge.getControl(1) quadratic controls, and symbol-local contour coordinates transformed by the instance matrix. Solid single-contour rectangles and quadratic paths are supported; unsupported symbol contents are returned as diagnostics.",
+        notes: "Real-Animate verification confirmed contour reads without beginEdit, Edge stroke fields (color, thickness, capType, joinType, miterLimit), Edge.getControl(1) quadratic controls, and symbol-local contour coordinates transformed by the instance matrix. Strokes require one matching solid opaque stroke on every edge; widths on similarity-transformed symbols are scaled uniformly. Unsupported symbol contents are returned as diagnostics.",
     },
     inputSchema: EXPORT_LOTTIE_INPUT,
     run: async ({ outputDir, onConflict, startFrame, endFrame }, deps: ToolDeps) => {
