@@ -48,6 +48,16 @@ animate-mcp-isolated-publish-hXHKlo.js
 - `doc.exportPublishProfileString()` returns profile XML with enabled-format flags (`<flash>1</flash>`, `<html>1</html>`, ...) and file names, but no output directory; outputs land beside the FLA.
 - A newly created, saved HTML5 Canvas document's profile uses `<publishFormat id="...">0|1</publishFormat>` flags paired with `<PublishProperties id="..." name="SVG Image|JavaScript/HTML">`; the `JavaScript/HTML` flag was `1` and `SVG Image` was `0`. Preflight can report those formats, but leaves output paths unchecked because filenames are stored as nested `<Property name="filename">` values and use a generated stem.
 
+## JSFL runtime and shape extraction (verified on Animate 2027, macOS, via the Lottie export work)
+
+- The runtime is ES3: `Object.keys` and similar ES5 library methods fail at run time even though ESLint's ES5 parser accepts them (now blocked by `no-restricted-properties`). A trailing comma in call arguments is a syntax error, and a script that fails to start surfaces only as `Run timed out after 30000 ms`.
+- A JSFL entry must return a `serialize(...)` JSON string; a plain string breaks the Runner's `JSON.parse`.
+- Edges without a line still return a `Stroke` object; test `edge.stroke.style !== "noStroke"`, not truthiness.
+- `HalfEdge.id` is a number; walking `getHalfEdge()` / `getNext()` / `getVertex()` closed a 4-vertex rectangle contour. Vertex coordinates matched stage coordinates for raw rectangles; curve and symbol coordinate spaces are unverified.
+- A rectangle drawn with fill only returns two contours (outer no-fill, inner solid); pick the solid interior one.
+- An earlier probe that used `selection` + `shape.beginEdit()`/`endEdit()` timed out; which call hung was not isolated. Reading contours without edit mode or selection works.
+- Real Animate runs: match the app by full executable path (`pgrep -f` with the full `.../MacOS/Adobe Animate NNNN` path); `pgrep -x Animate` finds nothing, and `-f "Adobe Animate"` also matches CrashProcessor.
+
 ## AIR preflight and Android packaging (Animate 2027, AIR SDK 51.3.1, macOS)
 
 - Verified with Desktop, Android and iOS sample FLAs: all report `doc.type === "Flash"`; `doc.playerTarget` distinguishes `AIR 51.3.1.2 for Desktop`, `Android` and `iOS`. `doc.getPlayerVersion()` returns `AdobeAIR_51.3.1.2`, `android_51.3.1.2` and `PFI_51.3.1.2` respectively. The adjacent descriptor is `<FLA stem>-app.xml`; the exported publish profile and FLA PublishSettings.xml did not contain signing or descriptor paths in these samples.

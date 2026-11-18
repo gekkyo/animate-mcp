@@ -59,6 +59,16 @@ export default [
     rules: {
       ...jsdocRules,
       "no-restricted-globals": ["error", { name: "JSON", message: "JSFL does not provide the JSON global." }],
+      // ES3 runtime: ES5 library methods parse fine but are missing when Animate runs the script.
+      "no-restricted-properties": [
+        "error",
+        ...["keys", "create", "defineProperty"].map((property) => ({ object: "Object", property })),
+        { object: "Array", property: "isArray" },
+        ...["forEach", "map", "filter", "reduce", "reduceRight", "some", "every", "trim", "bind"].map((property) => ({
+          property,
+          message: "Not available in Animate's ES3 JSFL runtime.",
+        })),
+      ],
     },
   },
   {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const JSFL_ROOT = fileURLToPath(new URL("../../jsfl/", import.meta.url));
+// ES5 built-in calls (Object.keys, forEach, ...) are blocked by ESLint no-restricted-properties.
 
 /**
  * Find syntax constructs unsupported by Animate's ES3-era JSFL engine.
