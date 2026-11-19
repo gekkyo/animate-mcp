@@ -18,6 +18,7 @@ import { saveDocumentTool } from "./tools/document/save-document.js";
 import { setDocumentPropertiesTool } from "./tools/document/set-document-properties.js";
 import { editLibraryTool } from "./tools/library/edit-library.js";
 import { importAssetsTool } from "./tools/library/import-assets.js";
+import { exportLottieTool } from "./tools/lottie/export-lottie.js";
 import { captureFrameTool } from "./tools/output/capture-frame.js";
 import { diffCapturesTool } from "./tools/output/diff-captures.js";
 import { getAirDescriptorTool } from "./tools/output/get-air-descriptor.js";
@@ -36,7 +37,6 @@ import { editElementsTool } from "./tools/timeline/edit-elements.js";
 import { editTextTool } from "./tools/timeline/edit-text.js";
 import { editTimelineTool } from "./tools/timeline/edit-timeline.js";
 import { editTweenTool } from "./tools/timeline/edit-tween.js";
-import { exportLottieTool } from "./tools/timeline/export-lottie.js";
 import { inspectTimelineTool } from "./tools/timeline/inspect-timeline.js";
 
 export const TOOLS = [

@@ -43,7 +43,7 @@ test("Lottie frame comparison allows one-pixel contours and rejects larger shift
 });
 
 test("smoke export_lottie calls are dispatched through the execute_write entrance", async () => {
-    const { registerExportLottie } = await import("../../dist/tools/timeline/export-lottie.js");
+    const { registerExportLottie } = await import("../../dist/tools/lottie/export-lottie.js");
     const calls = [];
     const handler = toolHandler(registerExportLottie, undefined, async (entrance, args) => {
         calls.push({ entrance, args });

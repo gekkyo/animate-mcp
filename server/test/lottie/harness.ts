@@ -1,0 +1,417 @@
+import { createContext, runInContext } from "node:vm";
+import { bundle } from "../../src/runtime/jsfl-bundle.js";
+
+/**
+ * Runs the production JSFL entry against minimal DOM stubs.
+ * @param options Contour and timeline fixture settings.
+ * @param options.edgeOverrides Per-edge Animate Edge values.
+ * @param options.throwAtFrame Optional frame index whose elements getter throws.
+ * @param options.fillColor Optional solid fill color.
+ * @param options.interiorNoFill Whether to add an interior noFill contour.
+ * @param options.duplicateSolid Whether to duplicate the solid contour.
+ * @param options.multipleShapes Whether to add a second overlapping raw shape.
+ * @param options.symbols Symbol instance fixtures with local timelines and transforms.
+ * @param options.mainScripts Optional scripts on the first two main-timeline keyframes.
+ * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
+ * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
+ * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
+ * @param options.shapePoints Optional contour vertices for geometric fixtures.
+ * @param options.contourOpen Whether contour traversal ends rather than closing.
+ * @param options.openPaths Optional open contour edge graphs.
+ * @param options.reverseOpenWalk Whether to reverse open graph walk order.
+ * @param options.noFill Whether the contour has no fill.
+ * @returns Raw JSFL result, runtime context, or thrown error.
+ */
+export async function runExportLottieJsfl(options: {
+    edgeOverrides?: {
+        isLine?: number;
+        stroke?: unknown;
+        control?: [number, number];
+        controlStart?: [number, number];
+        controlEnd?: [number, number];
+        controlFailure?: "throw" | "non-finite";
+    }[];
+    throwAtFrame?: number;
+    fillColor?: string;
+    interiorNoFill?: boolean;
+    duplicateSolid?: boolean;
+    multipleShapes?: boolean;
+    mainScripts?: Record<number, string>;
+    parentFrameCount?: number;
+    symbolStartFrame?: number;
+    sameLayerSymbolShape?: boolean;
+    shapePoints?: [number, number][];
+    contourOpen?: boolean;
+    openPaths?: {
+        from: [number, number];
+        to: [number, number];
+        control?: [number, number];
+        controlStart?: [number, number];
+        controlEnd?: [number, number];
+    }[][];
+    reverseOpenWalk?: boolean;
+    noFill?: boolean;
+    symbols?: {
+        name: string;
+        itemType?: string;
+        symbolType?: string;
+        firstFrame?: number;
+        loop?: string;
+        colorMode?: string;
+        childColorMode?: string;
+        matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
+        onStage?: boolean;
+        childMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+        childStartFrame?: number;
+        childFirstFrame?: number;
+        childLoop?: string;
+        childSymbolType?: string;
+        contents?: string[][];
+        scripts?: Record<number, string>;
+        labels?: Record<number, string>;
+        labelTypes?: Record<number, string>;
+        innerLayerType?: string;
+        innerTween?: boolean;
+        edgeOverrides?: {
+            isLine?: number;
+            stroke?: unknown;
+            control?: [number, number];
+            controlFailure?: "throw" | "non-finite";
+        }[];
+    }[];
+}) {
+    const source = bundle("lottie/export-lottie");
+    const points =
+        options.shapePoints ??
+        ([
+            [10, 20],
+            [70, 20],
+            [70, 80],
+            [10, 80],
+        ] as [number, number][]);
+    const halfEdges = points.map((point, index) => ({
+        id: index + 1,
+        getVertex: () => ({ x: point[0], y: point[1] }),
+        getNext: () => halfEdges[(index + 1) % halfEdges.length],
+        getEdge: () => {
+            const edgeOverride = options.edgeOverrides?.[index];
+            const previous = points[(index + points.length - 1) % points.length];
+            /**
+             * Produces a stable undirected fixture ID for both half-edges.
+             * @param value Endpoint coordinates.
+             * @returns Coordinate key.
+             */
+            const endpointKey = (value: [number, number]) => `${value[0]},${value[1]}`;
+            const currentKey = endpointKey(point);
+            const previousKey = endpointKey(previous);
+            const curveOverride = options.edgeOverrides?.some((entry) => entry.isLine === 0);
+            return {
+                id: currentKey < previousKey ? `${currentKey}|${previousKey}` : `${previousKey}|${currentKey}`,
+                isLine: edgeOverride?.isLine ?? (curveOverride ? 0 : 1),
+                stroke: null,
+                ...edgeOverride,
+                getControl: (point: number) => {
+                    if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                        throw new Error("fixture control read failed");
+                    }
+                    if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                        return { x: Number.NaN, y: Number.NaN };
+                    }
+                    if (point === 0) {
+                        return {
+                            x: edgeOverride?.controlStart?.[0] ?? points[index][0],
+                            y: edgeOverride?.controlStart?.[1] ?? points[index][1],
+                        };
+                    }
+                    if (point === 1) {
+                        return {
+                            x:
+                                edgeOverride?.control?.[0] ??
+                                options.edgeOverrides?.find((entry) => entry.control)?.control?.[0] ??
+                                points[index][0],
+                            y:
+                                edgeOverride?.control?.[1] ??
+                                options.edgeOverrides?.find((entry) => entry.control)?.control?.[1] ??
+                                points[index][1],
+                        };
+                    }
+                    return {
+                        x: edgeOverride?.controlEnd?.[0] ?? previous[0],
+                        y: edgeOverride?.controlEnd?.[1] ?? previous[1],
+                    };
+                },
+            };
+        },
+    }));
+    const openContours = options.openPaths?.map((path, pathIndex) => {
+        const segments = options.reverseOpenWalk ? [...path].reverse() : path;
+        const directed = [
+            ...segments.map((segment, index) => ({ segment, reverse: false, index })),
+            ...segments.map((segment, index) => ({ segment, reverse: true, index })).reverse(),
+        ];
+        const contourEdges = directed.map(({ segment, reverse, index }, edgeIndex) => ({
+            id: `${pathIndex}-${edgeIndex}`,
+            getVertex: () => {
+                const point = reverse ? segment.from : segment.to;
+                return { x: point[0], y: point[1] };
+            },
+            getNext: () => contourEdges[(edgeIndex + 1) % contourEdges.length],
+            getEdge: () => {
+                const edgeOverride = options.edgeOverrides?.[index] ?? {};
+                const controlStart = segment.controlStart ?? segment.from;
+                const controlEnd = segment.controlEnd ?? segment.to;
+                const start = reverse ? controlEnd : controlStart;
+                const end = reverse ? controlStart : controlEnd;
+                return {
+                    id: `${pathIndex}-${index}`,
+                    isLine: segment.control ? 0 : 1,
+                    stroke: null,
+                    ...edgeOverride,
+                    getControl: (controlIndex: number) => {
+                        let value = end;
+                        if (controlIndex === 0) {
+                            value = start;
+                        } else if (controlIndex === 1) {
+                            value = segment.control ?? start;
+                        }
+                        return { x: value[0], y: value[1] };
+                    },
+                };
+            },
+        }));
+        return {
+            interior: false,
+            orientation: 0,
+            fill: { style: "noFill" },
+            getHalfEdge: () => contourEdges[0],
+        };
+    });
+    const solidContour = {
+        interior: !options.contourOpen,
+        orientation: options.contourOpen ? 0 : 1,
+        fill: options.noFill ? { style: "noFill" } : { style: "solid", color: options.fillColor ?? "#123456" },
+        getHalfEdge: () => halfEdges[0],
+    };
+    let contours = [
+        { interior: false, fill: { style: "noFill" } },
+        ...(options.interiorNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
+        solidContour,
+        ...(options.duplicateSolid ? [solidContour] : []),
+    ];
+    if (options.contourOpen) {
+        contours = [solidContour];
+    }
+    if (options.openPaths) {
+        contours = openContours ?? [];
+    }
+    const shape = {
+        elementType: "shape",
+        contours,
+    };
+    const secondShape = {
+        ...shape,
+        contours: shape.contours.map((contour) =>
+            contour === solidContour ? { ...solidContour, fill: { style: "solid", color: "#abcdef" } } : contour,
+        ),
+    };
+    const elements = options.multipleShapes ? [shape, secondShape] : [shape];
+    const frames = [
+        { elements, startFrame: 0, actionScript: options.mainScripts?.[0] ?? "" },
+        { elements, startFrame: 1, actionScript: options.mainScripts?.[1] ?? "" },
+    ];
+    if (options.throwAtFrame !== undefined) {
+        Object.defineProperty(frames, options.throwAtFrame, {
+            get() {
+                throw new Error("fixture frame access failed");
+            },
+        });
+    }
+    let currentFrame = 7;
+    const symbolTimelines = new Map(
+        (options.symbols ?? []).map((symbol) => {
+            const contents = symbol.contents ?? [["shape"]];
+            const frames = contents.map((frameContents, frameIndex) => ({
+                startFrame:
+                    symbol.scripts?.[frameIndex] !== undefined || symbol.labels?.[frameIndex] !== undefined
+                        ? frameIndex
+                        : Math.min(frameIndex, symbol.childStartFrame ?? 0),
+                actionScript: symbol.scripts?.[frameIndex] ?? "",
+                name: symbol.labels?.[frameIndex] ?? "",
+                labelType: symbol.labelTypes?.[frameIndex] ?? (symbol.labels?.[frameIndex] ? "name" : "none"),
+                tweenType: symbol.innerTween ? "motion" : "none",
+                elements: frameContents.map((kind, childIndex) => {
+                    if (kind.startsWith("nested:")) {
+                        return {
+                            elementType: "instance",
+                            instanceType: "symbol",
+                            nestedName: kind.slice(7),
+                            symbolType: symbol.childSymbolType,
+                            firstFrame: symbol.childFirstFrame ?? 0,
+                            loop: symbol.childLoop ?? "loop",
+                            colorMode: symbol.childColorMode,
+                            matrix: symbol.childMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+                        };
+                    }
+                    if (kind === "button") {
+                        return { elementType: "instance", instanceType: "symbol", libraryItem: { itemType: "button" } };
+                    }
+                    if (kind === "text") {
+                        return { elementType: "text" };
+                    }
+                    if (kind === "bitmap") {
+                        return {
+                            elementType: "instance",
+                            instanceType: "bitmap",
+                            libraryItem: { itemType: "bitmap" },
+                        };
+                    }
+                    const symbolPoints = points.map(([x, y]) => [x + frameIndex * 10, y] as [number, number]);
+                    const symbolHalfEdges = symbolPoints.map((point, index) => ({
+                        id: index + 1,
+                        getVertex: () => ({ x: point[0], y: point[1] }),
+                        getNext: () => symbolHalfEdges[(index + 1) % symbolHalfEdges.length],
+                        getEdge: () => ({
+                            isLine: 1,
+                            stroke: null,
+                            ...symbol.edgeOverrides?.[index],
+                            getControl: (point: number) => {
+                                const edgeOverride = symbol.edgeOverrides?.[index];
+                                if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                                    throw new Error("fixture control read failed");
+                                }
+                                if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                                    return { x: Number.NaN, y: Number.NaN };
+                                }
+                                if (point === 0) {
+                                    return { x: symbolPoints[index][0], y: symbolPoints[index][1] };
+                                }
+                                if (point === 1) {
+                                    return {
+                                        x: symbol.edgeOverrides?.[index]?.control?.[0] ?? symbolPoints[index][0],
+                                        y: symbol.edgeOverrides?.[index]?.control?.[1] ?? symbolPoints[index][1],
+                                    };
+                                }
+                                const previous = symbolPoints[(index + symbolPoints.length - 1) % symbolPoints.length];
+                                return { x: previous[0], y: previous[1] };
+                            },
+                        }),
+                    }));
+                    const contour = {
+                        ...solidContour,
+                        fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
+                        getHalfEdge: () => symbolHalfEdges[0],
+                    };
+                    return { elementType: "shape", contours: [{ interior: false }, contour] };
+                }),
+            }));
+            const item = {
+                name: symbol.name,
+                itemType: symbol.itemType ?? "graphic",
+                timeline: {
+                    frameCount: frames.length,
+                    layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
+                },
+            };
+            return [symbol.name, item] as const;
+        }),
+    );
+    for (const item of symbolTimelines.values()) {
+        for (const frame of item.timeline.layers[0].frames) {
+            for (const element of frame.elements) {
+                if ("nestedName" in element) {
+                    element.libraryItem = symbolTimelines.get(String(element.nestedName));
+                }
+            }
+        }
+    }
+    let editingSymbol = false;
+    const stageSymbols = (options.symbols ?? []).filter((symbol) => symbol.onStage !== false);
+    const symbolInstances = stageSymbols.map((symbol) => ({
+        elementType: "instance",
+        instanceType: "symbol",
+        symbolType: symbol.symbolType,
+        libraryItem: symbolTimelines.get(symbol.name),
+        matrix: symbol.matrix === undefined ? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } : symbol.matrix,
+        firstFrame: symbol.firstFrame ?? 0,
+        loop: symbol.loop ?? "loop",
+        colorMode: symbol.colorMode,
+    }));
+    const symbolFrameCount =
+        options.parentFrameCount ?? Math.max(2, ...stageSymbols.map((symbol) => symbol.contents?.length ?? 1));
+    let layers: { name: string; layerType: string; frames: { startFrame?: number; elements: unknown[] }[] }[];
+    if (options.sameLayerSymbolShape) {
+        layers = [
+            {
+                name: "Mixed",
+                layerType: "normal",
+                frames: Array.from({ length: symbolFrameCount }, () => ({
+                    startFrame: 0,
+                    elements: [shape, ...symbolInstances],
+                })),
+            },
+        ];
+    } else if (options.symbols) {
+        layers = symbolInstances.map((instance, index) => ({
+            name: stageSymbols[index].name,
+            layerType: "normal",
+            frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => ({
+                startFrame: options.symbolStartFrame ?? 0,
+                elements: frameIndex >= (options.symbolStartFrame ?? 0) ? [instance] : [],
+            })),
+        }));
+    } else if (options.multipleShapes) {
+        layers = [
+            {
+                name: "Front",
+                layerType: "normal",
+                frames: [{ elements: [secondShape] }, { elements: [secondShape] }],
+            },
+            { name: "Back", layerType: "normal", frames: [{ elements: [shape] }, { elements: [shape] }] },
+        ];
+    } else {
+        layers = [{ name: "Shapes", layerType: "normal", frames }];
+    }
+    const timeline = {
+        currentLayer: 0,
+        layers,
+        get currentFrame() {
+            return currentFrame;
+        },
+        set currentFrame(value: number) {
+            currentFrame = value;
+        },
+    };
+    const editedItems: string[] = [];
+    const doc = {
+        pathURI: "file:///movie.fla",
+        name: "movie.fla",
+        frameRate: 24,
+        width: 100,
+        height: 100,
+        getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : timeline),
+        exitEditMode: () => {
+            editingSymbol = false;
+        },
+        library: {
+            editItem: (name: string) => {
+                editedItems.push(name);
+                editingSymbol = true;
+            },
+        },
+    };
+    const context = createContext({
+        fl: { getDocumentDOM: () => doc },
+        FLfile: { uriToPlatformPath: () => "/tmp/movie.fla" },
+        __allowUnsaved: false,
+        __startFrame: null,
+        __endFrame: null,
+    });
+    let result: unknown;
+    let error: unknown;
+    try {
+        result = JSON.parse(String(runInContext(source, context)));
+    } catch (caught) {
+        error = caught;
+    }
+    return { result, error, context, timeline, editedItems };
+}

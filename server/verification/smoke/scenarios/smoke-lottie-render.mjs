@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { isAnimateRunning } from "../../../dist/runtime/animate-launcher.js";
 import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
-import { registerExportLottie } from "../../../dist/tools/timeline/export-lottie.js";
+import { registerExportLottie } from "../../../dist/tools/lottie/export-lottie.js";
 import { closeDocumentByPath, compareLottieFrames, createSavedAs3Document, toolHandler } from "../lib/smoke-lib.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));

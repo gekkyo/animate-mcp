@@ -15,7 +15,7 @@ Before implementing JSFL, AIR descriptor checks or driving real Animate, read `d
 
 For an Animate API no doc names, follow "Probing an unknown Animate API" in `docs/animate-quirks.md` before implementing.
 
-Before each real-Animate run, pass `npm run lint` and the focused vm test of that JSFL first (e.g. `server/test/timeline/export-lottie.test.ts`); fix causes found offline before spending a live run, and stop at the approved run count. After each failed live run, state a cause hypothesis from the evidence before rerunning.
+Before each real-Animate run, pass `npm run lint` and the focused vm test of that JSFL first (e.g. `server/test/lottie/export-lottie.test.ts`); fix causes found offline before spending a live run, and stop at the approved run count. After each failed live run, state a cause hypothesis from the evidence before rerunning.
 
 For a local built-server MCP call, run `npm run build`, then call through an Entrance, e.g. `npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'`; check the result before trusting a separately registered server.
 
