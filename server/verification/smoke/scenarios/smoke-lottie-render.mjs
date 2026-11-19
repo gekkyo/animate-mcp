@@ -80,7 +80,6 @@ function requireToolSuccess(result, operation) {
  */
 function expectedPersistentSymbolDiagnostics(startFrame, frameCount) {
     return Array.from({ length: frameCount }, (_, index) => [
-        { frame: startFrame + index, layer: "smoke_nested", kind: "nested-symbol" },
         { frame: startFrame + index, layer: "smoke_matrix_degenerate", kind: "matrix" },
         { frame: startFrame + index, layer: "smoke_inner_text", kind: "text" },
         { frame: startFrame + index, layer: "smoke_color_effect", kind: "color-effect" },
@@ -219,8 +218,8 @@ async function addTransformedSymbolFixture(runJsfl, pathURI) {
         /** Places a symbol instance and applies optional playback, color and transform settings.
          * @param name Library item name.
          * @param layerName Stage timeline layer name.
-         * @param x Stage x position.
-         * @param y Stage y position.
+         * @param x Stage x of the symbol's bounding-box center (not matrix tx or a vertex).
+         * @param y Stage y of the symbol's bounding-box center (not matrix ty or a vertex).
          * @param loop Optional symbol playback mode.
          * @param firstFrame Optional zero-based inner frame.
          * @param colorMode Optional instance color mode.
@@ -261,8 +260,9 @@ async function addTransformedSymbolFixture(runJsfl, pathURI) {
         place("lottie_once_short", "smoke_graphic_once_short", 12, 200, "play once", 2);
         place("lottie_single", "smoke_graphic_single", 250, 160, "single frame", 2);
         place("lottie_long", "smoke_graphic_long", 370, 160, "loop", 2);
-        place("lottie_movie", "smoke_movieclip", 12, 240);
-        place("lottie_movie", "smoke_matrix", 300, 300, null, undefined, null, 30);
+        // Keep MovieClip off-canvas: Animate's editor PNG may hold frame 1 while Lottie plays it.
+        place("lottie_movie", "smoke_movieclip", -500, 240);
+        place("lottie_single", "smoke_matrix", 300, 300, "single frame", 0, null, 30);
         place("lottie_loop", "smoke_color_effect", -500, -500, null, undefined, "alpha");
         place("lottie_stroke", "smoke_inner_stroke", -500, -500);
         place("lottie_curve", "smoke_inner_curve", -500, -500);
@@ -273,9 +273,19 @@ async function addTransformedSymbolFixture(runJsfl, pathURI) {
         if (!doc.library.addNewItem("graphic", "lottie_nested_outer")) throw new Error("Could not create nested parent");
         doc.library.editItem("lottie_nested_outer");
         timeline = doc.getTimeline();
+        timeline.currentLayer = 0;
+        timeline.insertFrames(${FRAME_COUNT - 1}, false, 0);
+        timeline.currentFrame = 0;
         if (!doc.library.addItemToDocument({x: 0, y: 0}, "lottie_loop")) throw new Error("Could not add nested child");
+        var nestedChild = timeline.layers[0].frames[0].elements[0];
+        nestedChild.scaleX = 1.5; nestedChild.scaleY = 1.5;
+        if (Math.abs(nestedChild.matrix.a) < 1.4 || Math.abs(nestedChild.matrix.d) < 1.4) {
+            throw new Error("Nested child scale readback differs");
+        }
         doc.exitEditMode();
-        place("lottie_nested_outer", "smoke_nested", -500, -500);
+        var nestedParent = place("lottie_nested_outer", "smoke_nested", -700, -500);
+        nestedParent.rotation = 30;
+        if (Math.abs(nestedParent.rotation - 30) > 0.1) throw new Error("Nested parent rotation readback differs");
         timeline = doc.getTimeline();
         timeline.currentFrame = 0;
         var mixedLayer = timeline.addNewLayer("smoke_same_layer_stack", "normal", true);
@@ -1183,6 +1193,26 @@ try {
     assert.equal(animation.op - animation.ip, FRAME_COUNT);
     assert.equal(animation.w, WIDTH);
     assert.equal(animation.h, HEIGHT);
+    // place() centers the symbol bounds, so the rect at local x=10 lands at -511 (real-run TSV evidence).
+    const movieLayer = findShapeLayer(animation, -511, 227.5);
+    assert.ok(movieLayer, "MovieClip fixture exports a shape layer");
+    assert.deepEqual(
+        movieLayer.shapes[0].ks.k.slice(0, 4).map((key) => key.s[0].v[0][0]),
+        [-511, -508, -505, -511],
+        "MovieClip frames loop from exposure start",
+    );
+    const nestedLayer = animation.layers.find((layer) => {
+        const first = layer.shapes[0].ks.k[0]?.s?.[0]?.v?.[0];
+        return first && first[0] < -600 && first[1] < -400;
+    });
+    assert.ok(nestedLayer, "rotated parent Graphic exports its scaled child Graphic");
+    const nestedXs = nestedLayer.shapes[0].ks.k.slice(0, 4).map((key) => key.s[0].v[0][0]);
+    assert.equal(new Set(nestedXs.slice(0, 3)).size, 3, "nested child advances through three distinct frames");
+    assert.equal(nestedXs[3], nestedXs[0], "nested child loops after three frames");
+    assert.ok(
+        !exported.diagnostics.some((item) => item.layer === "smoke_nested"),
+        "supported nested Graphic has no diagnostic",
+    );
     assert.ok(
         animation.layers.some((layer) =>
             layer.shapes[0].ks.k.some((key) => key.s[0].o.some(([x, y]) => x !== 0 || y !== 0)),

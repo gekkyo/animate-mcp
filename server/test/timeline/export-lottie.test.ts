@@ -932,11 +932,21 @@ async function runExportLottieJsfl(options: {
     symbols?: {
         name: string;
         itemType?: string;
+        symbolType?: string;
         firstFrame?: number;
         loop?: string;
         colorMode?: string;
+        childColorMode?: string;
         matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
-        contents?: ("shape" | "nested" | "text" | "effect" | "bitmap")[][];
+        onStage?: boolean;
+        childMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+        childStartFrame?: number;
+        childFirstFrame?: number;
+        childLoop?: string;
+        childSymbolType?: string;
+        contents?: string[][];
+        innerLayerType?: string;
+        innerTween?: boolean;
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -1096,19 +1106,26 @@ async function runExportLottieJsfl(options: {
         (options.symbols ?? []).map((symbol) => {
             const contents = symbol.contents ?? [["shape"]];
             const frames = contents.map((frameContents, frameIndex) => ({
+                startFrame: Math.min(frameIndex, symbol.childStartFrame ?? 0),
+                tweenType: symbol.innerTween ? "motion" : "none",
                 elements: frameContents.map((kind, childIndex) => {
-                    if (kind === "nested") {
+                    if (kind.startsWith("nested:")) {
                         return {
                             elementType: "instance",
                             instanceType: "symbol",
-                            libraryItem: { itemType: "graphic" },
+                            nestedName: kind.slice(7),
+                            symbolType: symbol.childSymbolType,
+                            firstFrame: symbol.childFirstFrame ?? 0,
+                            loop: symbol.childLoop ?? "loop",
+                            colorMode: symbol.childColorMode,
+                            matrix: symbol.childMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
                         };
+                    }
+                    if (kind === "button") {
+                        return { elementType: "instance", instanceType: "symbol", libraryItem: { itemType: "button" } };
                     }
                     if (kind === "text") {
                         return { elementType: "text" };
-                    }
-                    if (kind === "effect") {
-                        return { ...shape, colorMode: "tint" };
                     }
                     if (kind === "bitmap") {
                         return {
@@ -1161,16 +1178,27 @@ async function runExportLottieJsfl(options: {
                 itemType: symbol.itemType ?? "graphic",
                 timeline: {
                     frameCount: frames.length,
-                    layers: [{ name: "Inner", frames }],
+                    layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
                 },
             };
             return [symbol.name, item] as const;
         }),
     );
+    for (const item of symbolTimelines.values()) {
+        for (const frame of item.timeline.layers[0].frames) {
+            for (const element of frame.elements) {
+                if ("nestedName" in element) {
+                    element.libraryItem = symbolTimelines.get(String(element.nestedName));
+                }
+            }
+        }
+    }
     let editingSymbol = false;
-    const symbolInstances = (options.symbols ?? []).map((symbol) => ({
+    const stageSymbols = (options.symbols ?? []).filter((symbol) => symbol.onStage !== false);
+    const symbolInstances = stageSymbols.map((symbol) => ({
         elementType: "instance",
         instanceType: "symbol",
+        symbolType: symbol.symbolType,
         libraryItem: symbolTimelines.get(symbol.name),
         matrix: symbol.matrix === undefined ? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } : symbol.matrix,
         firstFrame: symbol.firstFrame ?? 0,
@@ -1178,8 +1206,7 @@ async function runExportLottieJsfl(options: {
         colorMode: symbol.colorMode,
     }));
     const symbolFrameCount =
-        options.parentFrameCount ??
-        Math.max(2, ...(options.symbols ?? []).map((symbol) => symbol.contents?.length ?? 1));
+        options.parentFrameCount ?? Math.max(2, ...stageSymbols.map((symbol) => symbol.contents?.length ?? 1));
     let layers: { name: string; layerType: string; frames: { startFrame?: number; elements: unknown[] }[] }[];
     if (options.sameLayerSymbolShape) {
         layers = [
@@ -1194,7 +1221,7 @@ async function runExportLottieJsfl(options: {
         ];
     } else if (options.symbols) {
         layers = symbolInstances.map((instance, index) => ({
-            name: options.symbols?.[index].name ?? "Symbol",
+            name: stageSymbols[index].name,
             layerType: "normal",
             frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => ({
                 startFrame: options.symbolStartFrame ?? 0,
@@ -1453,8 +1480,10 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
     assert.doesNotMatch(String(reverse.result), /\nS\|/);
 });
 
-test("production export_lottie JSFL uses MovieClip inner frame 1 only", async () => {
+test("production export_lottie JSFL loops MovieClips from exposure start", async () => {
     const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbolStartFrame: 1,
         symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
     });
     assert.equal(error, undefined);
@@ -1463,8 +1492,50 @@ test("production export_lottie JSFL uses MovieClip inner frame 1 only", async ()
             .split("\n")
             .filter((line) => line.startsWith("S|"))
             .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
-        [10, 10, 10],
+        [10, 20, 30, 10],
     );
+});
+
+test("production export_lottie JSFL uses instance symbolType for playback and unsupported types", async () => {
+    const contents = [["shape"], ["shape"], ["shape"]];
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "MovieAsGraphic",
+                itemType: "movie clip",
+                symbolType: "graphic",
+                loop: "single frame",
+                firstFrame: 1,
+                contents,
+            },
+            {
+                name: "ButtonAsGraphic",
+                itemType: "button",
+                symbolType: "graphic",
+                loop: "single frame",
+                firstFrame: 2,
+                contents,
+            },
+            { name: "Button", itemType: "button", contents },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.deepEqual(
+        rows
+            .filter((line) => line.startsWith("S|") && line.includes("|MovieAsGraphic|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
+        [20, 20, 20, 20],
+    );
+    assert.deepEqual(
+        rows
+            .filter((line) => line.startsWith("S|") && line.includes("|ButtonAsGraphic|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
+        [30, 30, 30, 30],
+    );
+    assert.match(String(result), /D\|0\|Button\|nested-symbol/);
+    assert.doesNotMatch(String(result), /\|ButtonAsGraphic\|nested-symbol/);
 });
 
 test("production export_lottie JSFL bakes the complete instance affine matrix into rectangle vertices", async () => {
@@ -1512,10 +1583,68 @@ test("production export_lottie JSFL transforms symbol quadratic controls with th
     assert.deepEqual(transformedPoint, [79.88, 74.648, 88.883, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
 });
 
-test("production export_lottie JSFL diagnoses nested symbols and unreadable matrices", async () => {
-    const nested = await runExportLottieJsfl({
-        symbols: [{ name: "Outer", contents: [["nested"]] }],
+test("production export_lottie JSFL composes rotated parent and scaled child matrices for vertices, controls and strokes", async () => {
+    const stroke = Array.from({ length: 4 }, () => ({
+        stroke: { style: "solid", color: "#ff0000", thickness: 4, capType: "round", joinType: "miter", miterLimit: 3 },
+        isLine: 0,
+        control: [20, 30] as [number, number],
+    }));
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "Parent",
+                matrix: { a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 20 },
+                childMatrix: { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 7 },
+                contents: [["nested:Child"]],
+            },
+            { name: "Child", onStage: false, edgeOverrides: stroke },
+        ],
     });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].split("|")[6].split(";")[0].split(",").map(Number), [53, 45, 33, 65]);
+    assert.match(rows[0], /\|#ff0000\|8\|round\|miter\|3/);
+});
+
+test("production export_lottie JSFL composes three-level playback with child exposure in parent frame coordinates", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 6,
+        symbols: [
+            {
+                name: "Outer",
+                contents: [[], ["nested:Middle"], ["nested:Middle"], ["nested:Middle"]],
+                childStartFrame: 1,
+            },
+            {
+                name: "Middle",
+                onStage: false,
+                itemType: "movie clip",
+                contents: [["nested:Leaf"], ["nested:Leaf"], ["nested:Leaf"]],
+            },
+            { name: "Leaf", onStage: false, contents: [["shape"], ["shape"]] },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        rows.map((row) => [Number(row.split("|")[1]), Number(row.split("|")[6].split(";")[0].split(",")[0])]),
+        [
+            [1, 10],
+            [2, 20],
+            [3, 10],
+            [5, 10],
+        ],
+    );
+});
+
+test("production export_lottie JSFL diagnoses unsupported symbols and unreadable matrices", async () => {
+    const nested = await runExportLottieJsfl({ symbols: [{ name: "Outer", contents: [["button"]] }] });
     const unreadableMatrix = await runExportLottieJsfl({
         symbols: [{ name: "NoMatrix", matrix: null }],
     });
@@ -1524,6 +1653,24 @@ test("production export_lottie JSFL diagnoses nested symbols and unreadable matr
     assert.equal(unreadableMatrix.error, undefined);
     assert.match(String(unreadableMatrix.result), /D\|0\|NoMatrix\|matrix/);
     assert.doesNotMatch(String(unreadableMatrix.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL diagnoses color effects and masked/tweened layers at nested depth", async () => {
+    for (const [attribute, expected] of [
+        [{ childColorMode: "tint" }, "color-effect"],
+        [{ innerLayerType: "mask" }, "mask"],
+        [{ innerTween: true }, "tween"],
+    ] as const) {
+        const { result, error } = await runExportLottieJsfl({
+            symbols: [
+                { name: "Outer", contents: [["nested:Child"]], ...attribute },
+                { name: "Child", onStage: false },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), new RegExp(`D\\|0\\|Outer\\|${expected}`));
+        assert.doesNotMatch(String(result), /\nS\|/);
+    }
 });
 
 test("production export_lottie JSFL diagnoses degenerate symbol matrices", async () => {
@@ -1559,7 +1706,7 @@ test("production export_lottie JSFL diagnoses color effects on the symbol instan
     assert.doesNotMatch(String(result), /\nS\|/);
 });
 
-test("production export_lottie JSFL exports symbol curves and diagnoses strokes, text and color effects", async () => {
+test("production export_lottie JSFL exports symbol curves and diagnoses strokes and text", async () => {
     const curve = await runExportLottieJsfl({
         symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0, control: [40, 10] }] }],
     });
@@ -1567,13 +1714,12 @@ test("production export_lottie JSFL exports symbol curves and diagnoses strokes,
         symbols: [{ name: "Stroke", edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "solid" } })) }],
     });
     const contents = await runExportLottieJsfl({
-        symbols: [{ name: "Contents", contents: [["text", "effect"]] }],
+        symbols: [{ name: "Contents", contents: [["text"]] }],
     });
     assert.match(String(curve.result), /S\|0\|0\|Curve\|#123456\|1\|10,20,40,10/);
     assert.doesNotMatch(String(curve.result), /\|Curve\|curve/);
     assert.match(String(stroke.result), /D\|0\|Stroke\|non-solid-stroke/);
     assert.match(String(contents.result), /D\|0\|Contents\|text/);
-    assert.match(String(contents.result), /D\|0\|Contents\|color-effect/);
 });
 
 test("production export_lottie JSFL diagnoses bitmap instances inside symbols as images", async () => {

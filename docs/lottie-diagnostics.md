@@ -17,12 +17,12 @@ Diagnostics are returned as `{ frame, layer, kind }`. Frame numbers are 1-based.
 | `non-solid-stroke` | Stroke style is unsupported, width is invalid, or cap/join/miter metadata is outside the supported values. |
 | `non-opaque-stroke` | Animate reports an unsupported `stroke.alpha` value. Alpha encoded in the stroke color is exported. |
 | `non-rectangle` | A straight-edged contour is not an axis-aligned rectangle. |
-| `symbol` | A symbol timeline or playback setting is missing or unreadable. |
-| `color-effect` | The instance uses an unsupported color effect. |
-| `matrix` | A symbol matrix is unreadable/degenerate, or a stroked symbol uses a non-similarity transform. |
-| `nested-symbol` | A symbol contains another symbol instance. |
-| `mask` | The source layer is a mask or masked layer. |
-| `tween` | The source frame is part of a tween. |
+| `symbol` | A supported symbol's playback setting is invalid, or reading/expanding its timeline fails. |
+| `color-effect` | An instance at any nesting depth uses an unsupported color effect; its subtree is omitted. |
+| `matrix` | A composed symbol matrix is unreadable/degenerate, or a stroked path uses a non-similarity composed transform. |
+| `nested-symbol` | An instance's effective `symbolType` is unsupported (such as Button), or its library item has no timeline, at any depth. |
+| `mask` | A stage or symbol timeline layer is a mask or masked layer. |
+| `tween` | A stage or symbol timeline frame is part of a tween. |
 | `text` | A text element is unsupported. |
 | `group` | A group element is unsupported. |
 | `drawing-object` | A drawing-object element is unsupported. |
@@ -33,6 +33,8 @@ Diagnostics are returned as `{ frame, layer, kind }`. Frame numbers are 1-based.
 For other unsupported element types, `kind` may be the Animate `elementType` or `instanceType` string.
 
 Alpha and color effects on symbol instances are unsupported and produce `color-effect` (verified on real Animate: colorMode `advanced`, 50% alpha).
+
+Graphic/MovieClip instances are recursively flattened according to the instance's `symbolType` (VM coverage: `server/test/timeline/export-lottie.test.ts`). MovieClips advance modulo their inner frame count from each instance's exposure start; a nested child's exposure start is measured in its parent symbol timeline. This remainder-based mapping restarts child playback when its parent rewinds or changes keyframes; a child inside a held `single frame` Graphic remains fixed. **unverified:** Runtime Flash may instead continue child playback across parent rewinds or keyframe changes. Frame scripts are not evaluated by Lottie export.
 
 ## Precedence
 

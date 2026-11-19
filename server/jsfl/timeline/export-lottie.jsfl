@@ -591,12 +591,18 @@
      * @param parentFrame Parent timeline frame.
      * @param elapsedFrame Frames elapsed since this layer exposure began.
      * @param layerName Parent layer name.
+     * @param parentMatrix Composed ancestor transform, or null on the stage.
      * @returns Extracted shapes and diagnostics.
      */
-    function readSymbol(instance, parentFrame, elapsedFrame, layerName) {
+    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix) {
         var item = instance.libraryItem;
-        if (!item || !item.timeline) {
-            diag(parentFrame, layerName, "symbol");
+        if (!item) {
+            diag(parentFrame, layerName, "nested-symbol");
+            return [];
+        }
+        var symbolType = String(instance.symbolType || item.itemType);
+        if ((symbolType !== "graphic" && symbolType !== "movie clip") || !item.timeline) {
+            diag(parentFrame, layerName, "nested-symbol");
             return [];
         }
         if (instance.colorMode && instance.colorMode !== "none") {
@@ -606,9 +612,22 @@
         var matrix;
         try {
             matrix = instance.matrix;
-            if (!matrix || !isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
-                !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty)) {
+            if (!matrix) {
                 throw new Error("invalid matrix");
+            }
+            if (parentMatrix) {
+                matrix = {
+                    a: parentMatrix.a * matrix.a + parentMatrix.c * matrix.b,
+                    b: parentMatrix.b * matrix.a + parentMatrix.d * matrix.b,
+                    c: parentMatrix.a * matrix.c + parentMatrix.c * matrix.d,
+                    d: parentMatrix.b * matrix.c + parentMatrix.d * matrix.d,
+                    tx: parentMatrix.a * matrix.tx + parentMatrix.c * matrix.ty + parentMatrix.tx,
+                    ty: parentMatrix.b * matrix.tx + parentMatrix.d * matrix.ty + parentMatrix.ty
+                };
+            }
+            if (!isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
+                !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty)) {
+                throw new Error("invalid composed matrix");
             }
             // Animate's scaleX=0 readback is a small nonzero matrix value, not exact zero.
             if (Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) <= 0.0001) {
@@ -619,25 +638,18 @@
             return [];
         }
         var symbolTimeline = item.timeline;
-        var innerFrame = 0;
-        if (item.itemType === "graphic") {
-            var first = Number(instance.firstFrame);
-            var loop = String(instance.loop || "loop");
-            var length = symbolTimeline.frameCount || 1;
-            if (!isFinite(first) || first < 0) {
-                diag(parentFrame, layerName, "symbol");
-                return [];
-            }
-            if (loop !== "loop" && loop !== "play once" && loop !== "single frame") {
-                diag(parentFrame, layerName, "symbol");
-                return [];
-            }
-            innerFrame = loop === "loop"
-                ? (first + elapsedFrame) % length
-                : loop === "play once"
-                    ? Math.min(first + elapsedFrame, length - 1)
-                    : Math.min(first, length - 1);
+        var first = symbolType === "graphic" ? Number(instance.firstFrame) : 0;
+        var loop = symbolType === "graphic" ? String(instance.loop || "loop") : "loop";
+        var length = symbolTimeline.frameCount || 1;
+        if (!isFinite(first) || first < 0 || (loop !== "loop" && loop !== "play once" && loop !== "single frame")) {
+            diag(parentFrame, layerName, "symbol");
+            return [];
         }
+        var innerFrame = loop === "loop"
+            ? (first + elapsedFrame) % length
+            : loop === "play once"
+                ? Math.min(first + elapsedFrame, length - 1)
+                : Math.min(first, length - 1);
         try {
             var itemKey = "$" + item.name;
             if (!enteredSymbolItems[itemKey]) {
@@ -653,12 +665,21 @@
                 if (!elements) {
                     continue;
                 }
+                var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
+                var isMask = symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked";
+                var isTween = frame.tweenType && frame.tweenType !== "none";
                 for (var symbolElement = elements.length - 1; symbolElement >= 0; symbolElement--) {
                     var child = elements[symbolElement];
-                    if (child.instanceType === "symbol") {
-                        diag(parentFrame, layerName, "nested-symbol");
-                    } else if (child.colorMode && child.colorMode !== "none") {
-                        diag(parentFrame, layerName, "color-effect");
+                    if (isMask) {
+                        diag(parentFrame, layerName, "mask");
+                    } else if (isTween) {
+                        diag(parentFrame, layerName, "tween");
+                    } else if (child.elementType === "instance" && child.instanceType === "symbol") {
+                        var childElapsed = innerFrame - Number(frame.startFrame || 0);
+                        var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix);
+                        for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
+                            extracted.push(descendants[descendantIndex]);
+                        }
                     } else if (isRawShape(child)) {
                         var rectangle = readRectangle(child.contours ? child : child.shape);
                         if (rectangle.kind) {
@@ -736,7 +757,7 @@
                         diag(frameIndex, layerName, "tween");
                     } else if (element.elementType === "instance" && element.instanceType === "symbol") {
                         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName);
+                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null);
                         for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
                             shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
                                 rectangle: expanded[expandedIndex].rectangle });
