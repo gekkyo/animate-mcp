@@ -20,6 +20,7 @@ function libraryToolFor(document: Record<string, unknown>, jsfl?: ToolDeps["jsfl
     const runner: ToolDeps["runner"] = {
         execute: async (code) => runInNewContext(code, { fl: { documents: [document] } }),
     };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     registerEditLibrary(
         {
             registerTool(_name: string, _options: unknown, callback: ToolCallback) {
@@ -31,6 +32,7 @@ function libraryToolFor(document: Record<string, unknown>, jsfl?: ToolDeps["jsfl
             jsfl: jsfl ?? createJsflRunner(runner),
         },
     );
+    /* eslint-enable no-restricted-syntax */
     assert.ok(handler);
     return handler;
 }

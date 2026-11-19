@@ -62,6 +62,7 @@ function setup(
     const runner = {
         execute: async (code: string) => runInNewContext(code, globals),
     };
+    // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
     registerSaveDocument(server as unknown as McpServer, {
         runner,
         jsfl: createJsflRunner(runner),

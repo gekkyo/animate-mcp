@@ -152,6 +152,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
     );
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     registerInspectTimeline(
         {
             registerTool: (_name: string, _config: unknown, callback: (input: unknown) => unknown) => {
@@ -163,6 +164,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
             jsfl: createJsflRunner(runner),
         },
     );
+    /* eslint-enable no-restricted-syntax */
 
     const result = (await handler?.({ timeline: 0, frame: 1 })) as {
         structuredContent: { layers: { elements: { type: string; text: string; style: Record<string, unknown> }[] }[] };
@@ -214,6 +216,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
     );
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     registerInspectTimeline(
         {
             registerTool: (_name: string, _config: unknown, callback: (input: unknown) => unknown) => {
@@ -225,6 +228,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
             jsfl: createJsflRunner(runner),
         },
     );
+    /* eslint-enable no-restricted-syntax */
 
     const legacy = (await handler?.({ timeline: 0, frame: 2 })) as {
         structuredContent: { layers: { elements: Record<string, unknown>[] }[] };

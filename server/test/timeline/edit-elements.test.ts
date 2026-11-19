@@ -47,6 +47,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     let inputSchema: z.ZodRawShape = {};
     const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     registerEditElements(
         {
             registerTool: (_name: string, config: { inputSchema: unknown }, callback: (input: unknown) => unknown) => {
@@ -59,6 +60,7 @@ var fl = { documents: [__doc], trace: function () {} };`,
             jsfl: createJsflRunner(runner),
         },
     );
+    /* eslint-enable no-restricted-syntax */
     const parsed = z.object(inputSchema).safeParse(input);
     if (!parsed.success) {
         // Preserve the normal tool-error shape for schema failures.

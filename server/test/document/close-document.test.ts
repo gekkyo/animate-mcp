@@ -39,6 +39,7 @@ function register(runner: { execute: (code: string) => Promise<unknown> }) {
         },
     };
     const jsfl = createJsflRunner(runner);
+    // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
     registerCloseDocument(server as unknown as Parameters<typeof registerCloseDocument>[0], {
         runner,
         jsfl,

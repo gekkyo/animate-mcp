@@ -61,6 +61,7 @@ test("deletes optional fields and rejects invalid values and ambiguous input", a
         );
         await assert.rejects(
             runSetAirDescriptor(
+                // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
                 { descriptorPath: path, renderMode: "bad" } as unknown as Parameters<typeof runSetAirDescriptor>[0],
                 deps,
             ),

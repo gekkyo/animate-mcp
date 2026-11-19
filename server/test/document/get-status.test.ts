@@ -14,11 +14,13 @@ import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 function setup(result: unknown, error?: Error) {
     const fake = createFakeJsfl({ "document/get-status": result }, error ? { "document/get-status": error } : {});
     let handler: ToolCallback | undefined;
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     const server = {
         registerTool(_name: string, _config: unknown, callback: ToolCallback) {
             handler = callback;
         },
     } as unknown as McpServer;
+    /* eslint-enable no-restricted-syntax */
     const deps: ToolDeps = {
         runner: { execute: async () => undefined },
         jsfl: fake.jsfl,

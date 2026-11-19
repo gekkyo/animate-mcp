@@ -77,6 +77,7 @@ const callEditText = async (
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     let inputSchema: z.ZodRawShape = {};
     const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     registerEditText(
         {
             registerTool: (_name: string, config: { inputSchema: unknown }, callback: (input: unknown) => unknown) => {
@@ -89,6 +90,7 @@ const callEditText = async (
             jsfl: createJsflRunner(runner),
         },
     );
+    /* eslint-enable no-restricted-syntax */
     const parsed = z.object(inputSchema).safeParse(input);
     if (!parsed.success) {
         // Return schema failures in the same shape as an MCP tool error.

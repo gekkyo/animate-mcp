@@ -42,6 +42,7 @@ function registerTool(
     };
     const runner = { execute: async (code: string) => runInNewContext(code, globals) };
     const deps: ToolDeps = { runner, jsfl: jsfl ?? createJsflRunner(runner) };
+    // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
     register(server as unknown as McpServer, deps);
     assert.equal(registered?.name, expectedName);
     return registered;

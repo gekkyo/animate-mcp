@@ -32,6 +32,7 @@ function register(runner: ToolDeps["runner"], jsfl?: ToolDeps["jsfl"]) {
             registered = { name, ...options, handler: handler as (input: unknown) => Promise<unknown> };
         },
     };
+    // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
     registerConvertToSymbol(server as unknown as Parameters<typeof registerConvertToSymbol>[0], {
         runner,
         jsfl: jsfl ?? createJsflRunner(runner),

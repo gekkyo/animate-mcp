@@ -41,6 +41,7 @@ function setup(document: object) {
             return jsflRunner.run(entry, vars, schema, opts);
         },
     };
+    // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
     registerImportAssets(server as unknown as Parameters<typeof registerImportAssets>[0], {
         runner,
         jsfl,

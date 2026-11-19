@@ -88,6 +88,11 @@ export default [
           selector: "TSAsExpression[typeAnnotation.type='TSNeverKeyword']",
           message: "Do not use `as never` to bypass type checking; use a properly typed adapter.",
         },
+        {
+          selector:
+            "TSAsExpression[expression.type='TSAsExpression'][expression.typeAnnotation.type='TSUnknownKeyword']",
+          message: "Do not chain `as unknown as`; use a properly typed adapter or explain a genuine type boundary.",
+        },
       ],
     },
   },

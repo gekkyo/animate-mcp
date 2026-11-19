@@ -59,11 +59,13 @@ function setup(initial: FakeDocument[] = [], files: Record<string, "valid" | "in
         },
     };
     let handler: ToolCallback | undefined;
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
     const server = {
         registerTool(_name: string, _config: unknown, callback: ToolCallback) {
             handler = callback;
         },
     } as unknown as McpServer;
+    /* eslint-enable no-restricted-syntax */
     const runner = {
         execute: async (code: string) => runInNewContext(code, globals),
     };
@@ -77,6 +79,7 @@ function setup(initial: FakeDocument[] = [], files: Record<string, "valid" | "in
             if (!handler) {
                 throw new Error("open_document handler was not registered");
             }
+            // eslint-disable-next-line no-restricted-syntax -- Minimal test doubles cross the SDK's full runtime type boundary.
             return (handler as unknown as (input: Record<string, unknown>) => ReturnType<ToolCallback>)(input);
         },
         active: () => activeDocument,
