@@ -20,6 +20,16 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.openPaths Optional open contour edge graphs.
  * @param options.reverseOpenWalk Whether to reverse open graph walk order.
  * @param options.noFill Whether the contour has no fill.
+ * @param options.tweenFrames Zero-based stage frames whose span is a tween.
+ * @param options.elementColorMode Optional color effect on the shape element.
+ * @param options.isModified Whether the document has unsaved edits.
+ * @param options.noIsModified Whether the document lacks the dirty-state API.
+ * @param options.openDocumentError Error raised while opening the disposable copy.
+ * @param options.cleanupError Whether copy cleanup raises an error.
+ * @param options.pathURI Document path override.
+ * @param options.allowUnsaved Whether a no-path document is permitted.
+ * @param options.startFrame First exported frame, 1-based.
+ * @param options.endFrame Last exported frame, 1-based.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
 export async function runExportLottieJsfl(options: {
@@ -51,6 +61,16 @@ export async function runExportLottieJsfl(options: {
     }[][];
     reverseOpenWalk?: boolean;
     noFill?: boolean;
+    tweenFrames?: number[];
+    elementColorMode?: string;
+    isModified?: boolean;
+    noIsModified?: boolean;
+    openDocumentError?: string;
+    cleanupError?: boolean;
+    pathURI?: string;
+    allowUnsaved?: boolean;
+    startFrame?: number;
+    endFrame?: number;
     symbols?: {
         name: string;
         itemType?: string;
@@ -215,10 +235,12 @@ export async function runExportLottieJsfl(options: {
         ),
     };
     const elements = options.multipleShapes ? [shape, secondShape] : [shape];
-    const frames = [
-        { elements, startFrame: 0, actionScript: options.mainScripts?.[0] ?? "" },
-        { elements, startFrame: 1, actionScript: options.mainScripts?.[1] ?? "" },
-    ];
+    const frames = Array.from({ length: options.parentFrameCount ?? 2 }, (_, frameIndex) => ({
+        elements: options.elementColorMode ? [{ ...elements[0], colorMode: options.elementColorMode }] : elements,
+        startFrame: frameIndex,
+        actionScript: options.mainScripts?.[frameIndex] ?? "",
+        tweenType: options.tweenFrames?.includes(frameIndex) ? "motion" : "none",
+    }));
     if (options.throwAtFrame !== undefined) {
         Object.defineProperty(frames, options.throwAtFrame, {
             get() {
@@ -382,12 +404,19 @@ export async function runExportLottieJsfl(options: {
         },
     };
     const editedItems: string[] = [];
+    let modifiedCallCount = 0;
     const doc = {
-        pathURI: "file:///movie.fla",
+        pathURI: options.pathURI ?? "file:///movie.fla",
         name: "movie.fla",
         frameRate: 24,
         width: 100,
         height: 100,
+        isModified: options.noIsModified
+            ? undefined
+            : () => {
+                  modifiedCallCount++;
+                  return options.isModified ?? false;
+              },
         getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : timeline),
         exitEditMode: () => {
             editingSymbol = false;
@@ -399,12 +428,71 @@ export async function runExportLottieJsfl(options: {
             },
         },
     };
+    let activeDoc: Record<string, unknown> = doc;
+    let copyDoc: Record<string, unknown> = {};
+    let copyPathURI = "";
+    let copyExists = false;
+    const copyEvents: string[] = [];
+    doc.saveAsCopy = (pathURI: string) => {
+        copyEvents.push(`saveAsCopy:${pathURI}`);
+        copyPathURI = pathURI;
+        copyExists = true;
+        const copyLayers = timeline.layers.map((layer) => ({
+            ...layer,
+            frames: layer.frames.map((frame) => ({ ...frame })),
+        }));
+        let copyFrame = timeline.currentFrame;
+        const copyTimeline = {
+            currentLayer: timeline.currentLayer,
+            layers: copyLayers,
+            get currentFrame() {
+                return copyFrame;
+            },
+            set currentFrame(value: number) {
+                copyFrame = value;
+            },
+        };
+        copyDoc = {
+            ...doc,
+            pathURI,
+            getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : copyTimeline),
+            close: (save: boolean) => {
+                copyEvents.push(`close:${save}`);
+                activeDoc = doc;
+            },
+        };
+        return true;
+    };
     const context = createContext({
-        fl: { getDocumentDOM: () => doc },
-        FLfile: { uriToPlatformPath: () => "/tmp/movie.fla" },
-        __allowUnsaved: false,
-        __startFrame: null,
-        __endFrame: null,
+        fl: {
+            getDocumentDOM: () => activeDoc,
+            openDocument: (pathURI: string) => {
+                copyEvents.push(`open:${pathURI}`);
+                if (options.openDocumentError) {
+                    throw new Error(options.openDocumentError);
+                }
+                activeDoc = copyDoc;
+            },
+        },
+        FLfile: {
+            uriToPlatformPath: (pathURI: string) => (pathURI ? `/tmp/${pathURI.split("/").at(-1)}` : ""),
+            exists: (pathURI: string) => {
+                if (options.cleanupError && copyEvents.includes(`open:${copyPathURI}`)) {
+                    throw new Error("cleanup failure");
+                }
+                return pathURI === copyPathURI && copyExists;
+            },
+            remove: (pathURI: string) => {
+                copyEvents.push(`remove:${pathURI}`);
+                if (pathURI === copyPathURI) {
+                    copyExists = false;
+                }
+                return true;
+            },
+        },
+        __allowUnsaved: options.allowUnsaved ?? false,
+        __startFrame: options.startFrame ?? null,
+        __endFrame: options.endFrame ?? null,
     });
     let result: unknown;
     let error: unknown;
@@ -413,5 +501,15 @@ export async function runExportLottieJsfl(options: {
     } catch (caught) {
         error = caught;
     }
-    return { result, error, context, timeline, editedItems };
+    return {
+        result,
+        error,
+        context,
+        timeline,
+        editedItems,
+        originalDoc: doc,
+        copyEvents,
+        activeDoc: () => activeDoc,
+        modifiedCallCount: () => modifiedCallCount,
+    };
 }

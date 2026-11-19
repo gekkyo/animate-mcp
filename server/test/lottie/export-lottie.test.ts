@@ -879,6 +879,82 @@ test("export_lottie refuses unsaved documents without creating output", async ()
     }
 });
 
+test("Lottie export refuses an unsaved document only when a tween intersects the export range", async () => {
+    const modifiedTween = await runExportLottieJsfl({ tweenFrames: [0], isModified: true });
+    assert.match(String(modifiedTween.error), /tween.*save.*run again/i);
+
+    const tweenOutsideRange = await runExportLottieJsfl({
+        tweenFrames: [0],
+        isModified: true,
+        startFrame: 2,
+        endFrame: 2,
+    });
+    assert.equal(tweenOutsideRange.error, undefined);
+    assert.equal(tweenOutsideRange.modifiedCallCount(), 0);
+
+    const noTween = await runExportLottieJsfl({ isModified: true });
+    assert.equal(noTween.error, undefined);
+    assert.equal(noTween.modifiedCallCount(), 0);
+});
+
+test("Lottie export detects symbol tween spans before applying the unsaved-document guard", async () => {
+    const { error } = await runExportLottieJsfl({
+        isModified: true,
+        symbols: [{ name: "Tweened", innerTween: true, contents: [["shape"], ["shape"]] }],
+    });
+    assert.match(String(error), /tween.*save.*run again/i);
+});
+
+test("Lottie export rejects tween copies when Animate cannot report dirty state", async () => {
+    const { error, copyEvents } = await runExportLottieJsfl({ tweenFrames: [0], noIsModified: true });
+    assert.match(String(error), /cannot report unsaved edits/i);
+    assert.equal(copyEvents.length, 0);
+});
+
+test("Lottie export preserves the copy-setup error when cleanup also fails", async () => {
+    const { error } = await runExportLottieJsfl({
+        tweenFrames: [0],
+        openDocumentError: "copy open failed",
+        cleanupError: true,
+    });
+    assert.match(String(error), /copy open failed/);
+    assert.doesNotMatch(String(error), /cleanup failure/);
+});
+
+test("Lottie export keeps no-path and alpha tween spans on the existing diagnostic path", async () => {
+    const noPath = await runExportLottieJsfl({
+        pathURI: "",
+        allowUnsaved: true,
+        tweenFrames: [0],
+        isModified: true,
+    });
+    assert.equal(noPath.error, undefined);
+    assert.match(String(noPath.result), /D\|0\|Shapes\|tween/);
+    assert.equal(noPath.copyEvents.length, 0);
+
+    const alpha = await runExportLottieJsfl({
+        tweenFrames: [0],
+        elementColorMode: "alpha",
+    });
+    assert.equal(alpha.error, undefined);
+    assert.match(String(alpha.result), /D\|0\|Shapes\|tween/);
+    assert.doesNotMatch(String(alpha.result), /\nS\|0\|/);
+});
+
+test("Lottie tween export reads from a disposable saved copy and restores the original document", async () => {
+    const { result, error, copyEvents, activeDoc, originalDoc } = await runExportLottieJsfl({ tweenFrames: [0] });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^META\|%2Ftmp%2Fmovie\.fla\|/);
+    assert.deepEqual(
+        copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(copyEvents[2], "close:false");
+    assert.equal(activeDoc(), originalDoc);
+    assert.equal(originalDoc.pathURI, "file:///movie.fla");
+    assert.equal(originalDoc.isModified(), false);
+});
+
 test("export_lottie JSFL extracts without selection or shape-edit calls and restores the frame", async () => {
     const called = await callExportLottie(join(tmpdir(), "movie.fla"));
     try {

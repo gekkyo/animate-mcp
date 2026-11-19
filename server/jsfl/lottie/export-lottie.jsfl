@@ -4,7 +4,13 @@
     if (!doc) {
         throw new Error("No active Animate document.");
     }
-    var targetPathURI = doc.pathURI;
+    var originalDoc = doc;
+    var originalPathURI = doc.pathURI;
+    var originalName = doc.name;
+    var originalTimeline = doc.getTimeline();
+    var originalFrame = originalTimeline.currentFrame;
+    var originalModified = null;
+    var targetPathURI = originalPathURI;
     if (!targetPathURI && !__allowUnsaved) {
         throw new Error("Save the active document before exporting Lottie.");
     }
@@ -34,6 +40,174 @@
     }
     if (lastFrame - firstFrame + 1 > 240) {
         throw new Error("Lottie export is limited to 240 frames per call.");
+    }
+    var tweenMovieScriptPlans = {};
+    /**
+     * Resolves the symbol frame shared by tween preflight and extraction.
+     * @param instance Animate symbol instance.
+     * @param elapsedFrame Frames since the instance exposure began.
+     * @param item Animate Library item.
+     * @param symbolTimeline Symbol timeline.
+     * @param scriptPlans MovieClip frame-script playback plans.
+     * @returns Playback frame and diagnostic kind, or null for unsupported playback.
+     */
+    function symbolFrame(instance, elapsedFrame, item, symbolTimeline, scriptPlans) {
+        var symbolType = String(instance.symbolType || item.itemType);
+        var first = symbolType === "graphic" ? Number(instance.firstFrame) : 0;
+        var loop = symbolType === "graphic" ? String(instance.loop || "loop") : "loop";
+        var length = symbolTimeline.frameCount || 1;
+        if (!isFinite(first) || first < 0 ||
+            (loop !== "loop" && loop !== "play once" && loop !== "single frame")) return null;
+        var frame = loop === "loop"
+            ? (first + elapsedFrame) % length
+            : loop === "play once"
+                ? Math.min(first + elapsedFrame, length - 1)
+                : Math.min(first, length - 1);
+        if (symbolType === "movie clip") {
+            var playback = movieScriptFrame(symbolTimeline, elapsedFrame, "$" + item.name, scriptPlans);
+            if (playback.kind) return { frame: frame, kind: playback.kind };
+            frame = playback.frame;
+        }
+        return { frame: frame, kind: null };
+    }
+    /**
+     * Checks whether a symbol frame reached during playback contains a tween span.
+     * @param instance Animate symbol instance.
+     * @param elapsedFrame Frames since the instance exposure began.
+     * @param ancestors Active Library item names for cycle protection.
+     * @returns True when a reachable inner frame is a tween span.
+     */
+    function symbolHasTween(instance, elapsedFrame, ancestors) {
+        var item = instance.libraryItem;
+        if (!item) return false;
+        var symbolType = String(instance.symbolType || item.itemType);
+        if ((symbolType !== "graphic" && symbolType !== "movie clip") || !item.timeline ||
+            (instance.colorMode && instance.colorMode !== "none")) return false;
+        var matrix = instance.matrix;
+        if (!matrix || !isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
+            !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty) ||
+            Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) <= 0.0001) return false;
+        var itemKey = "$" + item.name;
+        for (var ancestorIndex = 0; ancestorIndex < ancestors.length; ancestorIndex++) {
+            if (ancestors[ancestorIndex] === itemKey) return false;
+        }
+        var symbolTimeline = item.timeline;
+        var playback = symbolFrame(instance, elapsedFrame, item, symbolTimeline, tweenMovieScriptPlans);
+        if (!playback) return false;
+        var innerFrame = playback.frame;
+        var nextAncestors = ancestors.slice(0);
+        nextAncestors.push(itemKey);
+        for (var symbolLayer = 0; symbolLayer < symbolTimeline.layers.length; symbolLayer++) {
+            var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
+            if (symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked") continue;
+            var frame = symbolLayerInfo.frames[innerFrame];
+            var elements = frame ? frame.elements : null;
+            if (!elements) continue;
+            if (frame.tweenType && frame.tweenType !== "none") return true;
+            for (var symbolElement = 0; symbolElement < elements.length; symbolElement++) {
+                var child = elements[symbolElement];
+                if ((child.elementType === "instance" || child.instanceType === "symbol") &&
+                    symbolHasTween(child, innerFrame - Number(frame.startFrame || 0), nextAncestors)) return true;
+            }
+        }
+        return false;
+    }
+    /**
+     * Detects tween spans that the requested stage frames will read.
+     * @param sourceTimeline Main Animate timeline.
+     * @param from First zero-based frame.
+     * @param to Last zero-based frame.
+     * @returns True when an exported stage or symbol frame is a tween.
+     */
+    function hasTweenInRange(sourceTimeline, from, to) {
+        for (var stageFrame = from; stageFrame <= to; stageFrame++) {
+            for (var stageLayer = 0; stageLayer < sourceTimeline.layers.length; stageLayer++) {
+                var layer = sourceTimeline.layers[stageLayer];
+                var frame = layer.frames[stageFrame];
+                var elements = frame ? frame.elements : null;
+                if (!elements || layer.layerType === "mask" || layer.layerType === "masked") continue;
+                if (frame.tweenType && frame.tweenType !== "none") return true;
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    var element = elements[elementIndex];
+                    if ((element.elementType === "instance" || element.instanceType === "symbol") &&
+                        symbolHasTween(element, stageFrame - Number(frame.startFrame || 0), [])) return true;
+                }
+            }
+        }
+        return false;
+    }
+    var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame);
+    if (hasTween && originalPathURI && typeof originalDoc.isModified !== "function") {
+        throw new Error("Animate cannot report unsaved edits; cannot export a tween span safely.");
+    }
+    if (hasTween && originalPathURI) {
+        originalModified = originalDoc.isModified();
+    }
+    var copyURI = null;
+    var copyPlatformPath = null;
+    var copyDoc = null;
+    /**
+     * Closes only the export copy, removes its file, and verifies the source remains active.
+     * @returns Nothing.
+     */
+    function cleanupCopy() {
+        if (copyDoc) {
+            if (FLfile.uriToPlatformPath(copyDoc.pathURI) !== copyPlatformPath) {
+                throw new Error("Refusing to close a document other than the disposable Lottie copy.");
+            }
+            copyDoc.close(false);
+            copyDoc = null;
+        }
+        if (copyURI && FLfile.exists(copyURI)) {
+            FLfile.remove(copyURI);
+            if (FLfile.exists(copyURI)) throw new Error("Could not delete the disposable Lottie copy.");
+        }
+        if (fl.getDocumentDOM() !== originalDoc || originalDoc.pathURI !== originalPathURI ||
+            originalTimeline.currentFrame !== originalFrame ||
+            (originalModified !== null && originalDoc.isModified() !== originalModified)) {
+            throw new Error("Lottie export changed the original document state.");
+        }
+    }
+    if (hasTween && originalPathURI) {
+        if (originalModified === true) {
+            throw new Error("The document has a tween span and unsaved edits; save and run again before exporting Lottie.");
+        }
+        if (typeof FLfile.exists !== "function" || typeof FLfile.remove !== "function" ||
+            typeof FLfile.uriToPlatformPath !== "function" ||
+            typeof doc.saveAsCopy !== "function" || typeof fl.openDocument !== "function") {
+            throw new Error("Animate cannot create a disposable copy for tween export.");
+        }
+        var copySuffix = ".lottie-export-" + new Date().getTime();
+        copyURI = originalPathURI.replace(/\.fla$/i, copySuffix + ".fla");
+        if (copyURI === originalPathURI) copyURI = originalPathURI + copySuffix + ".fla";
+        var copyIndex = 1;
+        while (FLfile.exists(copyURI)) {
+            copyURI = originalPathURI.replace(/\.fla$/i, copySuffix + "-" + copyIndex + ".fla");
+            if (copyURI === originalPathURI) copyURI = originalPathURI + copySuffix + "-" + copyIndex + ".fla";
+            copyIndex++;
+        }
+        copyPlatformPath = FLfile.uriToPlatformPath(copyURI);
+        try {
+            doc.saveAsCopy(copyURI);
+            if (!FLfile.exists(copyURI)) throw new Error("Animate did not create the disposable Lottie copy.");
+            fl.openDocument(copyURI);
+            var openedCopy = fl.getDocumentDOM();
+            if (!openedCopy || FLfile.uriToPlatformPath(openedCopy.pathURI) !== copyPlatformPath) {
+                throw new Error("Animate did not open the disposable Lottie copy.");
+            }
+            copyDoc = openedCopy;
+            doc = copyDoc;
+            targetPathURI = copyDoc.pathURI;
+            timeline = doc.getTimeline();
+            oldFrame = timeline.currentFrame;
+        } catch (copyError) {
+            try {
+                cleanupCopy();
+            } catch (cleanupError) {
+                // Preserve the failure that prevented copy setup.
+            }
+            throw copyError;
+        }
     }
     /**
      * Classifies a non-shape Animate element for the diagnostic output.
@@ -67,7 +241,7 @@
         "META|" +
             encodeURIComponent(platformPath) +
             "|" +
-            encodeURIComponent(doc.name || "Untitled") +
+            encodeURIComponent(originalName || "Untitled") +
             "|" +
             doc.frameRate +
             "|" +
@@ -163,18 +337,12 @@
             return [];
         }
         var symbolTimeline = item.timeline;
-        var first = symbolType === "graphic" ? Number(instance.firstFrame) : 0;
-        var loop = symbolType === "graphic" ? String(instance.loop || "loop") : "loop";
-        var length = symbolTimeline.frameCount || 1;
-        if (!isFinite(first) || first < 0 || (loop !== "loop" && loop !== "play once" && loop !== "single frame")) {
+        var playback = symbolFrame(instance, elapsedFrame, item, symbolTimeline, movieScriptPlans);
+        if (!playback) {
             diag(parentFrame, layerName, "symbol");
             return [];
         }
-        var innerFrame = loop === "loop"
-            ? (first + elapsedFrame) % length
-            : loop === "play once"
-                ? Math.min(first + elapsedFrame, length - 1)
-                : Math.min(first, length - 1);
+        var innerFrame = playback.frame;
         try {
             var itemKey = "$" + item.name;
             if (!enteredSymbolItems[itemKey]) {
@@ -184,11 +352,8 @@
             }
             symbolTimeline = item.timeline;
             if (symbolType === "movie clip") {
-                var playback = movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans);
                 if (playback.kind) {
                     diag(parentFrame, layerName, playback.kind);
-                } else {
-                    innerFrame = playback.frame;
                 }
             }
             var extracted = [];
@@ -357,5 +522,6 @@
         return serialize(output.join("\n"));
     } finally {
         timeline.currentFrame = oldFrame;
+        cleanupCopy();
     }
 })()
