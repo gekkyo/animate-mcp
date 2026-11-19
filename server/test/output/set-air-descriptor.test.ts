@@ -31,10 +31,11 @@ test("patches fields while preserving comments and creates a backup; dry run wri
         const preview = await runSetAirDescriptor({ descriptorPath: path, id: "updated&app", dryRun: true }, deps);
         assert.equal(await readFile(path, "utf8"), original);
         await assert.rejects(readFile(`${path}.bak`));
+        assert.ok("diff" in preview);
         assert.match(String(preview.diff), /updated&amp;app/);
         assert.match(String(preview.diff), /@@ offset \d+ @@/);
         assert.doesNotMatch(String(preview.diff), /To localize the description/);
-        await runSetAirDescriptor({ descriptorPath: path, id: "updated&app", renderMode: "gpu" }, deps);
+        await runSetAirDescriptor({ dryRun: false, descriptorPath: path, id: "updated&app", renderMode: "gpu" }, deps);
         const updated = await readFile(path, "utf8");
         assert.equal(await readFile(`${path}.bak`, "utf8"), original);
         assert.match(updated, /<!--/);
@@ -54,7 +55,10 @@ test("deletes optional fields and rejects invalid values and ambiguous input", a
             "<versionNumber>1.0</versionNumber>\n    <versionLabel/>",
         );
         await writeFile(path, sample);
-        await assert.rejects(runSetAirDescriptor({ descriptorPath: path, id: null }, deps), /cannot be deleted/);
+        await assert.rejects(
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, id: null }, deps),
+            /cannot be deleted/,
+        );
         await assert.rejects(
             runSetAirDescriptor(
                 { descriptorPath: path, renderMode: "bad" } as unknown as Parameters<typeof runSetAirDescriptor>[0],
@@ -63,12 +67,15 @@ test("deletes optional fields and rejects invalid values and ambiguous input", a
             /renderMode must be/,
         );
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, document: "desktop.fla", fullScreen: true }, deps),
+            runSetAirDescriptor(
+                { dryRun: false, descriptorPath: path, document: "desktop.fla", fullScreen: true },
+                deps,
+            ),
             /not both/,
         );
-        await runSetAirDescriptor({ descriptorPath: path, versionLabel: "Release" }, deps);
+        await runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: "Release" }, deps);
         assert.match(await readFile(path, "utf8"), /<versionLabel>Release<\/versionLabel>/);
-        await runSetAirDescriptor({ descriptorPath: path, versionLabel: null }, deps);
+        await runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: null }, deps);
         assert.doesNotMatch(await readFile(path, "utf8"), /<versionLabel>/);
     } finally {
         await rm(dir, { recursive: true, force: true });
@@ -84,13 +91,19 @@ test("updates self-closing target elements and refuses whole-list replacement ov
             "<icon/>",
         );
         await writeFile(path, xml);
-        await runSetAirDescriptor({ descriptorPath: path, icon: { image128x128: "icon/new.png" } }, deps);
+        await runSetAirDescriptor(
+            { dryRun: false, descriptorPath: path, icon: { image128x128: "icon/new.png" } },
+            deps,
+        );
         assert.match(await readFile(path, "utf8"), /<icon>\s*<image128x128>icon\/new\.png<\/image128x128>\s*<\/icon>/);
 
         const commented = (await readFile(path, "utf8")).replace("<icon>", "<icon><!-- keep this note -->");
         await writeFile(path, commented);
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, icon: { image128x128: "icon/other.png" } }, deps),
+            runSetAirDescriptor(
+                { dryRun: false, descriptorPath: path, icon: { image128x128: "icon/other.png" } },
+                deps,
+            ),
             /contains comments or CDATA/,
         );
     } finally {
@@ -108,7 +121,7 @@ test("rejects deletion of icon/extensions containing comments or CDATA", async (
         );
         await writeFile(path, xml);
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, icon: null }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, icon: null }, deps),
             /contains comments or CDATA/,
         );
         await writeFile(
@@ -116,7 +129,7 @@ test("rejects deletion of icon/extensions containing comments or CDATA", async (
             xml.replace("</application>", "<extensions><![CDATA[retain]]></extensions></application>"),
         );
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, extensions: null }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, extensions: null }, deps),
             /contains comments or CDATA/,
         );
     } finally {
@@ -146,18 +159,18 @@ test("creates missing platform additions and validates icon locations", async ()
     try {
         const path = join(dir, "desktop-app.xml");
         await writeFile(path, await readFile("server/test/fixtures/air/desktop-app.xml"));
-        await runSetAirDescriptor({ descriptorPath: path, manifestAdditions: "<manifest/>" }, deps);
+        await runSetAirDescriptor({ dryRun: false, descriptorPath: path, manifestAdditions: "<manifest/>" }, deps);
         const updated = await readFile(path, "utf8");
         assert.match(
             updated,
             /<android><manifestAdditions><!\[CDATA\[<manifest\/>\]\]><\/manifestAdditions><\/android>/,
         );
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, icon: { image36x36: "../outside.png" } }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, icon: { image36x36: "../outside.png" } }, deps),
             /inside the descriptor folder/,
         );
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: join(dir, "missing-app.xml"), id: "test" }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: join(dir, "missing-app.xml"), id: "test" }, deps),
             /not found at .*missing-app\.xml.*may create it during Publish \(unverified\)/,
         );
     } finally {
@@ -178,7 +191,7 @@ test("rejects icon paths that escape through a symlink", async () => {
         await symlink(outsideIcon, join(iconDir, "escape.png"));
 
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, icon: { image36x36: "icon/escape.png" } }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, icon: { image36x36: "icon/escape.png" } }, deps),
             /inside the descriptor folder/,
         );
     } finally {
@@ -196,6 +209,7 @@ test("handles prefixed namespaces and self-closing platform and window elements"
         );
         await runSetAirDescriptor(
             {
+                dryRun: false,
                 descriptorPath: path,
                 renderMode: "gpu",
                 aspectRatio: "portrait",
@@ -226,6 +240,7 @@ test("handles prefixed namespaces and self-closing platform and window elements"
         );
         await runSetAirDescriptor(
             {
+                dryRun: false,
                 descriptorPath: absentPath,
                 icon: { image1024x1024: "icon/large.png" },
                 extensions: ["com.example.extension"],
@@ -260,9 +275,13 @@ test("serializes concurrent edits and accepts AIR 51.3 icon sizes", async () => 
         const path = join(dir, "concurrent-app.xml");
         await writeFile(path, await readFile("server/test/fixtures/air/desktop-app.xml"));
         await Promise.all([
-            runSetAirDescriptor({ descriptorPath: path, versionLabel: "Concurrent" }, deps),
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: "Concurrent" }, deps),
             runSetAirDescriptor(
-                { descriptorPath: path, icon: { image320x320: "icon/medium.png", image1024x1024: "icon/large.png" } },
+                {
+                    dryRun: false,
+                    descriptorPath: path,
+                    icon: { image320x320: "icon/medium.png", image1024x1024: "icon/large.png" },
+                },
                 deps,
             ),
         ]);
@@ -272,7 +291,10 @@ test("serializes concurrent edits and accepts AIR 51.3 icon sizes", async () => 
         assert.match(updated, /<image1024x1024>icon\/large\.png<\/image1024x1024>/);
         assert.notEqual(await readFile(`${path}.bak`, "utf8"), updated);
         await assert.rejects(
-            runSetAirDescriptor({ descriptorPath: path, icon: { image64x64: "icon/unsupported.png" } }, deps),
+            runSetAirDescriptor(
+                { dryRun: false, descriptorPath: path, icon: { image64x64: "icon/unsupported.png" } },
+                deps,
+            ),
             /Invalid AIR icon size name/,
         );
     } finally {
@@ -294,6 +316,7 @@ test("supports document resolution, cross-platform notes, icons, and extensions"
         });
         const result = await runSetAirDescriptor(
             {
+                dryRun: false,
                 document: "desktop.fla",
                 InfoAdditions: "<plist/>",
                 manifestAdditions: "<manifest/>",

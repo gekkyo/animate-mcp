@@ -7,6 +7,18 @@ import { test } from "node:test";
 
 const root = process.cwd();
 
+declare module "../../verification/smoke/lib/smoke-lib.mjs" {
+    function createSavedAs3Document(
+        runJsfl: (args: { code: string }) => Promise<unknown>,
+        fileUri: string,
+        actionScript: string,
+    ): Promise<{ name: string; pathURI: string }>;
+    function createSavedHtmlCanvasDocument(
+        runJsfl: (args: { code: string }) => Promise<unknown>,
+        fileUri: string,
+    ): Promise<{ name: string; pathURI: string }>;
+}
+
 test("smoke-run uses the production-wrapped handler for --entrances steps", () => {
     const source = readFileSync(join(root, "server/verification/smoke/scenarios/smoke-run.mjs"), "utf8");
     assert.match(source, /const result = await handler\(args\);/);

@@ -132,7 +132,7 @@ test("every JSFL @requires target exists and the complete dependency graph is ac
     const entries = await listJsflEntries(JSFL_ROOT);
     const sources = new Map(
         await Promise.all(
-            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")]),
+            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")] as const),
         ),
     );
     const graph = new Map([...sources].map(([entry, source]) => [entry, parseRequires(source)]));
@@ -171,7 +171,7 @@ test("each JSFL entry calls only functions defined in its dependency closure or 
     const entries = await listJsflEntries(JSFL_ROOT);
     const sources = new Map(
         await Promise.all(
-            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")]),
+            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")] as const),
         ),
     );
 
@@ -211,7 +211,7 @@ test("bundle expands transitive dependencies in stable topological order", async
     const allNames = resolveBundleNames(entries);
     const sourceByName = new Map(
         await Promise.all(
-            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")]),
+            entries.map(async (entry) => [entry, await readFile(join(JSFL_ROOT, `${entry}.jsfl`), "utf8")] as const),
         ),
     );
 

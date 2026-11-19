@@ -27,7 +27,7 @@ test("reads the whitelisted AIR descriptor fields without Animate", async () => 
         for (const platform of ["desktop", "android", "ios"]) {
             const path = join(dir, `${platform}-app.xml`);
             await writeFile(path, await readFile(`server/test/fixtures/air/${platform}-app.xml`));
-            const result = await runGetAirDescriptor({ descriptorPath: path }, deps);
+            const result: Record<string, unknown> = await runGetAirDescriptor({ descriptorPath: path }, deps);
             assert.equal(result.id, expectedIds[platform as keyof typeof expectedIds]);
             assert.equal(result.filename, platform);
             assert.equal(result.versionNumber, "1.0");

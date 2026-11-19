@@ -1,6 +1,6 @@
 # Coding standards
 
-Biome enforces formatting and basic style; ESLint enforces JSDoc for TypeScript, MJS and JSFL (`npm run lint` runs both). Each JSFL file must parse on its own: shared files hold top-level functions that take `timeline`, `document` or `ctx` as parameters, and only entry files open and close an IIFE. These cover what the checks cannot.
+`npm run lint` runs Biome for formatting and basic style, TypeScript type checks for server source and tests, and ESLint for JSDoc in TypeScript, MJS and JSFL. Each JSFL file must parse on its own: shared files hold top-level functions that take `timeline`, `document` or `ctx` as parameters, and only entry files open and close an IIFE. These cover what the checks cannot.
 
 - **Type safety**: use typed shared helpers (e.g. `runPublish`) rather than `as never` casts or calling another tool's `run` with fake arguments; ESLint rejects `as never` except for documented, line-scoped SDK type-erasure boundaries.
 - **One source for a helper**: extract duplicated path guards or similar utilities instead of copying them between tools. The same holds inside one JSFL entry: a guard, scan or diagnostic that needs the same computation as extraction (symbol type, matrix check, loop/play frame) calls the extraction's helper rather than re-implementing it. A guard that refuses or skips (e.g. the unsaved-edit refusal) uses the same predicate helper as the action it guards.

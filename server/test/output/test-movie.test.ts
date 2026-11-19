@@ -136,6 +136,7 @@ test("test_movie returns a marker that appears on a later poll and uses the last
     }
     assert.equal(settled, true, "mock timers did not settle test_movie polling");
     const result = await pending;
+    assert.ok("structuredContent" in result);
     assert.deepEqual(
         calls.map(({ vars }) => vars.__testMovieAction),
         ["activate", "launch", "read", "read", "read"],
@@ -174,7 +175,9 @@ test("test_movie returns the full output when the Output panel prefix changes", 
         t.mock.timers.runAll();
     }
     assert.equal(settled, true, "mock timers did not settle test_movie polling after a panel reset");
-    assert.equal((await pending).structuredContent?.runtimeOutput, "new panel output");
+    const result = await pending;
+    assert.ok("structuredContent" in result);
+    assert.equal(result.structuredContent?.runtimeOutput, "new panel output");
 });
 
 test("test_movie returns an empty runtime delta after the poll cap and final grace snapshot", async (t) => {
@@ -199,6 +202,7 @@ test("test_movie returns an empty runtime delta after the poll cap and final gra
     }
     assert.equal(settled, true, "mock timers did not settle test_movie polling at the cap");
     const result = await pending;
+    assert.ok("structuredContent" in result);
     assert.equal(snapshotTimes[0], 3_000);
     assert.equal(snapshotTimes.at(-1), 9_000);
     assert.equal(snapshotTimes.length, 10);
@@ -224,6 +228,7 @@ test("test_movie recovers output arriving during the final Player startup grace"
     }
     assert.equal(settled, true, "mock timers did not settle final Player startup grace");
     const result = await pending;
+    assert.ok("structuredContent" in result);
     assert.equal(result.structuredContent?.runtimeOutput, "\nREADME_TEST_MOVIE_OK");
 });
 

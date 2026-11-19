@@ -77,7 +77,7 @@ function setup(initial: FakeDocument[] = [], files: Record<string, "valid" | "in
             if (!handler) {
                 throw new Error("open_document handler was not registered");
             }
-            return (handler as unknown as (input: Record<string, unknown>) => Promise<unknown>)(input);
+            return (handler as unknown as (input: Record<string, unknown>) => ReturnType<ToolCallback>)(input);
         },
         active: () => activeDocument,
         openCalls: () => openCalls,

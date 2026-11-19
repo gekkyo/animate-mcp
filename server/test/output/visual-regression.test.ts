@@ -34,7 +34,7 @@ async function fixture() {
     const captureDir = join(home, ".animate-mcp", "captures", "doc");
     await mkdir(captureDir, { recursive: true });
     let captures: Array<{ frame: number; width: number; height: number; bytes: Buffer }> = [];
-    let documentURI: string | undefined = "file:///projects/doc.fla";
+    let documentURI: string | Array<string | undefined> | undefined = "file:///projects/doc.fla";
     let failure: Error | undefined;
     const calls: { entry: string; vars: Record<string, unknown> }[] = [];
     const deps: ToolDeps = {

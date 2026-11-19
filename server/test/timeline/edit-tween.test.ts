@@ -90,7 +90,7 @@ test("edit_tween rejects invalid shape tween settings and invalid keyframe range
             [1, 2, "existing keyframe"],
             [3, 3, "from must be less than to"],
             [4, 1, "from must be less than to"],
-        ]) {
+        ] as const) {
             const invalid = await editTween(client, 0, [{ op: "createShapeTween", layer: "a/b", from, to }]);
             assert.match(
                 (invalid.structuredContent as { failed: { error: string } }).failed.error,
@@ -108,11 +108,12 @@ test("edit_tween rejects non-shape keyframes and existing tween spans for shape 
         assert.match((nonShape.structuredContent as { failed: { error: string } }).failed.error, /only raw shapes/);
     });
 
-    for (const env of [
+    const environments: Record<string, string>[] = [
         { FAKE_SHAPE_TWEEN: "1", FAKE_SHAPE_TWEEN_GROUP: "2" },
         { FAKE_SHAPE_TWEEN: "1", FAKE_SHAPE_TWEEN_DRAWING: "2" },
         { FAKE_SHAPE_TWEEN: "1", FAKE_SHAPE_TWEEN_EMPTY: "2" },
-    ]) {
+    ];
+    for (const env of environments) {
         await withServer(env, async (client) => {
             const invalid = await editTween(client, 0, [{ op: "createShapeTween", layer: "a/b", from: 1, to: 3 }]);
             assert.match((invalid.structuredContent as { failed: { error: string } }).failed.error, /raw shapes/);

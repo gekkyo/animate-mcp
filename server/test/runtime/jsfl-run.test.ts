@@ -35,6 +35,7 @@ test("invalid JSFL results become tool failures naming the entry", async () => {
 
     const result = await invokeToolDefinition(getDocumentInfoTool, {}, deps, {} as ToolExtra);
 
+    assert.ok("isError" in result);
     assert.equal(result.isError, true);
     assert.match(
         result.content[0].type === "text" ? result.content[0].text : "",

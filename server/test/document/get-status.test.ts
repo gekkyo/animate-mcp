@@ -28,7 +28,7 @@ function setup(result: unknown, error?: Error) {
         calls: fake.calls,
         call: () => {
             assert.ok(handler, "get_status handler was registered");
-            return handler({});
+            return handler({} as Parameters<ToolCallback>[0]);
         },
     };
 }

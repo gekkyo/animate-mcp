@@ -71,7 +71,9 @@ function prepareInputs(value: unknown, tempDir: string, tool: string, role = "")
             writeFileSync(restored, "");
         } else if (/\.png$/i.test(restored)) {
             const pixel = role === "after" ? [255, 0, 0, 255] : [0, 0, 0, 255];
-            writeFileSync(restored, PNG.sync.write({ width: 1, height: 1, data: Buffer.from(pixel) }));
+            const png = new PNG({ width: 1, height: 1 });
+            png.data.set(pixel);
+            writeFileSync(restored, PNG.sync.write(png));
         } else {
             writeFileSync(restored, "");
         }
@@ -173,6 +175,7 @@ test("fake tool results remain compatible with recorded real Animate shapes", { 
                         );
                     }
                     const toolArgs = restorePaths(replayArguments(fixture.tool, args), tempDir);
+                    assert.ok(toolArgs && typeof toolArgs === "object" && !Array.isArray(toolArgs));
                     if (fixture.tool === "apply_scripts") {
                         const metadataResult = await client.callTool({
                             name: "search_tools",
@@ -192,7 +195,10 @@ test("fake tool results remain compatible with recorded real Animate shapes", { 
                     }
                     const result =
                         fixture.tool === "run_jsfl"
-                            ? await client.callTool({ name: fixture.tool, arguments: toolArgs })
+                            ? await client.callTool({
+                                  name: fixture.tool,
+                                  arguments: toolArgs as Record<string, unknown>,
+                              })
                             : await (async () => {
                                   const metadataResult = await client.callTool({
                                       name: "search_tools",

@@ -237,13 +237,14 @@ test("preflight checks AIR descriptors, icons, and target-specific assets", asyn
         };
         const { deps } = fakeDeps(info, { ...fixture.audit, document: info.name, findings: [] });
         const result = await runPreflightPublish(undefined, deps);
+        assert.ok("air" in result.checks && result.checks.air, name);
         assert.equal(result.checks.air.target.target, target, name);
         assert.equal(result.checks.air.icons.status, iconStatus, name);
         if (target === "ios") {
-            assert.equal(result.checks.air.iosAssetsCar.status, targetStatus, name);
+            assert.equal(result.checks.air.iosAssetsCar?.status, targetStatus, name);
         }
         if (target === "android") {
-            assert.equal(result.checks.air.androidAdaptiveIcon.status, targetStatus, name);
+            assert.equal(result.checks.air.androidAdaptiveIcon?.status, targetStatus, name);
         }
         if (name === "missing-descriptor") {
             assert.equal(result.checks.air.descriptor.status, "unchecked");
@@ -264,7 +265,7 @@ test("preflight checks AIR descriptors, icons, and target-specific assets", asyn
             assert.equal(result.checks.air.descriptor.status, "pass");
             assert.equal(result.checks.air.identity.status, "fail");
             assert.equal(result.checks.air.icons.status, "unchecked");
-            assert.equal(result.checks.air.androidAdaptiveIcon.status, "warning");
+            assert.equal(result.checks.air.androidAdaptiveIcon?.status, "warning");
         }
         if (name === "desktop") {
             assert.equal(result.checks.air.descriptor.status, "pass");

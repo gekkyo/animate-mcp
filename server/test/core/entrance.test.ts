@@ -99,7 +99,12 @@ test("entrances dispatch real tools, preserve image content and enforce routing 
                 arguments: { name: "capture_frame", arguments: { frame: 1 } },
             });
             assert.equal(image.isError, undefined, text(image));
-            assert.ok(image.content.some((part) => part.type === "image"));
+            assert.ok(Array.isArray(image.content));
+            assert.ok(
+                image.content.some(
+                    (part: unknown) => part && typeof part === "object" && "type" in part && part.type === "image",
+                ),
+            );
 
             for (const tool of ["execute_readonly", "execute_write"]) {
                 const logPath = join(tempDir, "log");
