@@ -10,6 +10,7 @@ import { PNG } from "pngjs";
 import { isAnimateRunning } from "../../../dist/runtime/animate-launcher.js";
 import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
 import { registerExportLottie } from "../../../dist/tools/lottie/export-lottie.js";
+import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
 import { closeDocumentByPath, compareLottieFrames, createSavedAs3Document, toolHandler } from "../lib/smoke-lib.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -28,6 +29,7 @@ const renderedDir = join(outputDir, "lottie-png");
 const differenceDir = join(outputDir, "difference-png");
 const logPath = join(outputDir, "smoke.log");
 const callsPath = join(outputDir, "mcp-calls.jsonl");
+const tweenDir = join(outputDir, "tween");
 
 /** Returns the text of the first tool response item.
  * @param result Tool response.
@@ -352,11 +354,13 @@ async function inspectSymbolPlayback(runJsfl, pathURI) {
 /** Captures each frame with Animate's PNG exporter into the evidence directory.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
- * @returns Paths to all twelve captured PNG files.
+ * @param frameCount Number of frames to capture from frame 0.
+ * @param directory Evidence directory for the PNG files.
+ * @returns Paths to all captured PNG files.
  */
-async function captureAnimateFrames(runJsfl, pathURI) {
-    const framePaths = Array.from({ length: FRAME_COUNT }, (_, frame) =>
-        join(animatePngDir, `frame-${String(frame).padStart(2, "0")}.png`),
+async function captureAnimateFrames(runJsfl, pathURI, frameCount = FRAME_COUNT, directory = animatePngDir) {
+    const framePaths = Array.from({ length: frameCount }, (_, frame) =>
+        join(directory, `frame-${String(frame).padStart(2, "0")}.png`),
     );
     const uris = framePaths.map((path) => pathToFileURL(path).href);
     const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before Lottie PNG capture"); var timeline = doc.getTimeline(), oldFrame = timeline.currentFrame, uris = ${JSON.stringify(uris)}; try { for (var frame = 0; frame < uris.length; frame++) { timeline.currentFrame = frame; if (!doc.exportPNG(uris[frame], true, true) || !FLfile.exists(uris[frame])) throw new Error("Animate PNG export failed at frame " + frame); } return uris.join("\\n"); } finally { timeline.currentFrame = oldFrame; } })()`;
@@ -1004,16 +1008,15 @@ async function compareOpenGraphRender(runJsfl, pathURI, animation, playerBytes, 
     }
 }
 
-/** Renders the exported animation offline and compares all frames.
+/** Loads an exported animation into the pinned lottie-web player in an offline headless Chrome page.
  * @param animation Lottie JSON document.
  * @param playerBytes Pinned local lottie-web bundle.
  * @param browserPath Local Chrome executable.
- * @param animateFrames Animate reference PNG paths.
- * @returns Per-frame comparison records and player metadata.
+ * @param use Callback receiving the loaded page and the player's reported version.
+ * @returns The callback's result, after the browser is closed.
  */
-async function renderAndCompare(animation, playerBytes, browserPath, animateFrames) {
+async function withLottiePlayer(animation, playerBytes, browserPath, use) {
     let browser;
-    const frames = [];
     try {
         browser = await chromium.launch({ headless: true, executablePath: browserPath });
         const page = await browser.newPage({
@@ -1060,17 +1063,41 @@ async function renderAndCompare(animation, playerBytes, browserPath, animateFram
         assert.equal(loadStatus, "loaded", `lottie-web load failed: ${loadStatus}`);
         // unverified: the pinned SHA-256 is the version guard; lottie.version is only recorded as the bundle reports it.
         const playerVersion = (await page.evaluate(() => globalThis.lottie.version)) ?? PLAYER_VERSION;
+        return await use(page, playerVersion);
+    } finally {
+        await browser?.close();
+    }
+}
+
+/** Renders one frame of the loaded animation.
+ * @param page Page returned by withLottiePlayer.
+ * @param frame Zero-based animation frame.
+ * @returns Decoded PNG of the stage.
+ */
+async function renderLottieFrame(page, frame) {
+    await page.evaluate((index) => globalThis.__lottie.goToAndStop(index, true), frame);
+    return PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
+}
+
+/** Renders the exported animation offline and compares all frames.
+ * @param animation Lottie JSON document.
+ * @param playerBytes Pinned local lottie-web bundle.
+ * @param browserPath Local Chrome executable.
+ * @param animateFrames Animate reference PNG paths.
+ * @returns Per-frame comparison records and player metadata.
+ */
+async function renderAndCompare(animation, playerBytes, browserPath, animateFrames) {
+    const frames = [];
+    return withLottiePlayer(animation, playerBytes, browserPath, async (page, playerVersion) => {
         await writeFile(
             join(outputDir, "player.json"),
             `${JSON.stringify({ pinnedVersion: PLAYER_VERSION, reportedVersion: playerVersion, sha256: PLAYER_SHA256 }, null, 2)}\n`,
         );
-
         for (let frame = 0; frame < FRAME_COUNT; frame++) {
             const frameName = `frame-${String(frame).padStart(2, "0")}.png`;
             const renderedPath = join(renderedDir, frameName);
             const differencePath = join(differenceDir, frameName);
-            await page.evaluate((index) => globalThis.__lottie.goToAndStop(index, true), frame);
-            const rendered = PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
+            const rendered = await renderLottieFrame(page, frame);
             await writeFile(renderedPath, PNG.sync.write(rendered));
             const expected = PNG.sync.read(await readFile(animateFrames[frame]));
             const comparison = compareLottieFrames(expected, rendered);
@@ -1094,9 +1121,7 @@ async function renderAndCompare(animation, playerBytes, browserPath, animateFram
             }
         }
         return { frames, playerVersion };
-    } finally {
-        await browser?.close();
-    }
+    });
 }
 
 await mkdir(join(REPOSITORY, "verification-runs"), { recursive: true });
@@ -1106,6 +1131,7 @@ await writeFile(logPath, "");
 await writeFile(callsPath, "");
 
 let document;
+let tweenDocument;
 let browserMetadata;
 let renderResult;
 let failure;
@@ -1413,6 +1439,31 @@ try {
         join(outputDir, "stroke-join-comparison.json"),
         `${JSON.stringify(strokeBand.joinCorners, null, 2)}\n`,
     );
+
+    // Classic tweens live in their own document so the persistent fixtures above cannot appear in the comparison.
+    await Promise.all([
+        mkdir(join(tweenDir, "animate-png"), { recursive: true }),
+        mkdir(join(tweenDir, "lottie"), { recursive: true }),
+    ]);
+    tweenDocument = await createSavedAs3Document(
+        runJsfl,
+        pathToFileURL(join(tweenDir, "lottie-tween-smoke.fla")).href,
+        "",
+    );
+    await runTweenComparison({
+        pathURI: tweenDocument.pathURI,
+        tweenDir,
+        logPath,
+        stage: { width: WIDTH, height: HEIGHT, frameRate: FRAME_RATE },
+        browserMetadata,
+        runValue: (code, operation) => runValue(runJsfl, code, operation),
+        runExportLottie,
+        requireToolSuccess,
+        toolMessage,
+        captureAnimateFrames: (pathURI, count, directory) => captureAnimateFrames(runJsfl, pathURI, count, directory),
+        withLottiePlayer,
+        renderLottieFrame,
+    });
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
@@ -1420,20 +1471,23 @@ try {
     }
     console.error(`Lottie render smoke failed: ${error?.stack ?? error}`);
 } finally {
-    if (document) {
-        try {
-            await closeDocumentByPath(runJsfl ?? toolHandler(registerRunJsfl), document.pathURI);
-        } catch (error) {
-            cleanupError = error;
-            console.error(
-                `Disposable document cleanup failed for exact path ${document.pathURI}: ${error?.stack ?? error}`,
-            );
+    for (const owned of [tweenDocument, document]) {
+        if (owned) {
+            try {
+                await closeDocumentByPath(runJsfl ?? toolHandler(registerRunJsfl), owned.pathURI);
+            } catch (error) {
+                cleanupError ??= error;
+                console.error(
+                    `Disposable document cleanup failed for exact path ${owned.pathURI}: ${error?.stack ?? error}`,
+                );
+            }
         }
     }
     const summary = {
         status: failure || cleanupError ? "fail" : "pass",
         outputDir,
         documentPathURI: document?.pathURI ?? null,
+        tweenDocumentPathURI: tweenDocument?.pathURI ?? null,
         player: browserMetadata
             ? { version: PLAYER_VERSION, sha256: browserMetadata.sha256, path: browserMetadata.playerPath }
             : null,

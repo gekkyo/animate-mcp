@@ -1,4 +1,4 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind; S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
 
 export type ExportShape = {
@@ -19,7 +19,7 @@ export type ExportShape = {
     outTangents: [number, number][];
 };
 export type ExportFrame = Record<string, ExportShape | undefined>;
-export type LottieDiagnostic = { frame: number; layer: string; kind: string };
+export type LottieDiagnostic = { frame: number; layer: string; kind: string; reason?: string };
 
 /**
  * Returns the relative Lottie tangent from a vertex toward a quadratic control point.
@@ -150,8 +150,8 @@ export function parseExtraction(
             throw new Error("Animate returned a row outside the requested frame range.");
         }
         if (rowType === "D") {
-            const [, , rawLayer, kind] = fields;
-            if (!kind) {
+            const [, , rawLayer, kind, reason] = fields;
+            if (fields.length !== 5 || !kind || (kind === "tween-baked" && !reason)) {
                 throw new Error(`Animate returned an invalid diagnostic at frame ${absoluteFrame + 1}.`);
             }
             let layer: string;
@@ -160,7 +160,7 @@ export function parseExtraction(
             } catch {
                 throw new Error("Animate returned invalid encoded layer metadata.");
             }
-            diagnostics.push({ frame: absoluteFrame + 1, layer, kind });
+            diagnostics.push({ frame: absoluteFrame + 1, layer, kind, ...(reason ? { reason } : {}) });
         } else if (rowType === "S") {
             const [
                 ,

@@ -30,6 +30,19 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.allowUnsaved Whether a no-path document is permitted.
  * @param options.startFrame First exported frame, 1-based.
  * @param options.endFrame Last exported frame, 1-based.
+ * @param options.tweenSpan Classic tween on the first stage symbol layer: frames start..end-1 read the start matrix
+ *   until Animate converts them; the copy's convertToKeyframes then yields one matrix per frame, like real Animate.
+ * @param options.tweenSpan.start First zero-based span frame.
+ * @param options.tweenSpan.end Zero-based end keyframe.
+ * @param options.tweenSpan.matrices Matrix per frame from start to end, inclusive.
+ * @param options.tweenSpan.startColorMode Optional color effect on the start keyframe's instance.
+ * @param options.symbols[].innerSpan Whether all but the last inner frame form one Classic span
+ *   (converted to per-frame keyframes by editing the symbol and calling convertToKeyframes).
+ * @param options.convertFails How the copy's convertToKeyframes fails.
+ * @param options.copyDir Platform path the tool passes for the disposable copy.
+ * @param options.docClass AS3 document class.
+ * @param options.as3SourcePath AS3 source path.
+ * @param options.bakedFirstFrames Graphic firstFrame values returned by Animate after conversion.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
 export async function runExportLottieJsfl(options: {
@@ -71,6 +84,17 @@ export async function runExportLottieJsfl(options: {
     allowUnsaved?: boolean;
     startFrame?: number;
     endFrame?: number;
+    tweenSpan?: {
+        start: number;
+        end: number;
+        matrices: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
+        startColorMode?: string;
+    };
+    convertFails?: "throw" | "noop";
+    copyDir?: string;
+    docClass?: string;
+    as3SourcePath?: string;
+    bakedFirstFrames?: number[];
     symbols?: {
         name: string;
         itemType?: string;
@@ -92,6 +116,7 @@ export async function runExportLottieJsfl(options: {
         labelTypes?: Record<number, string>;
         innerLayerType?: string;
         innerTween?: boolean;
+        innerSpan?: boolean;
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -101,6 +126,8 @@ export async function runExportLottieJsfl(options: {
     }[];
 }) {
     const source = bundle("lottie/export-lottie");
+    // [layer index (-1 for a symbol timeline), from, to] for every convertToKeyframes call.
+    const convertCalls: number[][] = [];
     const points =
         options.shapePoints ??
         ([
@@ -326,12 +353,30 @@ export async function runExportLottieJsfl(options: {
                     return { elementType: "shape", contours: [{ interior: false }, contour] };
                 }),
             }));
+            if (symbol.innerSpan) {
+                frames.forEach((frame, frameIndex) => {
+                    const inSpan = frameIndex < frames.length - 1;
+                    Object.assign(frame, {
+                        startFrame: inSpan ? 0 : frameIndex,
+                        duration: inSpan ? frames.length - 1 : 1,
+                        tweenType: inSpan ? "motion" : "none",
+                    });
+                });
+            }
             const item = {
                 name: symbol.name,
                 itemType: symbol.itemType ?? "graphic",
                 timeline: {
                     frameCount: frames.length,
+                    currentLayer: 0,
                     layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
+                    // Like real Animate (probe): converted frames become keyframes that still read "motion".
+                    convertToKeyframes: (from: number, to: number) => {
+                        convertCalls.push([-1, from, to]);
+                        for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                            Object.assign(frames[frameIndex], { startFrame: frameIndex, duration: 1 });
+                        }
+                    },
                 },
             };
             return [symbol.name, item] as const;
@@ -360,7 +405,11 @@ export async function runExportLottieJsfl(options: {
     }));
     const symbolFrameCount =
         options.parentFrameCount ?? Math.max(2, ...stageSymbols.map((symbol) => symbol.contents?.length ?? 1));
-    let layers: { name: string; layerType: string; frames: { startFrame?: number; elements: unknown[] }[] }[];
+    let layers: {
+        name: string;
+        layerType: string;
+        frames: { startFrame?: number; duration?: number; tweenType?: string; elements: unknown[] }[];
+    }[];
     if (options.sameLayerSymbolShape) {
         layers = [
             {
@@ -393,6 +442,26 @@ export async function runExportLottieJsfl(options: {
     } else {
         layers = [{ name: "Shapes", layerType: "normal", frames }];
     }
+    const span = options.tweenSpan;
+    if (span) {
+        // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.
+        const instance = symbolInstances[0];
+        for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
+            const inSpan = frameIndex < span.end;
+            layers[0].frames[frameIndex] = {
+                startFrame: inSpan ? span.start : span.end,
+                duration: inSpan ? span.end - span.start : 1,
+                tweenType: inSpan ? "motion" : "none",
+                elements: [
+                    {
+                        ...instance,
+                        matrix: span.matrices[inSpan ? 0 : span.end - span.start],
+                        colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
+                    },
+                ],
+            };
+        }
+    }
     const timeline = {
         currentLayer: 0,
         layers,
@@ -407,6 +476,8 @@ export async function runExportLottieJsfl(options: {
     let modifiedCallCount = 0;
     const doc = {
         pathURI: options.pathURI ?? "file:///movie.fla",
+        docClass: options.docClass,
+        as3SourcePath: options.as3SourcePath,
         name: "movie.fla",
         frameRate: 24,
         width: 100,
@@ -451,6 +522,34 @@ export async function runExportLottieJsfl(options: {
             set currentFrame(value: number) {
                 copyFrame = value;
             },
+            // Like real Animate (probe): every converted frame becomes a keyframe that still reads "motion".
+            convertToKeyframes: (from: number, to: number) => {
+                convertCalls.push([copyTimeline.currentLayer, from, to]);
+                if (options.convertFails === "throw") {
+                    throw new Error("fixture conversion failed");
+                }
+                if (!span || options.convertFails === "noop") {
+                    return;
+                }
+                const copyFrames = copyLayers[copyTimeline.currentLayer].frames;
+                for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                    copyFrames[frameIndex] = {
+                        ...copyFrames[frameIndex],
+                        startFrame: frameIndex,
+                        duration: 1,
+                        tweenType: "motion",
+                        elements: [
+                            {
+                                ...copyFrames[frameIndex].elements[0],
+                                matrix: span.matrices[frameIndex - span.start],
+                                ...(options.bakedFirstFrames
+                                    ? { firstFrame: options.bakedFirstFrames[frameIndex - span.start] }
+                                    : {}),
+                            },
+                        ],
+                    };
+                }
+            },
         };
         copyDoc = {
             ...doc,
@@ -476,6 +575,7 @@ export async function runExportLottieJsfl(options: {
         },
         FLfile: {
             uriToPlatformPath: (pathURI: string) => (pathURI ? `/tmp/${pathURI.split("/").at(-1)}` : ""),
+            platformPathToURI: (platformPath: string) => `file://${platformPath}`,
             exists: (pathURI: string) => {
                 if (options.cleanupError && copyEvents.includes(`open:${copyPathURI}`)) {
                     throw new Error("cleanup failure");
@@ -493,6 +593,7 @@ export async function runExportLottieJsfl(options: {
         __allowUnsaved: options.allowUnsaved ?? false,
         __startFrame: options.startFrame ?? null,
         __endFrame: options.endFrame ?? null,
+        __copyDir: options.copyDir ?? "/var/tmp",
     });
     let result: unknown;
     let error: unknown;
@@ -509,6 +610,7 @@ export async function runExportLottieJsfl(options: {
         editedItems,
         originalDoc: doc,
         copyEvents,
+        convertCalls,
         activeDoc: () => activeDoc,
         modifiedCallCount: () => modifiedCallCount,
     };

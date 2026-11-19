@@ -1,6 +1,6 @@
 # Lottie export diagnostics
 
-Diagnostics are returned as `{ frame, layer, kind }`. Frame numbers are 1-based. A diagnostic means the affected content was omitted or could not be represented; it does not fail the entire export.
+Diagnostics are returned as `{ frame, layer, kind }`, plus a `reason` for kinds that have one. Frame numbers are 1-based. A diagnostic means the affected content was omitted or could not be represented, except `tween-baked`, which is informational; no diagnostic fails the entire export.
 
 ## Fixed diagnostic kinds
 
@@ -23,7 +23,8 @@ Diagnostics are returned as `{ frame, layer, kind }`. Frame numbers are 1-based.
 | `nested-symbol` | An instance's effective `symbolType` is unsupported (such as Button), or its library item has no timeline, at any depth. |
 | `frame-script` | An exported main-timeline keyframe has a non-blank script (ignored), or any keyframe script in a MovieClip has an unsupported statement/target or a script-jump cycle; the whole MovieClip falls back to simple looping. |
 | `mask` | A stage or symbol timeline layer is a mask or masked layer. |
-| `tween` | A stage or symbol timeline frame is part of a tween. |
+| `tween` | A stage or symbol timeline frame is part of a tween that is not exported: a Shape or Motion tween (baking is `(planned)`), a Classic span with a color effect on either endpoint, a Classic span Animate could not convert, or any tween in a never-saved document or one with an AS3 document class or source path (VM: `server/test/lottie/export-lottie.test.ts`). |
+| `tween-baked` | A frame of a Classic tween span was converted for ordinary extraction (one hold key per exported frame). `reason` is `classic`. Informational; other diagnostics can still apply. |
 | `text` | A text element is unsupported. |
 | `group` | A group element is unsupported. |
 | `drawing-object` | A drawing-object element is unsupported. |
@@ -36,6 +37,14 @@ For other unsupported element types, `kind` may be the Animate `elementType` or 
 Alpha and color effects on symbol instances are unsupported and produce `color-effect` (verified on real Animate: colorMode `advanced`, 50% alpha).
 
 Graphic/MovieClip instances are recursively flattened according to the instance's `symbolType` (VM coverage: `server/test/lottie/export-lottie.test.ts`). MovieClips simulate keyframe entry scripts `stop()`, `play()`, `gotoAndPlay()` and `gotoAndStop()` with optional `this.` and literal 1-based frame numbers or quoted `name` frame labels; semicolons are optional at line ends, and blank lines and comments are ignored. Before playback, every keyframe script in that MovieClip is parsed, including statements after a goto and keyframes that playback never reaches. Any unsupported statement, target or jump cycle emits `frame-script` and uses simple-loop playback for the whole MovieClip, not a mixture of playback modes. Graphic scripts are ignored silently; non-blank main-timeline scripts are ignored with `frame-script` diagnostics. A nested child's elapsed time is its parent's selected inner frame minus the child's exposure start: a stopped parent therefore freezes the child, even if that child MovieClip would independently continue at runtime. This mapping restarts child playback when its parent rewinds or changes keyframes; a child inside a held `single frame` Graphic remains fixed. **unverified:** Runtime Flash may instead continue child playback across parent rewinds or keyframe changes; whether a goto re-runs the target keyframe script and ignores later statements on the source keyframe, as this simulator does, and frame-script playback overall have not been compared against real Animate output. These are VM-tested exporter rules, not verified Flash runtime behavior.
+
+## Baked tween
+
+A supported Classic tween span (`frame.tweenType === "motion"`; with or without rotation) on the stage or inside a Graphic/MovieClip is exported as one hold key per frame, using Animate's interpolated values. Animate converts the span with `timeline.convertToKeyframes` on a disposable copy of the saved FLA (saved to the OS temp folder, closed without saving and deleted afterwards), so the open document, its selection, frame and layer locks stay untouched. When the copy is required, unsaved edits cause a "save and run again" refusal (real Animate: `verification-runs/lottie-render-2026-11-19T05-22-12-965Z-77436/mcp-calls.jsonl`). Every baked frame emits `tween-baked` with reason `classic`; the span's end keyframe is an ordinary frame unless it begins another tween.
+
+A span whose start or end keyframe has a color effect keeps `tween`: Animate's PNGs showed alpha interpolation that the DOM did not expose. FLAs with an AS3 document class or source path also keep `tween`, because a temp copy can lose relative class resolution; these exports don't require saving first. If Animate throws during conversion, `tween` has reason `convert-failed`; if a span frame is still not a keyframe after conversion, the reason is `not-keyframed`. Both paths omit the span and are covered by `server/test/lottie/export-lottie.test.ts`. Two-key output with a Lottie bezier ease for translate/scale-only spans and baking of Shape and Motion tweens are `(planned)`.
+
+Evidence: hold keys of a rotating span (`server/test/lottie/convert.test.ts`), MovieClip baking and per-keyframe Graphic playback (`server/test/lottie/export-lottie.test.ts`), and `smoke-lottie-render` on real Animate (rotation on stage and eased scale inside a Graphic, `verification-runs/lottie-render-2026-11-19T05-13-19-526Z-46565/tween/`). A separate real-Animate probe matched export to MovieClip timeline positions with a custom position ease and matched a tweened three-frame Graphic to Animate's PNG colors. The same probe verified the alpha and AS3 dependency limitations above; see [Animate quirks](animate-quirks.md).
 
 ## Precedence
 

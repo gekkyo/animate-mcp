@@ -42,6 +42,20 @@
         throw new Error("Lottie export is limited to 240 frames per call.");
     }
     var tweenMovieScriptPlans = {};
+    // Library item names ("$name" keys) that own a tween frame reachable from the exported range.
+    var tweenItems = {};
+    // Classic conversion outcomes keyed by "$scope|layer|frame".
+    var bakeResults = {};
+    /**
+     * Builds the lookup key for one baked frame.
+     * @param scope Library item name, or an empty string for the main timeline.
+     * @param layerIndex Zero-based layer index.
+     * @param frameIndex Zero-based frame index.
+     * @returns Key for the baked-frame map.
+     */
+    function bakeKey(scope, layerIndex, frameIndex) {
+        return "$" + scope + "|" + layerIndex + "|" + frameIndex;
+    }
     /**
      * Resolves the symbol frame shared by tween preflight and extraction.
      * @param instance Animate symbol instance.
@@ -75,7 +89,7 @@
      * @param instance Animate symbol instance.
      * @param elapsedFrame Frames since the instance exposure began.
      * @param ancestors Active Library item names for cycle protection.
-     * @returns True when a reachable inner frame is a tween span.
+     * @returns True when a reachable inner frame is a tween span; owning items are recorded in tweenItems.
      */
     function symbolHasTween(instance, elapsedFrame, ancestors) {
         var item = instance.libraryItem;
@@ -97,20 +111,25 @@
         var innerFrame = playback.frame;
         var nextAncestors = ancestors.slice(0);
         nextAncestors.push(itemKey);
+        var found = false;
         for (var symbolLayer = 0; symbolLayer < symbolTimeline.layers.length; symbolLayer++) {
             var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
             if (symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked") continue;
             var frame = symbolLayerInfo.frames[innerFrame];
             var elements = frame ? frame.elements : null;
             if (!elements) continue;
-            if (frame.tweenType && frame.tweenType !== "none") return true;
+            if (frame.tweenType && frame.tweenType !== "none") {
+                tweenItems[itemKey] = item.name;
+                found = true;
+            }
             for (var symbolElement = 0; symbolElement < elements.length; symbolElement++) {
                 var child = elements[symbolElement];
+                // Scan every child (no early return) so each item owning a tween is recorded for baking.
                 if ((child.elementType === "instance" || child.instanceType === "symbol") &&
-                    symbolHasTween(child, innerFrame - Number(frame.startFrame || 0), nextAncestors)) return true;
+                    symbolHasTween(child, innerFrame - Number(frame.startFrame || 0), nextAncestors)) found = true;
             }
         }
-        return false;
+        return found;
     }
     /**
      * Detects tween spans that the requested stage frames will read.
@@ -120,32 +139,111 @@
      * @returns True when an exported stage or symbol frame is a tween.
      */
     function hasTweenInRange(sourceTimeline, from, to) {
+        var found = false;
         for (var stageFrame = from; stageFrame <= to; stageFrame++) {
             for (var stageLayer = 0; stageLayer < sourceTimeline.layers.length; stageLayer++) {
                 var layer = sourceTimeline.layers[stageLayer];
                 var frame = layer.frames[stageFrame];
                 var elements = frame ? frame.elements : null;
                 if (!elements || layer.layerType === "mask" || layer.layerType === "masked") continue;
-                if (frame.tweenType && frame.tweenType !== "none") return true;
+                if (frame.tweenType && frame.tweenType !== "none") found = true;
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if ((element.elementType === "instance" || element.instanceType === "symbol") &&
-                        symbolHasTween(element, stageFrame - Number(frame.startFrame || 0), [])) return true;
+                        symbolHasTween(element, stageFrame - Number(frame.startFrame || 0), [])) found = true;
                 }
             }
         }
-        return false;
+        return found;
     }
     var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame);
-    if (hasTween && originalPathURI && typeof originalDoc.isModified !== "function") {
-        throw new Error("Animate cannot report unsaved edits; cannot export a tween span safely.");
-    }
-    if (hasTween && originalPathURI) {
+    // A temp copy can lose relative AS3 dependencies; a sibling copy can lose sound source links.
+    var skipCopyForSourceLinks = hasTween && originalPathURI && (doc.docClass || doc.as3SourcePath);
+    var needsCopy = hasTween && originalPathURI && !skipCopyForSourceLinks;
+    if (needsCopy) {
+        if (typeof originalDoc.isModified !== "function") {
+            throw new Error("Animate cannot report unsaved edits; cannot export a tween span safely.");
+        }
         originalModified = originalDoc.isModified();
+        if (originalModified === true) {
+            throw new Error("The document has a tween span and unsaved edits; save and run again before exporting Lottie.");
+        }
     }
     var copyURI = null;
     var copyPlatformPath = null;
     var copyDoc = null;
+    /**
+     * Tells whether a keyframe element carries a color effect (alpha interpolation is unverified).
+     * @param keyFrame Animate frame object at a span's start or end keyframe, or undefined.
+     * @returns True when any element has a color mode other than none.
+     */
+    function keyHasColorEffect(keyFrame) {
+        var keyElements = keyFrame && keyFrame.elements ? keyFrame.elements : [];
+        for (var keyIndex = 0; keyIndex < keyElements.length; keyIndex++) {
+            if (keyElements[keyIndex].colorMode && keyElements[keyIndex].colorMode !== "none") return true;
+        }
+        return false;
+    }
+    /**
+     * Converts supported Classic tween spans of one timeline to keyframes and records the converted frames.
+     * Spans stay unconverted (so they keep the `tween` diagnostic) when they change a color effect,
+     * when Animate refuses the conversion, or when readback shows frames that are still not keyframes.
+     * @param spanTimeline Timeline of the disposable copy (main timeline or a Library item timeline).
+     * @param scope Library item name, or an empty string for the main timeline.
+     * @param from First zero-based frame that must be baked.
+     * @param to Last zero-based frame that must be baked.
+     */
+    function bakeSpans(spanTimeline, scope, from, to) {
+        for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
+            var spanLayerInfo = spanTimeline.layers[spanLayer];
+            if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
+            var spanIndex = 0;
+            while (spanIndex < spanLayerInfo.frames.length) {
+                var spanFrame = spanLayerInfo.frames[spanIndex];
+                var readLength = Number(spanFrame && spanFrame.duration);
+                var validLength = isFinite(readLength) && readLength > 0 && Math.floor(readLength) === readLength;
+                var spanLength = validLength ? readLength : 1;
+                var spanStart = spanIndex;
+                spanIndex += spanLength;
+                // Classic tweens read "motion"; Motion tweens ("motion object") and Shape tweens are not baked here.
+                // An unreadable duration leaves the span's extent unknown, so it is not baked.
+                if (!spanFrame || !validLength || spanFrame.startFrame !== spanStart || spanFrame.tweenType !== "motion" ||
+                    spanStart > to || spanStart + spanLength - 1 < from ||
+                    spanIndex >= spanLayerInfo.frames.length ||
+                    keyHasColorEffect(spanFrame) || keyHasColorEffect(spanLayerInfo.frames[spanStart + spanLength])) continue;
+                var result = "classic";
+                try {
+                    spanTimeline.currentLayer = spanLayer;
+                    spanTimeline.convertToKeyframes(spanStart, spanIndex);
+                } catch (convertError) {
+                    result = "convert-failed";
+                }
+                for (var checkFrame = spanStart; result === "classic" && checkFrame < spanIndex; checkFrame++) {
+                    if (!spanLayerInfo.frames[checkFrame] || spanLayerInfo.frames[checkFrame].startFrame !== checkFrame) {
+                        result = "not-keyframed";
+                    }
+                }
+                for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
+                    bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
+                }
+            }
+        }
+    }
+    /**
+     * Bakes Classic tweens on the copy's main timeline and in every Library item that owns a reachable tween.
+     */
+    function bakeClassicTweens() {
+        bakeSpans(timeline, "", firstFrame, lastFrame);
+        for (var itemKey in tweenItems) {
+            doc.library.editItem(tweenItems[itemKey]);
+            try {
+                var innerTimeline = doc.getTimeline();
+                bakeSpans(innerTimeline, tweenItems[itemKey], 0, innerTimeline.frameCount - 1);
+            } finally {
+                doc.exitEditMode();
+            }
+        }
+    }
     /**
      * Closes only the export copy, removes its file, and verifies the source remains active.
      * @returns Nothing.
@@ -168,22 +266,17 @@
             throw new Error("Lottie export changed the original document state.");
         }
     }
-    if (hasTween && originalPathURI) {
-        if (originalModified === true) {
-            throw new Error("The document has a tween span and unsaved edits; save and run again before exporting Lottie.");
-        }
+    if (needsCopy) {
         if (typeof FLfile.exists !== "function" || typeof FLfile.remove !== "function" ||
-            typeof FLfile.uriToPlatformPath !== "function" ||
-            typeof doc.saveAsCopy !== "function" || typeof fl.openDocument !== "function") {
+            typeof FLfile.uriToPlatformPath !== "function" || typeof FLfile.platformPathToURI !== "function" ||
+            typeof doc.saveAsCopy !== "function" || typeof fl.openDocument !== "function" || !__copyDir) {
             throw new Error("Animate cannot create a disposable copy for tween export.");
         }
-        var copySuffix = ".lottie-export-" + new Date().getTime();
-        copyURI = originalPathURI.replace(/\.fla$/i, copySuffix + ".fla");
-        if (copyURI === originalPathURI) copyURI = originalPathURI + copySuffix + ".fla";
+        var copyBase = __copyDir + (__copyDir.indexOf("\\") >= 0 ? "\\" : "/") + "lottie-export-" + new Date().getTime();
+        copyURI = FLfile.platformPathToURI(copyBase + ".fla");
         var copyIndex = 1;
         while (FLfile.exists(copyURI)) {
-            copyURI = originalPathURI.replace(/\.fla$/i, copySuffix + "-" + copyIndex + ".fla");
-            if (copyURI === originalPathURI) copyURI = originalPathURI + copySuffix + "-" + copyIndex + ".fla";
+            copyURI = FLfile.platformPathToURI(copyBase + "-" + copyIndex + ".fla");
             copyIndex++;
         }
         copyPlatformPath = FLfile.uriToPlatformPath(copyURI);
@@ -200,6 +293,7 @@
             targetPathURI = copyDoc.pathURI;
             timeline = doc.getTimeline();
             oldFrame = timeline.currentFrame;
+            bakeClassicTweens();
         } catch (copyError) {
             try {
                 cleanupCopy();
@@ -256,14 +350,33 @@
             lastFrame
     ];
     /**
-     * Records one skipped-content diagnostic row.
+     * Records one diagnostic row.
      * @param frameIndex Zero-based timeline frame.
      * @param layerName Layer name.
-     * @param kind Unsupported content kind.
+     * @param kind Diagnostic kind.
+     * @param reason Optional reason token (empty for kinds without one).
      */
-    function diag(frameIndex, layerName, kind) {
+    function diag(frameIndex, layerName, kind, reason) {
         // Field order is defined by server/src/tools/lottie/protocol.ts.
-        output.push("D|" + frameIndex + "|" + encodeURIComponent(layerName) + "|" + kind);
+        output.push("D|" + frameIndex + "|" + encodeURIComponent(layerName) + "|" + kind + "|" + (reason || ""));
+    }
+    /**
+     * Reports a tween's bake result and determines whether to skip the frame.
+     * @param frame Stage or symbol frame being read.
+     * @param key Bake lookup key for the frame.
+     * @param frameIndex Zero-based output frame.
+     * @param layerName Output layer name.
+     * @returns True if the tween could not be exported.
+     */
+    function skipTweenFrame(frame, key, frameIndex, layerName) {
+        var result = bakeResults[key];
+        if (result === "classic") {
+            diag(frameIndex, layerName, "tween-baked", result);
+        } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
+            diag(frameIndex, layerName, "tween", result);
+            return true;
+        }
+        return false;
     }
     /**
      * Tells whether an element is a raw shape that readRectangle can inspect.
@@ -345,7 +458,7 @@
         var innerFrame = playback.frame;
         try {
             var itemKey = "$" + item.name;
-            if (!enteredSymbolItems[itemKey]) {
+            if (!skipCopyForSourceLinks && !enteredSymbolItems[itemKey]) {
                 doc.library.editItem(item.name);
                 doc.exitEditMode();
                 enteredSymbolItems[itemKey] = true;
@@ -365,13 +478,11 @@
                 }
                 var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
                 var isMask = symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked";
-                var isTween = frame.tweenType && frame.tweenType !== "none";
+                if (!isMask && skipTweenFrame(frame, bakeKey(item.name, symbolLayer, innerFrame), parentFrame, layerName)) continue;
                 for (var symbolElement = elements.length - 1; symbolElement >= 0; symbolElement--) {
                     var child = elements[symbolElement];
                     if (isMask) {
                         diag(parentFrame, layerName, "mask");
-                    } else if (isTween) {
-                        diag(parentFrame, layerName, "tween");
                     } else if (child.elementType === "instance" && child.instanceType === "symbol") {
                         var childElapsed = innerFrame - Number(frame.startFrame || 0);
                         var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix);
@@ -449,13 +560,11 @@
                     continue;
                 }
                 var isMask = layer.layerType === "mask" || layer.layerType === "masked";
-                var isTween = layerFrame.tweenType && layerFrame.tweenType !== "none";
+                if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
                 for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                     var element = elements[elementIndex];
                     if (isMask) {
                         diag(frameIndex, layerName, "mask");
-                    } else if (isTween) {
-                        diag(frameIndex, layerName, "tween");
                     } else if (element.elementType === "instance" && element.instanceType === "symbol") {
                         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
                         var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null);

@@ -41,4 +41,10 @@ test("protocol rejects invalid tags, missing document paths, and malformed rows"
         () => parseExtraction("META|%2Ftmp%2Fmovie.fla|movie.fla|24|550|400|3|0|2\nS|0|0|Layer|1|1", false),
         /Incomplete rectangle/,
     );
+    for (const row of ["D|0|Layer|text", "D|0|Layer|tween-baked|"]) {
+        assert.throws(
+            () => parseExtraction(`META|/tmp/movie.fla|movie.fla|24|550|400|3|0|2\n${row}`, false),
+            /invalid diagnostic/,
+        );
+    }
 });

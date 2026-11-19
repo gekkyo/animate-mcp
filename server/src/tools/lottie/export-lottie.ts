@@ -1,4 +1,5 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -25,7 +26,7 @@ const EXPORT_LOTTIE_INPUT = {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and enables no-path exports. Tween spans in a saved FLA require no unsaved edits; extraction reads from a disposable copy and unsupported spans are reported as `tween`. A never-saved document keeps the existing diagnostic-only tween behavior. Existing files are renamed with a number unless onConflict is explicitly overwrite. Single-contour paths with optional solid fills and uniform solid strokes (including alpha) are exported; open chains, branches and disjoint subpaths are split into capped open paths, and closed curved paths use exact quadratic-to-cubic conversion. Graphic/MovieClip symbols are recursively flattened with composed matrices; MovieClip frame-script playback is limited and runtime-unverified (see docs/lottie-diagnostics.md; VM evidence: server/test/lottie/export-lottie.test.ts). Unsupported elements are skipped and returned as frame/layer/kind diagnostics. Holes, cycles within open paths, unsupported symbol types and non-similarity composed transforms on stroked paths remain unsupported. It restores the current frame and does not change selection or layer locks.",
+        "Exports the active document's current timeline, or an inclusive 1-based startFrame/endFrame range, as Lottie JSON (maximum 240 frames). By default it writes to a lottie folder beside the saved FLA; absolute outputDir can choose another folder and enables no-path exports. Supported Classic tween spans (including rotation) are baked as one hold key per frame on a disposable OS-temp copy of a saved FLA without unsaved edits and reported as `tween-baked`. Shape and Motion tweens, Classic spans with endpoint color effects, and tweens in never-saved documents or FLAs with an AS3 document class or source path stay `tween` diagnostics (see docs/lottie-diagnostics.md). Existing files are renamed with a number unless onConflict is explicitly overwrite. Single-contour paths with optional solid fills and uniform solid strokes (including alpha) are exported; open chains, branches and disjoint subpaths are split into capped open paths, and closed curved paths use exact quadratic-to-cubic conversion. Graphic/MovieClip symbols are recursively flattened with composed matrices; MovieClip frame-script playback is limited and runtime-unverified (see docs/lottie-diagnostics.md; VM evidence: server/test/lottie/export-lottie.test.ts). Unsupported elements are skipped and returned as frame/layer/kind diagnostics. Holes, cycles within open paths, unsupported symbol types and non-similarity composed transforms on stroked paths remain unsupported. It restores the current frame and does not change selection or layer locks.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
@@ -50,6 +51,8 @@ export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
                 __allowUnsaved: Boolean(outputDir),
                 __startFrame: startFrame ?? null,
                 __endFrame: endFrame ?? null,
+                // Resolve symlinks (macOS /var -> /private/var) so the JSFL can match Animate's reported copy path.
+                __copyDir: await realpath(tmpdir()),
             },
             EXPORT_LOTTIE_RESULT,
         );

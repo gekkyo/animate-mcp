@@ -5,6 +5,7 @@
 ### Added
 
 - Added `export_lottie` to export a timeline or inclusive frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
+- `export_lottie` exports Classic tween spans (including rotation) as one hold key per frame, reported as `tween-baked`. A saved FLA without unsaved edits is required for a tween span; Animate converts the span on a disposable copy in the OS temp folder, never on the open document.
 
 ## 0.4.0
 

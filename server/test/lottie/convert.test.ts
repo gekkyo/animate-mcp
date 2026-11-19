@@ -40,6 +40,55 @@ test("convert translates quadratic controls into relative tangents", () => {
     assert.deepEqual(path.i[0], [0, -20 / 3]);
 });
 
+test("convert writes a rotating baked tween as one hold key of rotated vertices per frame", () => {
+    // Frames 0-2 are baked Classic span frames (Animate's per-frame matrices); frame 3 is the end keyframe.
+    const corners = [
+        [0, 0],
+        [40, 0],
+        [40, 20],
+        [0, 20],
+    ];
+    /**
+     * Rotates the rectangle corners about the origin, then translates them.
+     * @param degrees Rotation angle.
+     * @param tx Horizontal translation.
+     * @returns Rotated corner coordinates.
+     */
+    const rotated = (degrees: number, tx: number) => {
+        const radians = (degrees * Math.PI) / 180;
+        return corners.map(([x, y]) => [
+            x * Math.cos(radians) - y * Math.sin(radians) + tx,
+            x * Math.sin(radians) + y * Math.cos(radians) + 5,
+        ]);
+    };
+    const frames = [0, 1, 2, 3].map((frame) => rotated(frame * 30, 10 + frame * 20));
+    const extraction = [
+        "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3",
+        ...frames.map(
+            (points, frame) => `S|${frame}|0|Layer|16711680|1|${points.map((point) => point.join(",")).join(";")}`,
+        ),
+        ...[0, 1, 2].map((frame) => `D|${frame}|Layer|tween-baked|classic`),
+    ].join("\n");
+    const result = convert(extraction);
+    const keys = result.animation.layers[0].shapes.find(({ ty }) => ty === "sh").ks.k;
+    assert.deepEqual(
+        keys.slice(0, 4).map(({ t, h }) => ({ t, h })),
+        [0, 1, 2, 3].map((t) => ({ t, h: 1 })),
+    );
+    for (const [frame, expected] of frames.entries()) {
+        const actual = keys[frame].s[0].v as number[][];
+        assert.equal(actual.length, 4);
+        for (const [index, point] of expected.entries()) {
+            assert.ok(Math.abs(actual[index][0] - point[0]) < 1e-9 && Math.abs(actual[index][1] - point[1]) < 1e-9);
+        }
+    }
+    assert.deepEqual(result.diagnostics, [
+        { frame: 1, layer: "Layer", kind: "tween-baked", reason: "classic" },
+        { frame: 2, layer: "Layer", kind: "tween-baked", reason: "classic" },
+        { frame: 3, layer: "Layer", kind: "tween-baked", reason: "classic" },
+    ]);
+});
+
 test("convert pads changing path vertex counts and preserves hold keys", () => {
     const rows = [
         "S|0|0|Layer|16711680|1|0,0,0,0;1,0,1,0;1,1,1,1;0,1,0,1",

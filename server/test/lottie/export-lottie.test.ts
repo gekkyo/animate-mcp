@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -250,7 +250,7 @@ test("export_lottie keeps a surviving shape in its original slot when another sh
     const rows = [
         "S|0|0|First|16711680|1|10,20;30,20;30,40;10,40",
         "S|0|1|Second|255|1|50,20;70,20;70,40;50,40",
-        "D|1|First|curve",
+        "D|1|First|curve|",
         "S|1|1|Second|255|1|60,20;80,20;80,40;60,40",
     ];
     const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows));
@@ -497,10 +497,10 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
         { outputDir },
         extractionWithRows(flaPath, [
             "S|0|0|Layer%201|16711680|1|10,20;70,20;70,80;10,80",
-            "D|0|Caption|text",
-            "D|1|Layer%201|mixed-stroke",
-            "D|2|Layer%201|open-contour",
-            "D|2|Layer%201|open-contour",
+            "D|0|Caption|text|",
+            "D|1|Layer%201|mixed-stroke|",
+            "D|2|Layer%201|open-contour|",
+            "D|2|Layer%201|open-contour|",
             "S|2|0|Layer%201|16711680|1|30,20;70,20;70,80;30,80",
         ]),
     );
@@ -753,7 +753,7 @@ test("export_lottie succeeds with diagnostics and no layers when nothing is expo
     const called = await callExportLottie(
         flaPath,
         { outputDir },
-        extractionWithRows(flaPath, ["D|0|Assets|symbol", "D|1|Labels|text", "D|2|Mask|mask"]),
+        extractionWithRows(flaPath, ["D|0|Assets|symbol|", "D|1|Labels|text|", "D|2|Mask|mask|"]),
     );
     try {
         assert.equal(called.result.isError, undefined);
@@ -778,7 +778,7 @@ test("export_lottie reports malformed contours instead of guessing", async () =>
         { outputDir },
         extractionWithRows(
             flaPath,
-            ["D|0|Shapes|curve", "D|1|Shapes|hole", "D|2|Shapes|non-finite-contour", "D|3|Shapes|non-solid-fill"],
+            ["D|0|Shapes|curve|", "D|1|Shapes|hole|", "D|2|Shapes|non-finite-contour|", "D|3|Shapes|non-solid-fill|"],
             0,
             3,
             4,
@@ -953,6 +953,194 @@ test("Lottie tween export reads from a disposable saved copy and restores the or
     assert.equal(activeDoc(), originalDoc);
     assert.equal(originalDoc.pathURI, "file:///movie.fla");
     assert.equal(originalDoc.isModified(), false);
+});
+
+/**
+ * Builds a rotation matrix like the per-frame matrices Animate reads after convertToKeyframes (probe evidence).
+ * @param degrees Rotation angle.
+ * @param tx Horizontal translation.
+ * @param ty Vertical translation.
+ * @returns Animate-style matrix.
+ */
+const rotation = (degrees: number, tx: number, ty: number) => {
+    const radians = (degrees * Math.PI) / 180;
+    return { a: Math.cos(radians), b: Math.sin(radians), c: -Math.sin(radians), d: Math.cos(radians), tx, ty };
+};
+
+/**
+ * Reads the vertex list of the first shape row in one frame.
+ * @param payload Raw JSFL result.
+ * @param frame Zero-based frame.
+ * @returns Vertex coordinates, or undefined when the frame has no shape row.
+ */
+const verticesAt = (payload: unknown, frame: number) =>
+    String(payload)
+        .split("\n")
+        .find((line) => line.startsWith(`S|${frame}|`))
+        ?.split("|")[6]
+        .split(";")
+        .map((point) => point.split(",").map(Number));
+
+test("Lottie export bakes a rotating Classic tween into per-frame transforms on the copy", async () => {
+    const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 0, end: 3, matrices },
+        copyDir: "/var/tmp",
+    });
+    assert.equal(run.error, undefined);
+    const base = [
+        [10, 20],
+        [70, 20],
+        [70, 80],
+        [10, 80],
+    ];
+    for (const [frame, { a, b, c, d, tx, ty }] of matrices.entries()) {
+        const actual = verticesAt(run.result, frame);
+        assert.ok(actual, `frame ${frame} exports a shape`);
+        for (const [index, [x, y]] of base.entries()) {
+            assert.ok(Math.abs(actual[index][0] - (a * x + c * y + tx)) < 1e-9, `frame ${frame} vertex ${index} x`);
+            assert.ok(Math.abs(actual[index][1] - (b * x + d * y + ty)) < 1e-9, `frame ${frame} vertex ${index} y`);
+        }
+    }
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|classic`), `frame ${frame} is reported as baked`);
+    }
+    assert.ok(!rows.some((row) => row.startsWith("D|3|")), "the end keyframe is an ordinary frame");
+    assert.ok(!rows.some((row) => /^D\|\d+\|Move\|tween\|/.test(row)), "no unsupported-tween diagnostic remains");
+    // Conversion ran on the copy only: layer 0, frames 0..2, and the original span is untouched.
+    assert.deepEqual(run.convertCalls, [[0, 0, 3]]);
+    assert.equal(run.timeline.layers[0].frames[1].startFrame, 0);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.match(run.copyEvents[0], /^saveAsCopy:file:\/\/\/var\/tmp\/lottie-export-\d+\.fla$/);
+    assert.equal(run.copyEvents[2], "close:false");
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export converts the entire Classic span even for a range clipped to an interior frame", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpan: { start: 1, end: 4, matrices: [10, 20, 30, 40].map((tx) => rotation(0, tx, 0)) },
+        startFrame: 3,
+        endFrame: 3,
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 1, 4]]);
+    assert.deepEqual(firstXs(result), [30]);
+    assert.deepEqual(
+        String(result)
+            .split("\n")
+            .filter((row) => row.startsWith("D|")),
+        ["D|2|Move|tween-baked|classic"],
+    );
+});
+
+test("Lottie export keeps the tween diagnostic when a Classic span cannot be baked", async () => {
+    const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
+    const fixture = { symbols: [{ name: "Move" }], parentFrameCount: 4 };
+    for (const [convertFails, reason] of [
+        ["throw", "convert-failed"],
+        ["noop", "not-keyframed"],
+    ] as const) {
+        const refused = await runExportLottieJsfl({
+            ...fixture,
+            tweenSpan: { start: 0, end: 3, matrices },
+            convertFails,
+        });
+        assert.equal(refused.error, undefined);
+        const refusedRows = String(refused.result).split("\n");
+        for (const frame of [0, 1, 2]) {
+            assert.ok(refusedRows.includes(`D|${frame}|Move|tween|${reason}`));
+            assert.equal(verticesAt(refused.result, frame), undefined);
+        }
+        assert.ok(!refusedRows.some((row) => row.includes("tween-baked")));
+    }
+
+    // unverified: alpha interpolation was not observable on real Animate, so a color effect is never converted.
+    const tinted = await runExportLottieJsfl({
+        ...fixture,
+        tweenSpan: { start: 0, end: 3, matrices, startColorMode: "alpha" },
+    });
+    assert.equal(tinted.error, undefined);
+    assert.deepEqual(tinted.convertCalls, []);
+    for (const frame of [0, 1, 2]) {
+        assert.ok(String(tinted.result).split("\n").includes(`D|${frame}|Move|tween|`));
+        assert.equal(verticesAt(tinted.result, frame), undefined);
+    }
+});
+
+test("Lottie export leaves tween spans unbaked when the FLA has AS3 source dependencies", async () => {
+    for (const linkage of [{ docClass: "Main" }, { as3SourcePath: "./src" }]) {
+        const run = await runExportLottieJsfl({ ...linkage, tweenFrames: [0], isModified: true });
+        assert.equal(run.error, undefined);
+        assert.equal(run.modifiedCallCount(), 0);
+        assert.deepEqual(run.copyEvents, []);
+        assert.ok(String(run.result).split("\n").includes("D|0|Shapes|tween|"));
+        assert.ok(verticesAt(run.result, 1), "ordinary frames still export");
+    }
+});
+
+test("Lottie export keeps Animate's non-linear Classic positions and converted Graphic frame choices", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 0, end: 3, matrices: [0, 1, 12, 90].map((tx) => rotation(0, tx, 0)) },
+        bakedFirstFrames: [0, 1, 2],
+    });
+    assert.equal(run.error, undefined);
+    assert.deepEqual(firstXs(run.result), [10, 21, 42, 100]);
+});
+
+test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {
+    for (const itemType of ["graphic", "movie clip"]) {
+        const run = await runExportLottieJsfl({
+            symbols: [{ name: "Spin", itemType, innerSpan: true, contents: [["shape"], ["shape"], ["shape"]] }],
+            parentFrameCount: 3,
+        });
+        assert.equal(run.error, undefined);
+        assert.deepEqual(run.convertCalls, [[-1, 0, 2]]);
+        assert.deepEqual(run.editedItems.slice(0, 1), ["Spin"]);
+        const rows = String(run.result).split("\n");
+        assert.ok(rows.includes("D|0|Spin|tween-baked|classic"));
+        assert.ok(rows.includes("D|1|Spin|tween-baked|classic"));
+        assert.ok(!rows.some((row) => row.startsWith("D|2|")));
+        assert.deepEqual(
+            [0, 1, 2].map((frame) => verticesAt(run.result, frame)?.[0][0]),
+            [10, 20, 30],
+        );
+    }
+});
+
+test("export_lottie returns a baked-tween diagnostic reason and keeps rows without one", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-tween-baked-"));
+    const flaPath = join(root, "movie.fla");
+    const called = await callExportLottie(
+        flaPath,
+        { outputDir: join(root, "out") },
+        extractionWithRows(flaPath, ["D|0|Move|tween-baked|classic", "D|1|Move|tween|", "D|2|Move|text|"]),
+    );
+    try {
+        assert.equal(called.result.isError, undefined);
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, [
+            { frame: 1, layer: "Move", kind: "tween-baked", reason: "classic" },
+            { frame: 2, layer: "Move", kind: "tween" },
+            { frame: 3, layer: "Move", kind: "text" },
+        ]);
+        // The copy lives in the OS temp folder; the tool resolves symlinks (macOS /var) before passing it on.
+        assert.equal(
+            called.generatedJsfl.match(/var __copyDir = ("[^"]*");/)?.[1],
+            JSON.stringify(await realpath(tmpdir())),
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
 });
 
 test("export_lottie JSFL extracts without selection or shape-edit calls and restores the frame", async () => {
