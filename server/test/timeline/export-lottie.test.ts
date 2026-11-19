@@ -41,6 +41,18 @@ const extractionWithRows = (path: string, rows: string[], start = 0, end = 2, to
         ...rows,
     ].join("\n");
 
+/**
+ * Reads the first x coordinate from each extracted shape row.
+ * @param payload Raw JSFL result.
+ * @returns Per-frame first x coordinates.
+ */
+function firstXs(payload: unknown): number[] {
+    return String(payload)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"))
+        .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0]));
+}
+
 test("documented Animate stroke enum sets match the JSFL validation sets", async () => {
     const [jsfl, quirks, toolSource] = await Promise.all([
         readFile(new URL("../../jsfl/timeline/export-lottie.jsfl", import.meta.url), "utf8"),
@@ -891,6 +903,7 @@ test("export_lottie JSFL extracts without selection or shape-edit calls and rest
  * @param options.duplicateSolid Whether to duplicate the solid contour.
  * @param options.multipleShapes Whether to add a second overlapping raw shape.
  * @param options.symbols Symbol instance fixtures with local timelines and transforms.
+ * @param options.mainScripts Optional scripts on the first two main-timeline keyframes.
  * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
  * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
  * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
@@ -915,6 +928,7 @@ async function runExportLottieJsfl(options: {
     interiorNoFill?: boolean;
     duplicateSolid?: boolean;
     multipleShapes?: boolean;
+    mainScripts?: Record<number, string>;
     parentFrameCount?: number;
     symbolStartFrame?: number;
     sameLayerSymbolShape?: boolean;
@@ -945,6 +959,9 @@ async function runExportLottieJsfl(options: {
         childLoop?: string;
         childSymbolType?: string;
         contents?: string[][];
+        scripts?: Record<number, string>;
+        labels?: Record<number, string>;
+        labelTypes?: Record<number, string>;
         innerLayerType?: string;
         innerTween?: boolean;
         edgeOverrides?: {
@@ -1093,7 +1110,10 @@ async function runExportLottieJsfl(options: {
         ),
     };
     const elements = options.multipleShapes ? [shape, secondShape] : [shape];
-    const frames = [{ elements }, { elements }];
+    const frames = [
+        { elements, startFrame: 0, actionScript: options.mainScripts?.[0] ?? "" },
+        { elements, startFrame: 1, actionScript: options.mainScripts?.[1] ?? "" },
+    ];
     if (options.throwAtFrame !== undefined) {
         Object.defineProperty(frames, options.throwAtFrame, {
             get() {
@@ -1106,7 +1126,13 @@ async function runExportLottieJsfl(options: {
         (options.symbols ?? []).map((symbol) => {
             const contents = symbol.contents ?? [["shape"]];
             const frames = contents.map((frameContents, frameIndex) => ({
-                startFrame: Math.min(frameIndex, symbol.childStartFrame ?? 0),
+                startFrame:
+                    symbol.scripts?.[frameIndex] !== undefined || symbol.labels?.[frameIndex] !== undefined
+                        ? frameIndex
+                        : Math.min(frameIndex, symbol.childStartFrame ?? 0),
+                actionScript: symbol.scripts?.[frameIndex] ?? "",
+                name: symbol.labels?.[frameIndex] ?? "",
+                labelType: symbol.labelTypes?.[frameIndex] ?? (symbol.labels?.[frameIndex] ? "name" : "none"),
                 tweenType: symbol.innerTween ? "motion" : "none",
                 elements: frameContents.map((kind, childIndex) => {
                     if (kind.startsWith("nested:")) {
@@ -1407,17 +1433,6 @@ test("production export_lottie JSFL extracts Oval and rounded-corner quadratic c
 
 test("production export_lottie JSFL applies Graphic loop, play-once and single-frame firstFrame rules", async () => {
     const contents = Array.from({ length: 8 }, () => ["shape" as const]);
-    /**
-     * Reads the first x coordinate from each extracted rectangle row.
-     * @param payload Raw JSFL result.
-     * @returns First x coordinate for each exported parent frame.
-     */
-    function readFirstX(payload: unknown): number[] {
-        return String(payload)
-            .split("\n")
-            .filter((line) => line.startsWith("S|"))
-            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0]));
-    }
 
     const loop = await runExportLottieJsfl({
         parentFrameCount: 5,
@@ -1470,11 +1485,11 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
     assert.equal(longerThanParent.error, undefined);
     assert.equal(afterExposureStart.error, undefined);
     assert.equal(reverse.error, undefined);
-    assert.deepEqual(readFirstX(loop.result), [30, 10, 20, 30, 10]);
-    assert.deepEqual(readFirstX(playOnce.result), [30, 30, 30, 30, 30]);
-    assert.deepEqual(readFirstX(singleFrame.result), [30, 30, 30, 30, 30]);
-    assert.deepEqual(readFirstX(longerThanParent.result), [30, 40, 50, 60, 70]);
-    assert.deepEqual(readFirstX(afterExposureStart.result), [10, 20, 30]);
+    assert.deepEqual(firstXs(loop.result), [30, 10, 20, 30, 10]);
+    assert.deepEqual(firstXs(playOnce.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(firstXs(singleFrame.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(firstXs(longerThanParent.result), [30, 40, 50, 60, 70]);
+    assert.deepEqual(firstXs(afterExposureStart.result), [10, 20, 30]);
     assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
     assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
     assert.doesNotMatch(String(reverse.result), /\nS\|/);
@@ -1487,13 +1502,196 @@ test("production export_lottie JSFL loops MovieClips from exposure start", async
         symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
     });
     assert.equal(error, undefined);
-    assert.deepEqual(
-        String(result)
-            .split("\n")
-            .filter((line) => line.startsWith("S|"))
-            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
-        [10, 20, 30, 10],
-    );
+    assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+});
+
+test("production export_lottie JSFL simulates MovieClip keyframe scripts and labels", async () => {
+    const contents = [["shape"], ["shape"], ["shape"]];
+    const stop = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Stop", itemType: "movie clip", contents, scripts: { 2: "stop();" } }],
+    });
+    const label = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Label",
+                itemType: "movie clip",
+                contents,
+                scripts: { 0: "this.gotoAndStop('end');" },
+                labels: { 2: "end" },
+            },
+        ],
+    });
+    const loopBack = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "LoopBack",
+                itemType: "movie clip",
+                contents,
+                scripts: { 0: "stop(); play();", 2: "gotoAndPlay(1);" },
+            },
+        ],
+    });
+    for (const run of [stop, label, loopBack]) {
+        assert.equal(run.error, undefined);
+    }
+    assert.deepEqual(firstXs(stop.result), [10, 20, 30, 30, 30]);
+    assert.deepEqual(firstXs(label.result), [30, 30, 30, 30]);
+    assert.deepEqual(firstXs(loopBack.result), [10, 20, 10, 20, 10]);
+});
+
+test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and falls back to its loop", async () => {
+    for (const script of [
+        "if (ready) { stop(); }",
+        "gotoAndPlay(current);",
+        'gotoAndStop("missing");',
+        "gotoAndPlay(1);",
+    ]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [
+                {
+                    name: "Movie",
+                    itemType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                    scripts: { 0: script },
+                },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+    }
+});
+
+test("production export_lottie JSFL rejects invalid call arguments before playback", async () => {
+    for (const script of ["stop(1);", "gotoAndStop();", "gotoAndStop(0);", "gotoAndStop(4);"]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 5,
+            symbols: [
+                {
+                    name: "Movie",
+                    itemType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                    scripts: { 0: script },
+                },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10, 20]);
+    }
+});
+
+test("production export_lottie JSFL rejects unreachable jump cycles for the whole MovieClip", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "gotoAndPlay(3);", 1: "gotoAndPlay(4);", 3: "gotoAndPlay(2);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Movie\|frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 30, 40, 10]);
+});
+
+test("production export_lottie JSFL chooses simple-loop fallback for the whole MovieClip", async () => {
+    for (const scripts of [
+        { 0: "gotoAndPlay(2);", 2: "if (ready) stop();" },
+        { 0: "gotoAndPlay(2); unsupported();" },
+    ]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]], scripts }],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+    }
+});
+
+test("production export_lottie JSFL accepts newline-delimited calls without semicolons and comments", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 1: "// ignored\n/* also ignored */\nthis.stop()\n" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.doesNotMatch(String(result), /frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 20, 20]);
+});
+
+test("production export_lottie JSFL rejects frame comments as goto labels", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: 'gotoAndStop("note");' },
+                labels: { 2: "note" },
+                labelTypes: { 2: "comment" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Movie\|frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 30]);
+});
+
+test("production export_lottie JSFL ignores Graphic scripts but diagnoses main-timeline keyframe scripts", async () => {
+    const graphic = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "Graphic", contents: [["shape"], ["shape"], ["shape"]], scripts: { 0: "stop();" } }],
+    });
+    const main = await runExportLottieJsfl({ mainScripts: { 1: "stop();" } });
+    const emptyMain = await runExportLottieJsfl({ mainScripts: { 1: " \n\t " } });
+    assert.equal(graphic.error, undefined);
+    assert.deepEqual(firstXs(graphic.result), [10, 20, 30]);
+    assert.doesNotMatch(String(graphic.result), /frame-script/);
+    assert.equal(main.error, undefined);
+    assert.match(String(main.result), /D\|1\|Shapes\|frame-script/);
+    assert.match(String(main.result), /S\|1\|0\|Shapes\|/);
+    assert.equal(emptyMain.error, undefined);
+    assert.doesNotMatch(String(emptyMain.result), /frame-script/);
+});
+
+test("production export_lottie JSFL ties nested MovieClip playback to the parent's inner frame", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Outer",
+                itemType: "movie clip",
+                contents: [["nested:Child"], ["nested:Child"], ["nested:Child"]],
+                scripts: { 2: "stop();" },
+            },
+            {
+                name: "Child",
+                itemType: "movie clip",
+                onStage: false,
+                contents: [["shape"], ["shape"]],
+                scripts: { 1: "stop();" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // Known limit: a stopped parent also freezes the child's elapsed inner-frame arithmetic.
+    assert.deepEqual(firstXs(result), [10, 20, 10, 10]);
 });
 
 test("production export_lottie JSFL uses instance symbolType for playback and unsupported types", async () => {

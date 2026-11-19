@@ -251,6 +251,12 @@ async function addTransformedSymbolFixture(runJsfl, pathURI) {
         makeGraphic("lottie_single", 3, "#008080", false);
         makeGraphic("lottie_long", 15, "#800080", false);
         makeGraphic("lottie_movie", 3, "#FF8000", false, "movie clip");
+        doc.library.editItem("lottie_movie");
+        var movieFrame = doc.getTimeline().layers[0].frames[2];
+        if (movieFrame.startFrame !== 2) throw new Error("MovieClip script target is not a keyframe");
+        movieFrame.actionScript = "// parser smoke\\nstop()";
+        if (movieFrame.actionScript !== "// parser smoke\\nstop()") throw new Error("MovieClip script readback differs");
+        doc.exitEditMode();
         makeGraphic("lottie_stroke", 1, "#000000", true);
         makeOval("lottie_curve");
         makeText("lottie_text");
@@ -1117,6 +1123,15 @@ try {
      * @returns MCP run_jsfl response.
      */
     runJsfl = (args) => loggedCall("run_jsfl", args, () => rawRunJsfl(args));
+    assert.equal(
+        await runValue(
+            runJsfl,
+            "(function () { return typeof fl !== 'undefined' && !!fl.documents; })()",
+            "Animate reachability preflight",
+        ),
+        true,
+        "Animate is running but run_jsfl is unreachable; refusing to create the smoke fixture",
+    );
     const exportLottie = toolHandler(registerExportLottie);
     /**
      * Dispatches export_lottie through the live execute_write entrance and records the response.
@@ -1197,9 +1212,13 @@ try {
     const movieLayer = findShapeLayer(animation, -511, 227.5);
     assert.ok(movieLayer, "MovieClip fixture exports a shape layer");
     assert.deepEqual(
-        movieLayer.shapes[0].ks.k.slice(0, 4).map((key) => key.s[0].v[0][0]),
-        [-511, -508, -505, -511],
-        "MovieClip frames loop from exposure start",
+        movieLayer.shapes[0].ks.k.slice(0, 5).map((key) => key.s[0].v[0][0]),
+        [-511, -508, -505, -505, -505],
+        "MovieClip stops when its third keyframe is entered",
+    );
+    assert.ok(
+        !exported.diagnostics.some((item) => item.layer === "smoke_movieclip" && item.kind === "frame-script"),
+        "supported MovieClip stop script has no diagnostic",
     );
     const nestedLayer = animation.layers.find((layer) => {
         const first = layer.shapes[0].ks.k[0]?.s?.[0]?.v?.[0];
