@@ -10,7 +10,7 @@ import { PNG } from "pngjs";
 import { isAnimateRunning } from "../../../dist/runtime/animate-launcher.js";
 import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
 import { registerExportLottie } from "../../../dist/tools/lottie/export-lottie.js";
-import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
+import { runTweenComparison, TWEEN_FIXTURES } from "../lib/lottie-tween-render.mjs";
 import { closeDocumentByPath, compareLottieFrames, createSavedAs3Document, toolHandler } from "../lib/smoke-lib.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -1131,7 +1131,7 @@ await writeFile(logPath, "");
 await writeFile(callsPath, "");
 
 let document;
-let tweenDocument;
+const tweenDocuments = [];
 let browserMetadata;
 let renderResult;
 let failure;
@@ -1440,30 +1440,36 @@ try {
         `${JSON.stringify(strokeBand.joinCorners, null, 2)}\n`,
     );
 
-    // Classic tweens live in their own document so the persistent fixtures above cannot appear in the comparison.
-    await Promise.all([
-        mkdir(join(tweenDir, "animate-png"), { recursive: true }),
-        mkdir(join(tweenDir, "lottie"), { recursive: true }),
-    ]);
-    tweenDocument = await createSavedAs3Document(
-        runJsfl,
-        pathToFileURL(join(tweenDir, "lottie-tween-smoke.fla")).href,
-        "",
-    );
-    await runTweenComparison({
-        pathURI: tweenDocument.pathURI,
-        tweenDir,
-        logPath,
-        stage: { width: WIDTH, height: HEIGHT, frameRate: FRAME_RATE },
-        browserMetadata,
-        runValue: (code, operation) => runValue(runJsfl, code, operation),
-        runExportLottie,
-        requireToolSuccess,
-        toolMessage,
-        captureAnimateFrames: (pathURI, count, directory) => captureAnimateFrames(runJsfl, pathURI, count, directory),
-        withLottiePlayer,
-        renderLottieFrame,
-    });
+    // Classic tweens live in their own documents, split so a bulk stage read in one cannot leave the other stale.
+    for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
+        const fixtureDir = join(tweenDir, name);
+        await Promise.all([
+            mkdir(join(fixtureDir, "animate-png"), { recursive: true }),
+            mkdir(join(fixtureDir, "lottie"), { recursive: true }),
+        ]);
+        const tweenDocument = await createSavedAs3Document(
+            runJsfl,
+            pathToFileURL(join(fixtureDir, "lottie-tween-smoke.fla")).href,
+            "",
+        );
+        tweenDocuments.push(tweenDocument);
+        await runTweenComparison({
+            pathURI: tweenDocument.pathURI,
+            tweenDir: fixtureDir,
+            logPath,
+            stage: { width: WIDTH, height: fixture.stageHeight, frameRate: FRAME_RATE },
+            fixture,
+            browserMetadata,
+            runValue: (code, operation) => runValue(runJsfl, code, operation),
+            runExportLottie,
+            requireToolSuccess,
+            toolMessage,
+            captureAnimateFrames: (pathURI, count, directory) =>
+                captureAnimateFrames(runJsfl, pathURI, count, directory),
+            withLottiePlayer,
+            renderLottieFrame,
+        });
+    }
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
@@ -1471,7 +1477,7 @@ try {
     }
     console.error(`Lottie render smoke failed: ${error?.stack ?? error}`);
 } finally {
-    for (const owned of [tweenDocument, document]) {
+    for (const owned of [...tweenDocuments, document]) {
         if (owned) {
             try {
                 await closeDocumentByPath(runJsfl ?? toolHandler(registerRunJsfl), owned.pathURI);
@@ -1487,7 +1493,7 @@ try {
         status: failure || cleanupError ? "fail" : "pass",
         outputDir,
         documentPathURI: document?.pathURI ?? null,
-        tweenDocumentPathURI: tweenDocument?.pathURI ?? null,
+        tweenDocumentPathURIs: tweenDocuments.map(({ pathURI }) => pathURI),
         player: browserMetadata
             ? { version: PLAYER_VERSION, sha256: browserMetadata.sha256, path: browserMetadata.playerPath }
             : null,

@@ -40,6 +40,7 @@
     "call": "node server/scripts/call-tool.mjs",
     "smoke": "node server/verification/smoke/smoke-all.mjs",
     "smoke:bin": "node server/verification/smoke/smoke-bin.mjs",
+    "smoke:replay": "node server/verification/smoke/replay-lottie-render.mjs",
     "verify:prompt": "node server/verification/verify-batch.mjs prompt",
     "verify:all": "node server/verification/verify-batch.mjs all",
     "test:prompt-e2e": "npm run build && node --test \"server/verification/prompt-e2e/test/*.test.mjs\"",

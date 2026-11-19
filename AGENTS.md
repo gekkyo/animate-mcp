@@ -18,6 +18,7 @@ Real-Animate smoke prerequisites (e.g. `LOTTIE_BROWSER_PATH` for `smoke-lottie-r
 For an Animate API no doc names, follow "Probing an unknown Animate API" in `docs/animate-quirks.md` before implementing.
 
 Before each real-Animate run, pass `npm run lint` and the focused vm test of that JSFL first (e.g. `server/test/lottie/export-lottie.test.ts`); fix causes found offline before spending a live run, and stop at the approved run count. After each failed live run, state a cause hypothesis from the evidence before rerunning.
+Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
 
 For a local built-server MCP call, run `npm run build`, then call through an Entrance, e.g. `npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'`; check the result before trusting a separately registered server.
 
