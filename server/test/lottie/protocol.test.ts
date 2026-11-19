@@ -69,3 +69,26 @@ test("protocol rejects malformed Classic easing rows", () => {
         assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /invalid Lottie ease span/, row);
     }
 });
+
+test("protocol parses and validates group transform rows", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
+    const parsed = parseExtraction(`${meta}\nG|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    assert.deepEqual(parsed.groupSpans, [
+        {
+            start: 0,
+            end: 3,
+            slot: "2:0",
+            ease: 25,
+            anchor: { x: 10, y: 20 },
+            startTransform: { x: 30, y: 40, rotation: 0, scaleX: 1, scaleY: 1 },
+            endTransform: { x: 50, y: 60, rotation: 90, scaleX: 2, scaleY: 0.5 },
+        },
+    ]);
+    for (const row of [
+        "G|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2",
+        "G|0|3|2|101|10|20|30|40|0|1|1|50|60|90|2|1",
+        "G|0|1|2|0|10|20|30|40|0|1|1|50|60|90|2|1",
+    ]) {
+        assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /invalid Lottie group span/);
+    }
+});

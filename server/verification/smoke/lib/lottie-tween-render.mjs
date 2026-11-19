@@ -7,7 +7,8 @@ import { PNG } from "pngjs";
 // Sample ten Classic/Shape span frames and their terminal keyframe, plus eleven Motion frames.
 const TWEEN_FRAME_COUNT = 11;
 const TWEEN_REGIONS = [
-    { layer: "smoke_tween_rotate", top: 0, bottom: 145, type: "motion", reason: "classic" },
+    { layer: "smoke_tween_rotate", top: 0, bottom: 70, type: "motion", reason: "group" },
+    { layer: "smoke_tween_nested", top: 70, bottom: 145, type: "motion", reason: "classic" },
     { layer: "smoke_tween_shape", top: 145, bottom: 200, type: "shape", reason: "shape" },
     { layer: "smoke_tween_motion", top: 200, bottom: 265, type: "motion object", reason: "motion-not-supported" },
     { layer: "smoke_tween_plain", top: 265, bottom: Infinity, type: "motion", reason: "bezier" },
@@ -54,9 +55,11 @@ async function createTweenFixture(runValue, pathURI, stage) {
             timeline = doc.getTimeline();
             timeline.layers[0].name = "smoke_tween_rotate";
             timeline.addNewLayer("smoke_tween_plain", "normal", true);
+            timeline.addNewLayer("smoke_tween_nested", "normal", true);
             var specs = [
-                {layer: "smoke_tween_rotate", wrapper: "tween_nested", x: 60, y: 60, endX: 380, endY: 100, rotation: 60, scale: 1.5, ease: 0},
-                {layer: "smoke_tween_plain", x: 60, y: 300, endX: 380, endY: 320, rotation: 0, scale: 2, ease: -50}
+                {layer: "smoke_tween_rotate", x: 60, y: 20, endX: 380, endY: 35, rotation: 60, scale: 1.5, ease: 25},
+                {layer: "smoke_tween_nested", wrapper: "tween_nested", x: 60, y: 95, endX: 360, endY: 110, rotation: 60, scale: 1.5, ease: 0},
+                {layer: "smoke_tween_plain", x: 60, y: 285, endX: 380, endY: 300, rotation: 0, scale: 2, ease: -50}
             ];
             for (var specIndex = 0; specIndex < specs.length; specIndex++) {
                 var spec = specs[specIndex], index = -1;
@@ -83,7 +86,8 @@ async function createTweenFixture(runValue, pathURI, stage) {
                 timeline.currentFrame = 5;
                 var span = timeline.layers[index].frames[0], middle = timeline.layers[index].frames[5], middleElement = middle.elements[0];
                 rows.push(["tween", spec.layer, span.tweenType, span.duration, middle.tweenType, middle.startFrame,
-                    middleElement.rotation, middleElement.scaleX, timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}].tweenType].join("\\t"));
+                    middleElement.rotation, middleElement.scaleX, timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}].tweenType,
+                    span.motionTweenRotate].join("\\t"));
                 if (spec.wrapper) {
                     doc.exitEditMode();
                     timeline = stage;
@@ -166,6 +170,9 @@ function measureInk(png, top, bottom) {
     let area = 0;
     let sumX = 0;
     let sumY = 0;
+    let sumXX = 0;
+    let sumYY = 0;
+    let sumXY = 0;
     let maxInk = 0;
     for (let y = top; y < bottom; y++) {
         for (let x = 0; x < png.width; x++) {
@@ -176,9 +183,19 @@ function measureInk(png, top, bottom) {
             maxInk = Math.max(maxInk, ink);
             sumX += ink * (x + 0.5);
             sumY += ink * (y + 0.5);
+            sumXX += ink * (x + 0.5) ** 2;
+            sumYY += ink * (y + 0.5) ** 2;
+            sumXY += ink * (x + 0.5) * (y + 0.5);
         }
     }
-    return { area, cx: area > 0 ? sumX / area : null, cy: area > 0 ? sumY / area : null, maxInk };
+    const cx = area > 0 ? sumX / area : null;
+    const cy = area > 0 ? sumY / area : null;
+    const orientation =
+        area > 0
+            ? (Math.atan2(2 * (sumXY / area - cx * cy), sumXX / area - cx * cx - (sumYY / area - cy * cy)) * 90) /
+              Math.PI
+            : null;
+    return { area, cx, cy, maxInk, orientation };
 }
 
 /** Renders the exported tween animation and compares each frame with Animate's own PNG within ticket tolerance.
@@ -220,6 +237,10 @@ async function compareTweenRender(animation, playerBytes, browserPath, animateFr
                     dy: lottie.cy - animate.cy,
                     scaleError: Math.abs(scale - 1),
                     alphaError: Math.abs(lottie.maxInk - animate.maxInk),
+                    rotationErrorDegrees:
+                        animate.orientation === null || lottie.orientation === null
+                            ? null
+                            : Math.abs(((((lottie.orientation - animate.orientation + 90) % 180) + 180) % 180) - 90),
                 });
                 await appendFile(logPath, `${JSON.stringify({ event: "tween-comparison", ...record })}\n`);
                 assert.ok(
@@ -234,6 +255,12 @@ async function compareTweenRender(animation, playerBytes, browserPath, animateFr
                     record.alphaError <= TWEEN_ALPHA_TOLERANCE,
                     `${layer} frame ${frame} opacity differs by ${record.alphaError}`,
                 );
+                if (layer === "smoke_tween_rotate" || layer === "smoke_tween_nested") {
+                    assert.ok(
+                        record.rotationErrorDegrees <= 1,
+                        `${layer} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
+                    );
+                }
             }
         }
         return records;
@@ -274,7 +301,18 @@ export async function runTweenComparison({
     await writeFile(join(tweenDir, "tween-readback.tsv"), `${tweenReadback}\n`);
     const tweenRows = tweenReadback.split("\n").map((line) => line.split("\t"));
     assert.equal(tweenRows.length, TWEEN_REGIONS.length, "one readback row per tween layer");
-    for (const [, layer, spanType, duration, middleType, middleStart, middleRotation, , endType] of tweenRows) {
+    for (const [
+        ,
+        layer,
+        spanType,
+        duration,
+        middleType,
+        middleStart,
+        middleRotation,
+        ,
+        endType,
+        rotateMode,
+    ] of tweenRows) {
         const region = TWEEN_REGIONS.find((entry) => entry.layer === layer);
         assert.ok(region, `unknown fixture ${layer}`);
         const isMotion = region.type === "motion object";
@@ -285,6 +323,7 @@ export async function runTweenComparison({
         assert.equal(endType, isMotion ? region.type : "none");
         if (layer === "smoke_tween_rotate") {
             assert.ok(Number(middleRotation) > 10, "the rotating tween interpolates rotation at frame 6");
+            assert.equal(rotateMode, "auto", "stage-level rotating fixture uses automatic rotation");
         }
     }
     const modifiedState = (await readTweenDocumentState(runValue, pathURI)).split("\t");
@@ -302,15 +341,13 @@ export async function runTweenComparison({
     assert.equal(tweenExport.frameCount, TWEEN_FRAME_COUNT);
     assert.deepEqual(
         tweenExport.diagnostics.map(({ frame, layer, kind, reason }) => `${layer}:${frame}:${kind}:${reason}`).sort(),
-        TWEEN_REGIONS.filter(({ reason }) => reason !== "bezier")
-            .flatMap(({ layer, reason }) =>
-                reason === "motion-not-supported"
-                    ? Array.from({ length: TWEEN_FRAME_COUNT }, (_, index) => `${layer}:${index + 1}:tween:${reason}`)
-                    : Array.from(
-                          { length: TWEEN_FRAME_COUNT - 1 },
-                          (_, index) => `${layer}:${index + 1}:tween-baked:${reason}`,
-                      ),
-            )
+        TWEEN_REGIONS.filter(({ reason }) => reason !== "bezier" && reason !== "group")
+            .flatMap(({ layer, reason }) => {
+                const motion = reason === "motion-not-supported";
+                const count = motion ? TWEEN_FRAME_COUNT : TWEEN_FRAME_COUNT - 1;
+                const diagnostic = motion ? "tween" : "tween-baked";
+                return Array.from({ length: count }, (_, index) => `${layer}:${index + 1}:${diagnostic}:${reason}`);
+            })
             .sort(),
     );
     assert.equal(
@@ -323,6 +360,13 @@ export async function runTweenComparison({
     );
     assert.deepEqual(leftovers, [], "the disposable copy is deleted from the OS temp folder");
     const tweenAnimation = JSON.parse(await readFile(tweenExport.path, "utf8"));
+    const group = tweenAnimation.layers.flatMap(({ shapes }) => shapes).find(({ ty }) => ty === "gr");
+    assert.ok(group, "stage rotating tween exports a vector group");
+    const groupTransform = group.it.find(({ ty }) => ty === "tr");
+    assert.ok(groupTransform, "stage rotating tween group has a tr");
+    for (const property of ["p", "r", "s"]) {
+        assert.equal(groupTransform[property].k.length, 2, `${property} has two transform keys`);
+    }
     const compactPath = tweenAnimation.layers
         .map(({ shapes }) => shapes.find(({ ty }) => ty === "sh")?.ks.k)
         .find((keys) => keys?.[0]?.s?.[0]?.v?.every(([, y]) => y > 265));

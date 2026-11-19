@@ -20,6 +20,15 @@ export type ExportShape = {
 };
 export type ExportFrame = Record<string, ExportShape | undefined>;
 export type EaseSpan = { start: number; end: number; slot: string; ease: number };
+export type GroupSpan = {
+    start: number;
+    end: number;
+    slot: string;
+    ease: number;
+    anchor: { x: number; y: number };
+    startTransform: { x: number; y: number; rotation: number; scaleX: number; scaleY: number };
+    endTransform: { x: number; y: number; rotation: number; scaleX: number; scaleY: number };
+};
 export type LottieDiagnostic = { frame: number; layer: string; kind: string; reason?: string };
 
 /**
@@ -90,6 +99,7 @@ export function parseExtraction(
     endFrameIndex: number;
     frames: ExportFrame[];
     easeSpans: EaseSpan[];
+    groupSpans: GroupSpan[];
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
@@ -144,6 +154,7 @@ export function parseExtraction(
     const frames: ExportFrame[] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => ({}));
     const diagnostics: LottieDiagnostic[] = [];
     const easeSpans: EaseSpan[] = [];
+    const groupSpans: GroupSpan[] = [];
     for (const row of rows) {
         const fields = row.split("|");
         const rowType = fields[0];
@@ -179,6 +190,50 @@ export function parseExtraction(
                 end: terminal - startFrameIndex,
                 slot: `${shape}:0`,
                 ease: amount,
+            });
+        } else if (rowType === "G") {
+            const [, , end, shapeText, easeText, ...transformText] = fields;
+            const terminal = Number(end);
+            const shape = Number(shapeText);
+            const amount = Number(easeText);
+            const transform = transformText.map(Number);
+            if (
+                fields.length !== 17 ||
+                !end ||
+                !shapeText ||
+                !easeText ||
+                !Number.isInteger(terminal) ||
+                terminal <= absoluteFrame + 1 ||
+                terminal > endFrameIndex ||
+                !Number.isInteger(shape) ||
+                shape < 0 ||
+                !Number.isFinite(amount) ||
+                Math.abs(amount) > 100 ||
+                transform.length !== 12 ||
+                transform.some((value) => !Number.isFinite(value))
+            ) {
+                throw new Error(`Animate returned an invalid Lottie group span at frame ${absoluteFrame + 1}.`);
+            }
+            /**
+             * Reads one transform endpoint from the validated G-row values.
+             * @param offset First value index.
+             * @returns Transform values.
+             */
+            const key = (offset: number) => ({
+                x: transform[offset],
+                y: transform[offset + 1],
+                rotation: transform[offset + 2],
+                scaleX: transform[offset + 3],
+                scaleY: transform[offset + 4],
+            });
+            groupSpans.push({
+                start: absoluteFrame - startFrameIndex,
+                end: terminal - startFrameIndex,
+                slot: `${shape}:0`,
+                ease: amount,
+                anchor: { x: transform[0], y: transform[1] },
+                startTransform: key(2),
+                endTransform: key(7),
             });
         } else if (rowType === "D") {
             const [, , rawLayer, kind, reason] = fields;
@@ -315,6 +370,7 @@ export function parseExtraction(
         endFrameIndex,
         frames,
         easeSpans,
+        groupSpans,
         diagnostics: uniqueDiagnostics,
     };
 }

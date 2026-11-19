@@ -1,5 +1,97 @@
 import { basename, extname } from "node:path";
-import { type EaseSpan, type ExportShape, parseExtraction } from "./protocol.js";
+import { type EaseSpan, type ExportShape, type GroupSpan, parseExtraction } from "./protocol.js";
+
+export const TWEEN_POSITION_TOLERANCE = 0.5;
+export const TWEEN_SCALE_TOLERANCE = 0.01;
+export const TWEEN_ROTATION_TOLERANCE = 1;
+
+type LottiePath = { c: boolean; v: [number, number][]; i: number[][]; o: number[][] };
+type LottieKey<T> = { t: number; s: T; e?: T; h?: number; o?: { x: number; y: number }; i?: { x: number; y: number } };
+type LottieValue<T> = { a: number; k: T | LottieKey<T>[] };
+export type LottieContour = {
+    ty: "sh";
+    ks: { a: 0; k: LottiePath } | { a: 1; k: LottieKey<LottiePath[]>[] };
+    nm: string;
+    mn: string;
+    hd: boolean;
+};
+export type LottieAnimatedTransform = {
+    ty: "tr";
+    p: { a: 1; k: LottieKey<number[]>[] };
+    a: { a: 0; k: number[] };
+    s: { a: 1; k: LottieKey<number[]>[] };
+    r: { a: 1; k: LottieKey<number[]>[] };
+    o: { a: 0; k: number };
+    sk: { a: 0; k: number };
+    sa: { a: 0; k: number };
+    nm: string;
+};
+export type LottieStaticTransform = {
+    ty: "tr";
+    p: { a: 0; k: number[] };
+    a: { a: 0; k: number[] };
+    s: { a: 0; k: number[] };
+    r: { a: 0; k: number };
+    o: LottieValue<number>;
+    sk: { a: 0; k: number };
+    sa: { a: 0; k: number };
+    nm: string;
+};
+export type LottieTransform = LottieAnimatedTransform | LottieStaticTransform;
+export type LottiePaint =
+    | {
+          ty: "fl";
+          c: { a: 0; k: number[] } | { a: 1; k: LottieKey<number[]>[] };
+          o: { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
+          r: number;
+          nm: string;
+          mn: string;
+          hd: boolean;
+      }
+    | {
+          ty: "st";
+          c: { a: 0; k: number[] } | { a: 1; k: LottieKey<number[]>[] };
+          o: { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
+          w: { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
+          lc: number;
+          lj: number;
+          ml: number;
+          nm: string;
+          mn: string;
+          hd: boolean;
+      };
+export type LottieGroup = {
+    ty: "gr";
+    it: LottieItem[];
+    nm: string;
+    np: number;
+    cix: number;
+    bm: number;
+    ix: number;
+    mn: string;
+    hd: boolean;
+};
+export type LottieItem = LottieContour | LottiePaint | LottieTransform | LottieGroup;
+type LottieLayer = {
+    ddd: number;
+    ind: number;
+    ty: number;
+    nm: string;
+    sr: number;
+    ks: {
+        o: LottieValue<number>;
+        r: LottieValue<number>;
+        p: LottieValue<number[]>;
+        a: LottieValue<number[]>;
+        s: LottieValue<number[]>;
+    };
+    ao: number;
+    shapes: LottieItem[];
+    ip: number;
+    op: number;
+    st: number;
+    bm: number;
+};
 
 /**
  * Checks that exported vertices and tangents follow the same curve without a style or topology change.
@@ -40,7 +132,7 @@ function fitsEase(frames: readonly (ExportShape | undefined)[], span: EaseSpan) 
                         Math.hypot(
                             x - (from[n][0] + p * (to[n][0] - from[n][0])),
                             y - (from[n][1] + p * (to[n][1] - from[n][1])),
-                        ) > 0.5,
+                        ) > TWEEN_POSITION_TOLERANCE,
                 )
             ) {
                 return false;
@@ -48,6 +140,47 @@ function fitsEase(frames: readonly (ExportShape | undefined)[], span: EaseSpan) 
         }
     }
     return true;
+}
+
+/**
+ * Applies an interpolated group transform to one local shape for a baked frame.
+ * @param shape Local-coordinate shape from a G span.
+ * @param span Group transform span.
+ * @param frame Zero-based frame to transform.
+ * @returns Shape expressed in stage coordinates.
+ */
+function bakeGroupFrame(shape: ExportShape, span: GroupSpan, frame: number): ExportShape {
+    const t = (frame - span.start) / (span.end - span.start);
+    const eased = t + (span.ease / 100) * t * (1 - t);
+    const { startTransform: from, endTransform: to, anchor } = span;
+    const x = from.x + eased * (to.x - from.x);
+    const y = from.y + eased * (to.y - from.y);
+    const rotation = ((from.rotation + eased * (to.rotation - from.rotation)) * Math.PI) / 180;
+    const scaleX = from.scaleX + eased * (to.scaleX - from.scaleX);
+    const scaleY = from.scaleY + eased * (to.scaleY - from.scaleY);
+    const cos = Math.cos(rotation);
+    const sin = Math.sin(rotation);
+    /**
+     * Transforms a point or relative tangent by the interpolated group matrix.
+     * @param px Local x coordinate.
+     * @param py Local y coordinate.
+     * @param translate Whether to apply the anchor and position.
+     * @returns Transformed coordinate pair.
+     */
+    const point = (px: number, py: number, translate: boolean): [number, number] => [
+        (translate ? x : 0) +
+            cos * scaleX * (px - (translate ? anchor.x : 0)) -
+            sin * scaleY * (py - (translate ? anchor.y : 0)),
+        (translate ? y : 0) +
+            sin * scaleX * (px - (translate ? anchor.x : 0)) +
+            cos * scaleY * (py - (translate ? anchor.y : 0)),
+    ];
+    return {
+        ...shape,
+        vertices: shape.vertices.map(([px, py]) => point(px, py, true)),
+        inTangents: shape.inTangents.map(([px, py]) => point(px, py, false)),
+        outTangents: shape.outTangents.map(([px, py]) => point(px, py, false)),
+    };
 }
 
 /**
@@ -111,9 +244,35 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
         .sort((a, b) => a.shapeIndex - b.shapeIndex || a.pathIndex - b.pathIndex);
     const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
     let nextExtraLayerIndex = maxShapeIndex + 2;
-    const layers = [];
+    const layers: LottieLayer[] = [];
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
-        const shapeFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[slot]);
+        const sourceFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[slot]);
+        const groupSpans = input.groupSpans.filter((span) => span.slot === slot);
+        // shortcut: group only when a single span covers the whole export range; partial/multiple spans bake; upgrade when partial spans are needed.
+        const groupSpan =
+            groupSpans.length === 1 && groupSpans[0].start === 0 && groupSpans[0].end === frameCount - 1
+                ? groupSpans[0]
+                : undefined;
+        const shapeFrames = [...sourceFrames];
+        if (groupSpans.length && !groupSpan) {
+            for (const span of groupSpans) {
+                const localShape = sourceFrames[span.start];
+                if (!localShape) {
+                    continue;
+                }
+                for (let frame = span.start; frame <= span.end; frame++) {
+                    shapeFrames[frame] = bakeGroupFrame(localShape, span, frame);
+                    if (frame < span.end) {
+                        input.diagnostics.push({
+                            frame: input.startFrameIndex + frame + 1,
+                            layer: localShape.layer,
+                            kind: "tween-baked",
+                            reason: "classic",
+                        });
+                    }
+                }
+            }
+        }
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
             let strokeStyle: string | undefined;
@@ -166,6 +325,16 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: frameCount,
                 s: [pathShape(lastFrame, vertexCount)],
             });
+            if (groupSpan) {
+                const startShape = shapeFrames[groupSpan.start];
+                if (!startShape) {
+                    continue;
+                }
+                pathKeys.splice(0, pathKeys.length, {
+                    t: groupSpan.start,
+                    s: [pathShape(startShape, startShape.vertices.length)],
+                });
+            }
             const removeKeys = new Set<number>();
             let priorEnd = -1;
             for (const span of input.easeSpans
@@ -233,6 +402,96 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 (frame) => [frame?.color ? Math.round(((frame.alpha ?? 255) / 255) * 100) : 0],
                 [0],
             );
+            const shapeItems: LottieItem[] = [
+                {
+                    ty: "sh" as const,
+                    ks: groupSpan
+                        ? { a: 0, k: pathKeys[0].s[0] }
+                        : { a: 1, k: pathKeys.filter(({ t }) => !removeKeys.has(t)) },
+                    nm: "Contour",
+                    mn: "ADBE Vector Shape - Group",
+                    hd: false,
+                },
+                // Lottie draws earlier items on top, so the stroke precedes the fill to match Animate's stacking.
+                ...(firstStroke
+                    ? [
+                          {
+                              ty: "st" as const,
+                              c: groupSpan
+                                  ? { a: 0 as const, k: strokeColors[groupSpan.start].s }
+                                  : { a: 1 as const, k: strokeColors },
+                              o: groupSpan
+                                  ? { a: 0 as const, k: strokeOpacities[groupSpan.start].s[0] }
+                                  : { a: 1 as const, k: strokeOpacities },
+                              w: groupSpan
+                                  ? { a: 0 as const, k: strokeWidths[groupSpan.start].s[0] }
+                                  : { a: 1 as const, k: strokeWidths },
+                              lc: firstStroke.cap,
+                              lj: firstStroke.join,
+                              ml: firstStroke.miterLimit,
+                              nm: "Stroke",
+                              mn: "ADBE Vector Graphic - Stroke",
+                              hd: false,
+                          },
+                      ]
+                    : []),
+                ...(firstFill
+                    ? [
+                          {
+                              ty: "fl" as const,
+                              c: groupSpan
+                                  ? { a: 0 as const, k: colorKeys[groupSpan.start].s }
+                                  : { a: 1 as const, k: colorKeys.filter(({ t }) => !removeKeys.has(t)) },
+                              o: groupSpan
+                                  ? { a: 0 as const, k: opacityKeys[groupSpan.start].s[0] }
+                                  : { a: 1 as const, k: opacityKeys.filter(({ t }) => !removeKeys.has(t)) },
+                              r: 1,
+                              nm: "Fill",
+                              mn: "ADBE Vector Graphic - Fill",
+                              hd: false,
+                          },
+                      ]
+                    : []),
+            ];
+            /**
+             * Creates eased transform keyframes between two endpoint values.
+             * @param span Group tween span.
+             * @param from Start values.
+             * @param to End values.
+             * @returns Two Lottie transform keyframes.
+             */
+            const transformKeys = (span: NonNullable<typeof groupSpan>, from: number[], to: number[]) => [
+                {
+                    t: span.start,
+                    s: from,
+                    e: to,
+                    o: { x: 1 / 3, y: (1 + span.ease / 100) / 3 },
+                    i: { x: 2 / 3, y: (2 + span.ease / 100) / 3 },
+                },
+                { t: span.end, s: to },
+            ];
+            if (groupSpan) {
+                const { startTransform: from, endTransform: to } = groupSpan;
+                const transform: LottieAnimatedTransform = {
+                    ty: "tr" as const,
+                    p: { a: 1, k: transformKeys(groupSpan, [from.x, from.y], [to.x, to.y]) },
+                    a: { a: 0, k: [groupSpan.anchor.x, groupSpan.anchor.y] },
+                    s: {
+                        a: 1,
+                        k: transformKeys(
+                            groupSpan,
+                            [from.scaleX * 100, from.scaleY * 100],
+                            [to.scaleX * 100, to.scaleY * 100],
+                        ),
+                    },
+                    r: { a: 1, k: transformKeys(groupSpan, [from.rotation], [to.rotation]) },
+                    o: { a: 0, k: 100 },
+                    sk: { a: 0, k: 0 },
+                    sa: { a: 0, k: 0 },
+                    nm: "Transform",
+                };
+                shapeItems.push(transform);
+            }
             layers.push({
                 ddd: 0,
                 ind: pathIndex === 0 ? shapeIndex + 1 : nextExtraLayerIndex++,
@@ -247,56 +506,34 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     s: { a: 0, k: [100, 100, 100] },
                 },
                 ao: 0,
-                shapes: [
-                    {
-                        ty: "sh",
-                        ks: { a: 1, k: pathKeys.filter(({ t }) => !removeKeys.has(t)) },
-                        nm: "Contour",
-                        mn: "ADBE Vector Shape - Group",
-                        hd: false,
-                    },
-                    // Lottie draws earlier items on top, so the stroke precedes the fill to match Animate's stacking.
-                    ...(firstStroke
-                        ? [
-                              {
-                                  ty: "st",
-                                  c: { a: 1, k: strokeColors },
-                                  o: { a: 1, k: strokeOpacities },
-                                  w: { a: 1, k: strokeWidths },
-                                  lc: firstStroke.cap,
-                                  lj: firstStroke.join,
-                                  ml: firstStroke.miterLimit,
-                                  nm: "Stroke",
-                                  mn: "ADBE Vector Graphic - Stroke",
-                                  hd: false,
-                              },
-                          ]
-                        : []),
-                    ...(firstFill
-                        ? [
-                              {
-                                  ty: "fl",
-                                  c: { a: 1, k: colorKeys.filter(({ t }) => !removeKeys.has(t)) },
-                                  o: { a: 1, k: opacityKeys.filter(({ t }) => !removeKeys.has(t)) },
-                                  r: 1,
-                                  nm: "Fill",
-                                  mn: "ADBE Vector Graphic - Fill",
-                                  hd: false,
-                              },
-                          ]
-                        : []),
-                    {
-                        ty: "tr",
-                        p: { a: 0, k: [0, 0] },
-                        a: { a: 0, k: [0, 0] },
-                        s: { a: 0, k: [100, 100] },
-                        r: { a: 0, k: 0 },
-                        o: { a: 0, k: 100 },
-                        sk: { a: 0, k: 0 },
-                        sa: { a: 0, k: 0 },
-                        nm: "Transform",
-                    },
-                ],
+                shapes: groupSpan
+                    ? [
+                          {
+                              ty: "gr",
+                              it: shapeItems,
+                              nm: "Group",
+                              np: shapeItems.length,
+                              cix: 2,
+                              bm: 0,
+                              ix: 1,
+                              mn: "ADBE Vector Group",
+                              hd: false,
+                          },
+                      ]
+                    : [
+                          ...shapeItems,
+                          {
+                              ty: "tr",
+                              p: { a: 0, k: [0, 0] },
+                              a: { a: 0, k: [0, 0] },
+                              s: { a: 0, k: [100, 100] },
+                              r: { a: 0, k: 0 },
+                              o: { a: 0, k: 100 },
+                              sk: { a: 0, k: 0 },
+                              sa: { a: 0, k: 0 },
+                              nm: "Transform",
+                          },
+                      ],
                 ip: 0,
                 op: frameCount,
                 st: 0,

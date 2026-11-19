@@ -24,7 +24,7 @@ Diagnostics are returned as `{ frame, layer, kind }`, plus a `reason` for kinds 
 | `frame-script` | An exported main-timeline keyframe has a non-blank script (ignored), or any keyframe script in a MovieClip has an unsupported statement/target or a script-jump cycle; the whole MovieClip falls back to simple looping. |
 | `mask` | A stage or symbol timeline layer is a mask or masked layer. |
 | `tween` | A stage or symbol timeline tween frame was omitted. `motion-not-supported` means a Motion tween, `convert-failed` means conversion threw, and `not-keyframed` means conversion left non-keyframes. Other omissions, such as unsupported color effects or a never-saved document, may have no `reason` (VM: `server/test/lottie/export-lottie.test.ts`). |
-| `tween-baked` | A tween frame was converted for ordinary extraction (one hold key per exported frame). Reasons: `classic`, `shape`, `unsupported-ease`, and `ease-out-of-tolerance`. Informational; ordinary contour limitations still apply. |
+| `tween-baked` | A tween frame was converted for ordinary extraction (one hold key per exported frame), or an eligible rotating span fell back from a group transform. Reasons: `classic` (ordinary Classic conversion could not be compacted), `shape` (Shape tween), `unsupported-ease` (custom or out-of-range numeric easing), `ease-out-of-tolerance` (translate/scale approximation exceeded tolerance), `rotation-mode` (rotating Classic span is not set to `motionTweenRotate=auto`), `skew` (a per-frame instance matrix is singular or not orthogonal), and `group-out-of-tolerance` (pivot-based group approximation exceeded tolerance or the pivot fit was degenerate). Informational; ordinary contour limitations still apply. |
 | `text` | A text element is unsupported. |
 | `group` | A group element is unsupported. |
 | `drawing-object` | A drawing-object element is unsupported. |
@@ -47,6 +47,11 @@ Both baking and Bézier output require a saved FLA without unsaved edits. Animat
 With an explicit `outputDir`, a never-saved document can still export non-tween content; its tween frames are reported as `tween`. Documents with only unsupported Motion tweens do not require a copy (VM: `server/test/lottie/export-lottie.test.ts`).
 
 A supported Classic tween span (`frame.tweenType === "motion"`) on the stage or inside a Graphic/MovieClip that does not qualify for Bézier output uses one hold key per frame from Animate's interpolated values. Each baked frame emits `tween-baked`, normally with reason `classic`; the span's end keyframe is an ordinary frame unless it begins another tween.
+
+An eligible rotating Classic span can instead use a Lottie group transform: a complete stage-level span with a single static symbol instance, `motionTweenRotate=auto`, and a supported numeric ease. The `G` row carries the local pivot `c`, the eased world positions of `c` at both endpoints, and endpoint rotation and scale. The emitted group uses `c` as its anchor, eases position/rotation/scale together, and keeps the path in symbol-local coordinates. Position tolerance is 0.5 px, scale tolerance 1%, and rotation tolerance 1 degree. A successful group export is not reported as `tween-baked`.
+Group output applies only when the exported range is exactly one rotating Classic tween span; otherwise the tween uses `tween-baked`.
+
+For `group-out-of-tolerance`, detail fields include failing-channel maxima, ease, and endpoint transforms. `frames` contains samples within ±2 frames of each failing channel's maximum-error frame. Position errors are pixels; scale errors are percentages and rotation errors are degrees. A degenerate fit reports `channels=position:degenerate-pivot`. The `rotation-mode` and `skew` reasons have no additional detail fields.
 
 A supported Shape span (`frame.tweenType === "shape"`) uses the same disposable-copy path. Its converted frames use Animate's per-frame contour vertices and report `tween-baked` with reason `shape` (VM and pure tests in `server/test/lottie/`; real render in `verification-runs/lottie-render-2026-11-19T05-29-27-379Z-7905/tween/`).
 

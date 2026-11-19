@@ -46,7 +46,8 @@
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
-    var easeSpans = [], stageSlots = {};
+    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, stageSlots = {};
+    var GROUP_POSITION_TOLERANCE = 0.5, GROUP_SCALE_TOLERANCE = 0.01, GROUP_ROTATION_TOLERANCE = 1;
     /**
      * Reads the transform of a sole, static symbol on an axis-aligned Classic span.
      * @param frame Converted or endpoint frame.
@@ -84,6 +85,153 @@
                 Math.abs(m.d - (first.d + p * (last.d - first.d))) > 0.01 * m.d) fallback = "ease-out-of-tolerance";
         }
         return fallback;
+    }
+    /**
+     * Decomposes an orthogonal instance matrix for a group transform.
+     * @param matrix Animate instance matrix.
+     * @returns Transform components or null when the matrix is skewed or singular.
+     */
+    function groupTransform(matrix) {
+        var sx = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
+        var sy = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
+        if (!sx || !sy || Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 0.0001 * sx * sy) return null;
+        return { tx: matrix.tx, ty: matrix.ty, rotation: Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
+            sx: sx, sy: (matrix.a * matrix.d - matrix.b * matrix.c < 0 ? -sy : sy) };
+    }
+    /**
+     * Checks group interpolation against converted per-frame matrices.
+     * @param frames Converted layer frames.
+     * @param start First span frame.
+     * @param end Terminal keyframe.
+     * @param ease Numeric Classic ease.
+     * @param customEase Whether the span uses unsupported ease settings.
+     * @returns Fallback reason or the endpoint transforms.
+     */
+    function groupFallback(frames, start, end, ease, customEase) {
+        if (customEase || !isFinite(ease) || Math.abs(ease) > 100) return "unsupported-ease";
+        var endpoints = [];
+        for (var endpointFrame = start; endpointFrame <= end; endpointFrame += end - start) {
+            var endpoint = frames[endpointFrame], el = endpoint && endpoint.elements.length === 1 && endpoint.elements[0];
+            if (!el || !el.libraryItem || !el.libraryItem.timeline || el.libraryItem.timeline.frameCount !== 1) return "classic";
+            endpoints.push(groupTransform(el.matrix));
+        }
+        if (!endpoints[0] || !endpoints[1]) return "skew";
+        if (Math.abs(endpoints[1].rotation - endpoints[0].rotation) < 0.001) return "classic";
+        var fallback = null;
+        var maxima = { position: { error: 0 }, scale: { error: 0 }, rotation: { error: 0 } };
+        var matrices = [];
+        var xx = 0, xy = 0, yy = 0, xv = 0, yv = 0;
+        for (var fitFrame = start + 1; fitFrame < end; fitFrame++) {
+            var fitElement = frames[fitFrame] && frames[fitFrame].elements.length === 1 && frames[fitFrame].elements[0];
+            var fit = fitElement && groupTransform(fitElement.matrix);
+            if (!fit) return "skew";
+            var fitT = (fitFrame - start) / (end - start), fitEased = fitT + ease / 100 * fitT * (1 - fitT);
+            var fitFirst = endpoints[0], fitLast = endpoints[1];
+            var ax = fitElement.matrix.a - (1 - fitEased) * frames[start].elements[0].matrix.a -
+                fitEased * frames[end].elements[0].matrix.a;
+            var ac = fitElement.matrix.c - (1 - fitEased) * frames[start].elements[0].matrix.c -
+                fitEased * frames[end].elements[0].matrix.c;
+            var ab = fitElement.matrix.b - (1 - fitEased) * frames[start].elements[0].matrix.b -
+                fitEased * frames[end].elements[0].matrix.b;
+            var ad = fitElement.matrix.d - (1 - fitEased) * frames[start].elements[0].matrix.d -
+                fitEased * frames[end].elements[0].matrix.d;
+            var bx = (1 - fitEased) * fitFirst.tx + fitEased * fitLast.tx - fit.tx;
+            var by = (1 - fitEased) * fitFirst.ty + fitEased * fitLast.ty - fit.ty;
+            xx += ax * ax + ab * ab;
+            xy += ax * ac + ab * ad;
+            yy += ac * ac + ad * ad;
+            xv += ax * bx + ab * by;
+            yv += ac * bx + ad * by;
+        }
+        var determinant = xx * yy - xy * xy;
+        if (!isFinite(determinant) || Math.abs(determinant) < 0.000000000001 * Math.max(1, xx * yy)) {
+            return { reason: "group-out-of-tolerance", detail: "channels=position:degenerate-pivot" };
+        }
+        var anchorX = (xv * yy - yv * xy) / determinant;
+        var anchorY = (yv * xx - xv * xy) / determinant;
+        if (!isFinite(anchorX) || !isFinite(anchorY)) {
+            return { reason: "group-out-of-tolerance", detail: "channels=position:degenerate-pivot" };
+        }
+        var firstMatrix = frames[start].elements[0].matrix, lastMatrix = frames[end].elements[0].matrix;
+        var firstWorld = { x: firstMatrix.tx + firstMatrix.a * anchorX + firstMatrix.c * anchorY,
+            y: firstMatrix.ty + firstMatrix.b * anchorX + firstMatrix.d * anchorY };
+        var lastWorld = { x: lastMatrix.tx + lastMatrix.a * anchorX + lastMatrix.c * anchorY,
+            y: lastMatrix.ty + lastMatrix.b * anchorX + lastMatrix.d * anchorY };
+        for (var sample = start; sample <= end; sample++) {
+            var frame = frames[sample], element = frame && frame.elements.length === 1 && frame.elements[0];
+            var actual = element && groupTransform(element.matrix);
+            if (!actual) return "skew";
+            matrices.push({ frame: sample, value: sample + ":" + actual.tx + "," + actual.ty + "," + actual.rotation + "," + actual.sx + "," + actual.sy });
+            if (sample === start || sample === end) continue;
+            var t = (sample - start) / (end - start), eased = t + ease / 100 * t * (1 - t);
+            var tx = firstWorld.x + eased * (lastWorld.x - firstWorld.x);
+            var ty = firstWorld.y + eased * (lastWorld.y - firstWorld.y);
+            var rotation = endpoints[0].rotation + eased * (endpoints[1].rotation - endpoints[0].rotation);
+            var sx = endpoints[0].sx + eased * (endpoints[1].sx - endpoints[0].sx);
+            var sy = endpoints[0].sy + eased * (endpoints[1].sy - endpoints[0].sy);
+            var positionActual = { tx: element.matrix.tx + element.matrix.a * anchorX + element.matrix.c * anchorY,
+                ty: element.matrix.ty + element.matrix.b * anchorX + element.matrix.d * anchorY };
+            var errors = {
+                position: Math.sqrt(Math.pow(tx - positionActual.tx, 2) + Math.pow(ty - positionActual.ty, 2)),
+                scale: Math.max(Math.abs(actual.sx - sx) / Math.abs(actual.sx) * 100,
+                    Math.abs(actual.sy - sy) / Math.abs(actual.sy) * 100),
+                rotation: Math.abs(actual.rotation - rotation)
+            };
+            var candidates = { tx: tx, ty: ty, rotation: rotation, sx: sx, sy: sy };
+            var channels = [
+                ["position", GROUP_POSITION_TOLERANCE],
+                ["scale", GROUP_SCALE_TOLERANCE * 100],
+                ["rotation", GROUP_ROTATION_TOLERANCE]
+            ];
+            for (var channelIndex = 0; channelIndex < channels.length; channelIndex++) {
+                var channel = channels[channelIndex][0], tolerance = channels[channelIndex][1];
+                if (errors[channel] > maxima[channel].error) {
+                    maxima[channel] = { error: errors[channel], frame: sample, candidate: candidates,
+                        actual: channel === "position" ? positionActual : actual };
+                }
+                if (errors[channel] > tolerance) fallback = "group-out-of-tolerance";
+            }
+        }
+        if (fallback === "group-out-of-tolerance") {
+            var detail = "channels=";
+            var details = [];
+            var detailFrames = {};
+            for (var name in maxima) {
+                var tolerance;
+                for (var channelIndex = 0; channelIndex < channels.length; channelIndex++) {
+                    if (channels[channelIndex][0] === name) tolerance = channels[channelIndex][1];
+                }
+                if (maxima[name].error > tolerance) {
+                    var peak = maxima[name];
+                    for (var nearby = Math.max(start, peak.frame - 2); nearby <= Math.min(end, peak.frame + 2); nearby++) {
+                        detailFrames[nearby] = true;
+                    }
+                    detailFrames[peak.frame] = true;
+                    details.push(name + ":" + peak.error + ">" + tolerance +
+                        "@frame" + peak.frame + ":candidate=" + peak.candidate.tx + "," + peak.candidate.ty + "," +
+                        peak.candidate.rotation + "," + peak.candidate.sx + "," + peak.candidate.sy +
+                        ":actual=" + peak.actual.tx + "," + peak.actual.ty + "," + peak.actual.rotation + "," +
+                        peak.actual.sx + "," + peak.actual.sy);
+                }
+            }
+            detail += details.join(";");
+            var frameDetails = [];
+            for (var matrixIndex = 0; matrixIndex < matrices.length; matrixIndex++) {
+                if (detailFrames[matrices[matrixIndex].frame]) frameDetails.push(matrices[matrixIndex].value);
+            }
+            return { reason: "group-out-of-tolerance", detail: detail + ";ease=" + ease +
+                ";start=" + endpoints[0].tx + "," + endpoints[0].ty + "," + endpoints[0].rotation + "," +
+                endpoints[0].sx + "," + endpoints[0].sy + ";end=" + endpoints[1].tx + "," +
+                endpoints[1].ty + "," + endpoints[1].rotation + "," + endpoints[1].sx + "," +
+                endpoints[1].sy + ";frames=" + frameDetails.join(";") };
+        }
+        endpoints[0].anchorX = anchorX;
+        endpoints[0].anchorY = anchorY;
+        endpoints[0].worldX = firstWorld.x;
+        endpoints[0].worldY = firstWorld.y;
+        endpoints[1].worldX = lastWorld.x;
+        endpoints[1].worldY = lastWorld.y;
+        return endpoints;
     }
     /**
      * Builds the lookup key for one baked frame.
@@ -276,9 +424,29 @@
                 }
                 if (result === "classic" && !scope && (customEase || typeof ease === "number") &&
                     spanStart >= from && spanIndex <= to && spanIndex - spanStart > 1) {
-                    var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
-                    if (fallback) result = fallback;
-                    else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
+                    var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
+                    var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
+                    var startAngle = startEl && Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI;
+                    var endAngle = endEl && Math.atan2(endEl.matrix.b, endEl.matrix.a) * 180 / Math.PI;
+                    var hasRotation = startEl && endEl && Math.abs(startAngle - endAngle) > 0.001;
+                    if (hasRotation && spanFrame.motionTweenRotate !== "auto") result = "rotation-mode";
+                    else if (hasRotation) {
+                        var groupResult = groupFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
+                        if (groupResult instanceof Array) {
+                            result = "group";
+                            groupSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex,
+                                ease: ease, first: groupResult[0], last: groupResult[1],
+                                anchorX: groupResult[0].anchorX, anchorY: groupResult[0].anchorY });
+                            groupStarts[bakeKey("", spanLayer, spanStart)] = true;
+                            for (var suppressFrame = spanStart; suppressFrame <= spanIndex; suppressFrame++) {
+                                groupSuppress[bakeKey("", spanLayer, suppressFrame)] = true;
+                            }
+                        } else result = groupResult;
+                    } else {
+                        var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
+                        if (fallback) result = fallback;
+                        else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
+                    }
                 }
                 for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
                     bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
@@ -427,7 +595,14 @@
      */
     function skipTweenFrame(frame, key, frameIndex, layerName) {
         var result = bakeResults[key];
-        if (result === "classic" || result === "shape" || result === "unsupported-ease" || result === "ease-out-of-tolerance") {
+        if (result && typeof result === "object") {
+            diag(frameIndex, layerName, "tween-baked", result.reason + ";" + result.detail);
+            return false;
+        }
+        if (result === "group") return false;
+        if (result === "classic" || result === "shape" || result === "unsupported-ease" ||
+            result === "ease-out-of-tolerance" || result === "rotation-mode" ||
+            result === "skew" || result === "group-out-of-tolerance") {
             diag(frameIndex, layerName, "tween-baked", result);
         } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
             // Motion conversion left property keys and a stale matrix in the Animate probe.
@@ -462,9 +637,10 @@
      * @param elapsedFrame Frames elapsed since this layer exposure began.
      * @param layerName Parent layer name.
      * @param parentMatrix Composed ancestor transform, or null on the stage.
+     * @param localOnly Whether to retain symbol-local vertices.
      * @returns Extracted shapes and diagnostics.
      */
-    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix) {
+    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly) {
         var item = instance.libraryItem;
         if (!item) {
             diag(parentFrame, layerName, "nested-symbol");
@@ -558,20 +734,21 @@
                             for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
                                 for (var point = 0; point < paths[pathIndex].points.length; point++) {
                                     var rawPoint = paths[pathIndex].points[point];
-                                    var transformed = [matrix.a * rawPoint[0] + matrix.c * rawPoint[1] + matrix.tx,
-                                        matrix.b * rawPoint[0] + matrix.d * rawPoint[1] + matrix.ty];
+                                    var transformed = localOnly ? [rawPoint[0], rawPoint[1]] :
+                                        [matrix.a * rawPoint[0] + matrix.c * rawPoint[1] + matrix.tx,
+                                            matrix.b * rawPoint[0] + matrix.d * rawPoint[1] + matrix.ty];
                                     if (rawPoint.length > 2) {
                                         for (var coordinate = 2; coordinate < rawPoint.length; coordinate += 2) {
                                             var controlX = rawPoint[coordinate];
                                             var controlY = rawPoint[coordinate + 1];
-                                            transformed.push(matrix.a * controlX + matrix.c * controlY + matrix.tx,
-                                                matrix.b * controlX + matrix.d * controlY + matrix.ty);
+                                            transformed.push(localOnly ? controlX : matrix.a * controlX + matrix.c * controlY + matrix.tx,
+                                                localOnly ? controlY : matrix.b * controlX + matrix.d * controlY + matrix.ty);
                                         }
                                     }
                                     paths[pathIndex].points[point] = transformed;
                                 }
                             }
-                            if (paths[0].stroke) {
+                            if (paths[0].stroke && !localOnly) {
                                 var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
                                 var scaleY = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
                                 var dot = matrix.a * matrix.c + matrix.b * matrix.d;
@@ -618,6 +795,9 @@
                     continue;
                 }
                 var isMask = layer.layerType === "mask" || layer.layerType === "masked";
+                var bakeResult = bakeResults[bakeKey("", layerIndex, frameIndex)];
+                if (groupSuppress[bakeKey("", layerIndex, frameIndex)] &&
+                    !groupStarts[bakeKey("", layerIndex, frameIndex)]) continue;
                 if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
                 for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                     var element = elements[elementIndex];
@@ -625,7 +805,8 @@
                         diag(frameIndex, layerName, "mask");
                     } else if (element.elementType === "instance" && element.instanceType === "symbol") {
                         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null);
+                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null,
+                            !!groupStarts[bakeKey("", layerIndex, frameIndex)]);
                         if (elements.length === 1 && expanded.length === 1 && !expanded[0].rectangle.paths &&
                             !expanded[0].rectangle.stroke) {
                             stageSlots[bakeKey("", layerIndex, frameIndex)] = shapes.length;
@@ -697,6 +878,14 @@
                 if (stageSlots[bakeKey("", span.layer, sample)] !== slot) stable = false;
             }
             if (stable) output.push("E|" + span.start + "|" + span.end + "|" + slot + "|" + span.ease);
+        }
+        for (var groupIndex = 0; groupIndex < groupSpans.length; groupIndex++) {
+            var group = groupSpans[groupIndex], groupSlot = stageSlots[bakeKey("", group.layer, group.start)];
+            if (groupSlot === undefined) continue;
+            var a = group.first, b = group.last;
+            output.push("G|" + group.start + "|" + group.end + "|" + groupSlot + "|" + group.ease + "|" +
+                [group.anchorX, group.anchorY, a.worldX, a.worldY, a.rotation, a.sx, a.sy,
+                    b.worldX, b.worldY, b.rotation, b.sx, b.sy].join("|"));
         }
         // The JSFL runner JSON-parses every result, so the line protocol travels as one JSON string.
         return serialize(output.join("\n"));
