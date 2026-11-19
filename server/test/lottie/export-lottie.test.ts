@@ -1097,6 +1097,43 @@ test("Lottie export keeps Animate's non-linear Classic positions and converted G
     assert.deepEqual(firstXs(run.result), [10, 21, 42, 100]);
 });
 
+test("Lottie export bakes Shape tween vertices on a symbol timeline", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Morph", innerSpan: "shape", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined);
+    assert.deepEqual(run.convertCalls, [[-1, 0, 2]]);
+    assert.deepEqual(firstXs(run.result), [10, 20, 30]);
+    assert.match(String(run.result), /D\|1\|Morph\|tween-baked\|shape/);
+});
+
+test("Lottie export omits Motion property keys without attempting conversion", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [0, 30, 60].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    assert.deepEqual(run.convertCalls, []);
+    assert.deepEqual(firstXs(run.result), []);
+    for (const frame of [0, 1, 2]) {
+        assert.ok(String(run.result).split("\n").includes(`D|${frame}|Move|tween|motion-not-supported`));
+    }
+});
+
+test("Lottie export does not refuse an unsaved document that only has a Motion tween", async () => {
+    const run = await runExportLottieJsfl({
+        isModified: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [0, 30, 60].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    assert.equal(run.modifiedCallCount(), 0);
+    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween|motion-not-supported"));
+});
+
 test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {
     for (const itemType of ["graphic", "movie clip"]) {
         const run = await runExportLottieJsfl({

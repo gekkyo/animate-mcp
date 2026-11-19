@@ -40,6 +40,34 @@ test("convert translates quadratic controls into relative tangents", () => {
     assert.deepEqual(path.i[0], [0, -20 / 3]);
 });
 
+test("convert writes baked Shape vertices as per-frame holds without changing the diagnostic format", () => {
+    const result = animation([
+        rectangle(0),
+        rectangle(1, "16711680", "2,0;18,0;18,12;2,12"),
+        rectangle(2, "16711680", "4,0;26,0;26,14;4,14"),
+        "D|0|Layer|tween-baked|shape",
+        "D|1|Layer|tween-baked|shape",
+        "D|1|Other|tween|not-keyframed",
+    ]);
+    const keys = result.animation.layers[0].shapes.find(({ ty }) => ty === "sh")?.ks.k;
+    assert.deepEqual(
+        keys?.slice(0, 3).map(({ h, s }) => [h, s?.[0]?.v[1]]),
+        [
+            [1, [10, 0]],
+            [1, [18, 0]],
+            [1, [26, 0]],
+        ],
+    );
+    assert.deepEqual(
+        result.diagnostics.map(({ kind, reason }) => [kind, reason]),
+        [
+            ["tween-baked", "shape"],
+            ["tween-baked", "shape"],
+            ["tween", "not-keyframed"],
+        ],
+    );
+});
+
 test("convert writes a rotating baked tween as one hold key of rotated vertices per frame", () => {
     // Frames 0-2 are baked Classic span frames (Animate's per-frame matrices); frame 3 is the end keyframe.
     const corners = [

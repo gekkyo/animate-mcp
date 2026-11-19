@@ -4,19 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 
-// Tween fixture: Classic spans on frames 1-10 (zero-based 0-9) with the end keyframe on frame 11.
+// Sample ten Classic/Shape span frames and their terminal keyframe, plus eleven Motion frames.
 const TWEEN_FRAME_COUNT = 11;
-// The rotating box stays above y=200 and the plain box below it, so each is measured alone.
 const TWEEN_REGIONS = [
-    { layer: "smoke_tween_rotate", top: 0, bottom: 200 },
-    { layer: "smoke_tween_plain", top: 200, bottom: Infinity },
+    { layer: "smoke_tween_rotate", top: 0, bottom: 145, type: "motion", reason: "classic" },
+    { layer: "smoke_tween_shape", top: 145, bottom: 200, type: "shape", reason: "shape" },
+    { layer: "smoke_tween_motion", top: 200, bottom: 265, type: "motion object", reason: "motion-not-supported" },
+    { layer: "smoke_tween_plain", top: 265, bottom: Infinity, type: "motion", reason: "classic" },
 ];
 // Ticket tolerance: position 0.5 px, scale and opacity 1 %.
 const TWEEN_POSITION_TOLERANCE = 0.5;
 const TWEEN_SCALE_TOLERANCE = 0.01;
 const TWEEN_ALPHA_TOLERANCE = 0.01;
 
-/** Builds a rotating Classic tween on stage and an eased scale tween inside a Graphic.
+/** Builds Classic, Shape and Motion tween fixtures.
  * @param runValue Executes fixture JSFL and returns its result.
  * @param pathURI Exact disposable document URI.
  * @param stage Fixture stage dimensions and frame rate.
@@ -99,6 +100,24 @@ async function createTweenFixture(runValue, pathURI, stage) {
                     }
                 }
             }
+            var shapeLayer = timeline.addNewLayer("smoke_tween_shape", "normal", true);
+            timeline.currentLayer = shapeLayer; timeline.currentFrame = 0;
+            doc.addNewRectangle({left:40,top:155,right:70,bottom:175},0,false,true);
+            timeline.insertBlankKeyframe(10);
+            timeline.currentFrame = 10;
+            doc.addNewRectangle({left:200,top:150,right:260,bottom:190},0,false,true);
+            timeline.layers[shapeLayer].frames[0].tweenType = "shape";
+            var sf = timeline.layers[shapeLayer].frames;
+            rows.push(["tween","smoke_tween_shape",sf[0].tweenType,sf[0].duration,sf[5].tweenType,sf[5].startFrame,"","",sf[10].tweenType].join("\\t"));
+
+            var motionLayer = timeline.addNewLayer("smoke_tween_motion", "normal", true);
+            timeline.currentLayer = motionLayer; timeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x:60,y:235}, "tween_box")) throw new Error("Could not place Motion target");
+            timeline.createMotionObject(0,11);
+            timeline.currentFrame = 10;
+            var mf = timeline.layers[motionLayer].frames;
+            mf[10].elements[0].x = 260;
+            rows.push(["tween","smoke_tween_motion",mf[0].tweenType,mf[0].duration,mf[5].tweenType,mf[5].startFrame,"","",mf[10].tweenType].join("\\t"));
             timeline.currentFrame = 0;
         } catch (error) { operationError = String(error); }
         finally {
@@ -110,7 +129,7 @@ async function createTweenFixture(runValue, pathURI, stage) {
         fl.setActiveWindow(doc);
         return rows.join("\\n");
     })()`;
-    return String(await runValue(code, "create Classic tween fixture"));
+    return String(await runValue(code, "create tween fixtures"));
 }
 
 /** Reads document state that a tween export must leave unchanged.
@@ -183,12 +202,16 @@ async function compareTweenRender(animation, playerBytes, browserPath, animateFr
                 PNG.sync.write(rendered),
             );
             const expected = PNG.sync.read(await readFile(animateFrames[frame]));
-            for (const { layer, top, bottom } of TWEEN_REGIONS) {
+            for (const { layer, top, bottom, reason } of TWEEN_REGIONS) {
                 const animate = measureInk(expected, top, Math.min(bottom, expected.height));
                 const lottie = measureInk(rendered, top, Math.min(bottom, rendered.height));
                 const record = { frame, layer, animate, lottie };
                 records.push(record);
                 assert.ok(animate.area > 100, `Animate frame ${frame} shows ${layer}`);
+                if (reason === "motion-not-supported") {
+                    assert.equal(lottie.area, 0, `unconverted Motion span is omitted at frame ${frame}`);
+                    continue;
+                }
                 assert.ok(lottie.area > 100, `Lottie frame ${frame} shows ${layer}`);
                 // The opaque black interiors expose alpha independently of the anti-aliased edges.
                 const scale = Math.sqrt(lottie.area / lottie.maxInk / (animate.area / animate.maxInk));
@@ -217,7 +240,7 @@ async function compareTweenRender(animation, playerBytes, browserPath, animateFr
     });
 }
 
-/** Runs the Classic tween fixture and compares Animate and Lottie frames.
+/** Runs the tween fixtures and compares Animate and Lottie frames.
  * @param options Tween fixture runner settings.
  * @param options.pathURI Exact disposable FLA URI.
  * @param options.tweenDir Directory for tween evidence.
@@ -252,32 +275,40 @@ export async function runTweenComparison({
     const tweenRows = tweenReadback.split("\n").map((line) => line.split("\t"));
     assert.equal(tweenRows.length, TWEEN_REGIONS.length, "one readback row per tween layer");
     for (const [, layer, spanType, duration, middleType, middleStart, middleRotation, , endType] of tweenRows) {
-        assert.equal(spanType, "motion", `${layer} start keyframe is a Classic tween`);
-        assert.equal(Number(duration), TWEEN_FRAME_COUNT - 1, `${layer} span length`);
-        assert.equal(middleType, "motion", `${layer} middle frame is inside the span`);
+        const region = TWEEN_REGIONS.find((entry) => entry.layer === layer);
+        assert.ok(region, `unknown fixture ${layer}`);
+        const isMotion = region.type === "motion object";
+        assert.equal(spanType, region.type, `${layer} start kind`);
+        assert.ok(isMotion ? Number(duration) >= TWEEN_FRAME_COUNT : Number(duration) === TWEEN_FRAME_COUNT - 1);
+        assert.equal(middleType, region.type, `${layer} middle frame is inside the span`);
         assert.equal(Number(middleStart), 0, `${layer} middle frame belongs to the first keyframe's span`);
-        assert.equal(endType, "none", `${layer} end keyframe is not a tween span`);
+        assert.equal(endType, isMotion ? region.type : "none");
         if (layer === "smoke_tween_rotate") {
             assert.ok(Number(middleRotation) > 10, "the rotating tween interpolates rotation at frame 6");
         }
     }
     const modifiedState = (await readTweenDocumentState(runValue, pathURI)).split("\t");
     assert.equal(modifiedState[1], "true", "the new tween fixture has unsaved edits");
-    const refused = await runExportLottie({ outputDir: join(tweenDir, "lottie") });
+    const exportArgs = { outputDir: join(tweenDir, "lottie"), endFrame: TWEEN_FRAME_COUNT };
+    const refused = await runExportLottie(exportArgs);
     assert.equal(refused?.isError, true, "export_lottie refuses a tween span with unsaved edits");
     assert.match(toolMessage(refused), /unsaved edits.*save and run again/i);
     await saveTweenDocument(runValue, pathURI);
     const stateBefore = await readTweenDocumentState(runValue, pathURI);
     const tweenExport = requireToolSuccess(
-        await runExportLottie({ outputDir: join(tweenDir, "lottie") }),
-        "export_lottie Classic tweens via execute_write",
+        await runExportLottie(exportArgs),
+        "export_lottie tween fixtures via execute_write",
     );
     assert.equal(tweenExport.frameCount, TWEEN_FRAME_COUNT);
-    // Every span frame (frames 1-10 for both layers) is baked; nothing stays an unsupported `tween`.
     assert.deepEqual(
         tweenExport.diagnostics.map(({ frame, layer, kind, reason }) => `${layer}:${frame}:${kind}:${reason}`).sort(),
-        TWEEN_REGIONS.flatMap(({ layer }) =>
-            Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, index) => `${layer}:${index + 1}:tween-baked:classic`),
+        TWEEN_REGIONS.flatMap(({ layer, reason }) =>
+            reason === "motion-not-supported"
+                ? Array.from({ length: TWEEN_FRAME_COUNT }, (_, index) => `${layer}:${index + 1}:tween:${reason}`)
+                : Array.from(
+                      { length: TWEEN_FRAME_COUNT - 1 },
+                      (_, index) => `${layer}:${index + 1}:tween-baked:${reason}`,
+                  ),
         ).sort(),
     );
     assert.equal(

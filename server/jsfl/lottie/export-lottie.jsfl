@@ -44,7 +44,7 @@
     var tweenMovieScriptPlans = {};
     // Library item names ("$name" keys) that own a tween frame reachable from the exported range.
     var tweenItems = {};
-    // Classic conversion outcomes keyed by "$scope|layer|frame".
+    // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
     /**
      * Builds the lookup key for one baked frame.
@@ -85,6 +85,14 @@
         return { frame: frame, kind: null };
     }
     /**
+     * Checks whether a frame is a span the disposable copy can bake (Classic or Shape; Motion is never baked).
+     * @param frame Animate frame.
+     * @returns True for Classic and Shape tween frames.
+     */
+    function isBakeableTween(frame) {
+        return !!frame && (frame.tweenType === "motion" || frame.tweenType === "shape");
+    }
+    /**
      * Checks whether a symbol frame reached during playback contains a tween span.
      * @param instance Animate symbol instance.
      * @param elapsedFrame Frames since the instance exposure began.
@@ -118,7 +126,7 @@
             var frame = symbolLayerInfo.frames[innerFrame];
             var elements = frame ? frame.elements : null;
             if (!elements) continue;
-            if (frame.tweenType && frame.tweenType !== "none") {
+            if (isBakeableTween(frame)) {
                 tweenItems[itemKey] = item.name;
                 found = true;
             }
@@ -146,7 +154,7 @@
                 var frame = layer.frames[stageFrame];
                 var elements = frame ? frame.elements : null;
                 if (!elements || layer.layerType === "mask" || layer.layerType === "masked") continue;
-                if (frame.tweenType && frame.tweenType !== "none") found = true;
+                if (isBakeableTween(frame)) found = true;
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if ((element.elementType === "instance" || element.instanceType === "symbol") &&
@@ -185,7 +193,7 @@
         return false;
     }
     /**
-     * Converts supported Classic tween spans of one timeline to keyframes and records the converted frames.
+     * Converts tween spans of one timeline to keyframes and records the conversion outcomes.
      * Spans stay unconverted (so they keep the `tween` diagnostic) when they change a color effect,
      * when Animate refuses the conversion, or when readback shows frames that are still not keyframes.
      * @param spanTimeline Timeline of the disposable copy (main timeline or a Library item timeline).
@@ -205,21 +213,23 @@
                 var spanLength = validLength ? readLength : 1;
                 var spanStart = spanIndex;
                 spanIndex += spanLength;
-                // Classic tweens read "motion"; Motion tweens ("motion object") and Shape tweens are not baked here.
+                var type = spanFrame && spanFrame.tweenType;
+                var kind = type === "motion" ? "classic" : type === "shape" ? "shape" : null;
                 // An unreadable duration leaves the span's extent unknown, so it is not baked.
-                if (!spanFrame || !validLength || spanFrame.startFrame !== spanStart || spanFrame.tweenType !== "motion" ||
-                    spanStart > to || spanStart + spanLength - 1 < from ||
-                    spanIndex >= spanLayerInfo.frames.length ||
-                    keyHasColorEffect(spanFrame) || keyHasColorEffect(spanLayerInfo.frames[spanStart + spanLength])) continue;
-                var result = "classic";
+                if (!kind || !validLength || spanFrame.startFrame !== spanStart ||
+                    spanStart > to || spanIndex - 1 < from ||
+                    !spanLayerInfo.frames[spanIndex] ||
+                    keyHasColorEffect(spanFrame) || keyHasColorEffect(spanLayerInfo.frames[spanIndex])) continue;
+                var result = kind;
                 try {
                     spanTimeline.currentLayer = spanLayer;
                     spanTimeline.convertToKeyframes(spanStart, spanIndex);
                 } catch (convertError) {
                     result = "convert-failed";
                 }
-                for (var checkFrame = spanStart; result === "classic" && checkFrame < spanIndex; checkFrame++) {
-                    if (!spanLayerInfo.frames[checkFrame] || spanLayerInfo.frames[checkFrame].startFrame !== checkFrame) {
+                for (var checkFrame = spanStart; result === kind && checkFrame < spanIndex; checkFrame++) {
+                    var convertedFrame = spanLayerInfo.frames[checkFrame];
+                    if (!convertedFrame || convertedFrame.startFrame !== checkFrame) {
                         result = "not-keyframed";
                     }
                 }
@@ -230,9 +240,9 @@
         }
     }
     /**
-     * Bakes Classic tweens on the copy's main timeline and in every Library item that owns a reachable tween.
+     * Bakes tweens on the copy's main timeline and in every Library item that owns a reachable tween.
      */
-    function bakeClassicTweens() {
+    function bakeTweens() {
         bakeSpans(timeline, "", firstFrame, lastFrame);
         for (var itemKey in tweenItems) {
             doc.library.editItem(tweenItems[itemKey]);
@@ -293,7 +303,7 @@
             targetPathURI = copyDoc.pathURI;
             timeline = doc.getTimeline();
             oldFrame = timeline.currentFrame;
-            bakeClassicTweens();
+            bakeTweens();
         } catch (copyError) {
             try {
                 cleanupCopy();
@@ -370,10 +380,11 @@
      */
     function skipTweenFrame(frame, key, frameIndex, layerName) {
         var result = bakeResults[key];
-        if (result === "classic") {
+        if (result === "classic" || result === "shape") {
             diag(frameIndex, layerName, "tween-baked", result);
         } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
-            diag(frameIndex, layerName, "tween", result);
+            // Motion conversion left property keys and a stale matrix in the Animate probe.
+            diag(frameIndex, layerName, "tween", result || (frame.tweenType === "motion object" ? "motion-not-supported" : ""));
             return true;
         }
         return false;

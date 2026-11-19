@@ -36,6 +36,7 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.tweenSpan.end Zero-based end keyframe.
  * @param options.tweenSpan.matrices Matrix per frame from start to end, inclusive.
  * @param options.tweenSpan.startColorMode Optional color effect on the start keyframe's instance.
+ * @param options.tweenSpan.motionObject Whether to model a Motion span through the end of its layer.
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one Classic span
  *   (converted to per-frame keyframes by editing the symbol and calling convertToKeyframes).
  * @param options.convertFails How the copy's convertToKeyframes fails.
@@ -89,6 +90,7 @@ export async function runExportLottieJsfl(options: {
         end: number;
         matrices: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
         startColorMode?: string;
+        motionObject?: boolean;
     };
     convertFails?: "throw" | "noop";
     copyDir?: string;
@@ -116,7 +118,7 @@ export async function runExportLottieJsfl(options: {
         labelTypes?: Record<number, string>;
         innerLayerType?: string;
         innerTween?: boolean;
-        innerSpan?: boolean;
+        innerSpan?: boolean | "shape";
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -354,12 +356,13 @@ export async function runExportLottieJsfl(options: {
                 }),
             }));
             if (symbol.innerSpan) {
+                const tweenType = symbol.innerSpan === "shape" ? "shape" : "motion";
                 frames.forEach((frame, frameIndex) => {
                     const inSpan = frameIndex < frames.length - 1;
                     Object.assign(frame, {
                         startFrame: inSpan ? 0 : frameIndex,
                         duration: inSpan ? frames.length - 1 : 1,
-                        tweenType: inSpan ? "motion" : "none",
+                        tweenType: inSpan ? tweenType : "none",
                     });
                 });
             }
@@ -444,14 +447,15 @@ export async function runExportLottieJsfl(options: {
     }
     const span = options.tweenSpan;
     if (span) {
+        const tweenType = span.motionObject ? "motion object" : "motion";
         // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.
         const instance = symbolInstances[0];
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
-            const inSpan = frameIndex < span.end;
+            const inSpan = frameIndex < span.end || span.motionObject;
             layers[0].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
-                duration: inSpan ? span.end - span.start : 1,
-                tweenType: inSpan ? "motion" : "none",
+                duration: inSpan ? span.end - span.start + Number(Boolean(span.motionObject)) : 1,
+                tweenType: inSpan ? tweenType : "none",
                 elements: [
                     {
                         ...instance,
