@@ -984,6 +984,31 @@ const verticesAt = (payload: unknown, frame: number) =>
         .split(";")
         .map((point) => point.split(",").map(Number));
 
+/**
+ * Runs the exporter with one Classic span on a single "Move" symbol layer.
+ * @param tweenSpan Span fixture.
+ * @param parentFrameCount Timeline frame count.
+ * @returns JSFL run result.
+ */
+const runTweenSpan = (
+    tweenSpan: NonNullable<Parameters<typeof runExportLottieJsfl>[0]["tweenSpan"]>,
+    parentFrameCount: number,
+) => runExportLottieJsfl({ symbols: [{ name: "Move" }], parentFrameCount, tweenSpan });
+
+/**
+ * Reads the endpoint rotations of the first G (group transform) row.
+ * @param rows Export output rows.
+ * @returns Start and end rotation in degrees, or undefined without a group row.
+ */
+function groupRotations(rows: string[]): { start: number; end: number } | undefined {
+    const row = rows.find((line) => line.startsWith("G|"));
+    if (!row) {
+        return undefined;
+    }
+    const fields = row.split("|").map(Number);
+    return { start: fields[9], end: fields[14] };
+}
+
 test("Lottie export emits a rotating Classic tween as a group with one local shape row", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
     const run = await runExportLottieJsfl({
@@ -1155,22 +1180,118 @@ test("Lottie VM emits compact easing metadata only when converted values fit", a
     }
 });
 
-test("Lottie VM falls back with a reason when rotation mode is not auto", async () => {
-    const { result, error } = await runExportLottieJsfl({
-        symbols: [{ name: "Move" }],
-        parentFrameCount: 3,
-        tweenSpan: {
+test("Lottie VM bakes rotating spans with unsupported rotation mode or turn counts", async () => {
+    const rotating = [30, 40, 50].map((angle) => rotation(angle, 0, 0));
+    for (const [mode, times] of [
+        ["none", undefined],
+        ["auto", 2],
+        ["clockwise", -1],
+        ["clockwise", 1.5],
+    ] as const) {
+        const run = await runTweenSpan(
+            { start: 0, end: 2, ease: 0, motionTweenRotate: mode, motionTweenRotateTimes: times, matrices: rotating },
+            3,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(rows.includes("D|1|Move|tween-baked|rotation-mode"), `${mode}/${String(times)}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.startsWith("E|") || row.startsWith("G|")));
+    }
+    // The same metadata on a span that does not rotate keeps the compact translate/scale path.
+    for (const [mode, times] of [
+        ["none", undefined],
+        ["auto", 2],
+        ["clockwise", 1.5],
+        ["clockwise", 0],
+        ["counter-clockwise", 0],
+    ] as const) {
+        const run = await runTweenSpan(
+            {
+                start: 0,
+                end: 2,
+                ease: 0,
+                motionTweenRotate: mode,
+                motionTweenRotateTimes: times,
+                matrices: [0, 50, 100].map((x) => rotation(0, x, 0)),
+            },
+            3,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(rows.includes("E|0|2|0|0"), `${mode}/${String(times)}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.includes("rotation-mode")), `${mode}/${String(times)}: ${rows.join(";")}`);
+    }
+});
+
+test("Lottie VM keeps a zero-turn span compact when equal endpoints differ only by atan2 noise", async () => {
+    // Identical authored matrices still read back ~1e-12 degrees apart; the positive modulo would
+    // otherwise turn that noise into a whole ±360-degree turn and bake group-out-of-tolerance.
+    const matrices = [0, 50, 100].map((x) => rotation(x === 100 ? -1e-12 : 0, x, 0));
+    for (const mode of ["clockwise", "counter-clockwise"] as const) {
+        const run = await runTweenSpan(
+            { start: 0, end: 2, ease: 0, motionTweenRotate: mode, motionTweenRotateTimes: 0, matrices },
+            3,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(!rows.some((row) => row.startsWith("G|")), `${mode}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.includes("group-out-of-tolerance")), `${mode}: ${rows.join(";")}`);
+        // The noisy endpoint matrix takes this fixture's instance off the plain-rectangle slot path,
+        // so the E row cannot be emitted here; the compact path still bakes the span as classic.
+        assert.ok(rows.includes("D|1|Move|tween-baked|classic"), `${mode}: ${rows.join(";")}`);
+    }
+});
+
+test("Lottie VM groups auto rotation that crosses the 180-degree wrap boundary", async () => {
+    // The endpoint matrices read 170 and -170 degrees; the probe interpolation passes through +190.
+    const matrices = Array.from({ length: 11 }, (_, index) => rotation(170 + 2 * index, 10 + index, 5));
+    const run = await runTweenSpan({ start: 0, end: 10, ease: 0, matrices }, 11);
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    const group = groupRotations(rows);
+    assert.ok(group, rows.join(";"));
+    assert.ok(Math.abs(group.start - 170) < 0.001, rows.join(";"));
+    assert.ok(Math.abs(group.end - 190) < 0.001, `unwrapped end rotation: ${rows.join(";")}`);
+    assert.ok(!rows.some((row) => row.includes("tween-baked")));
+});
+
+test("Lottie VM groups clockwise and counter-clockwise turns with unwrapped endpoint rotation", async () => {
+    for (const [mode, times, step, expected] of [
+        ["clockwise", 1, 36, 360],
+        ["counter-clockwise", 1, -36, -360],
+        ["clockwise", 2, 75, 750],
+        ["counter-clockwise", 2, -105, -1050],
+    ] as const) {
+        const matrices = Array.from({ length: 11 }, (_, index) =>
+            // The terminal keyframe of a same-endpoint span is an exact identity like Animate's authored 0.
+            rotation(index === 10 && Math.abs(step) === 36 ? 0 : step * index, 10 + index, 5),
+        );
+        const run = await runTweenSpan(
+            { start: 0, end: 10, ease: 0, motionTweenRotate: mode, motionTweenRotateTimes: times, matrices },
+            11,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        const group = groupRotations(rows);
+        assert.ok(group, `${mode}/${String(times)}: ${rows.join(";")}`);
+        assert.ok(Math.abs(group.end - expected) < 0.01, `${mode}/${String(times)}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.includes("tween-baked")), "accepted turns are not reported as baked");
+    }
+    // Converted matrices that contradict the metadata stay baked: the per-frame check is the authority.
+    const contradict = await runTweenSpan(
+        {
             start: 0,
-            end: 2,
+            end: 10,
             ease: 0,
             motionTweenRotate: "clockwise",
-            matrices: [30, 40, 50].map((angle) => rotation(angle, 0, 0)),
+            motionTweenRotateTimes: 1,
+            matrices: Array.from({ length: 11 }, (_, index) => rotation(index === 10 ? 0 : -36 * index, 10 + index, 5)),
         },
-    });
-    assert.equal(error, undefined);
-    const rows = String(result).split("\n");
-    assert.ok(rows.includes("D|1|Move|tween-baked|rotation-mode"));
-    assert.ok(!rows.some((row) => row.startsWith("E|")));
+        11,
+    );
+    assert.equal(contradict.error, undefined);
+    assert.match(String(contradict.result), /tween-baked\|group-out-of-tolerance/);
+    assert.ok(!String(contradict.result).includes("\nG|"));
 });
 
 test("Lottie VM bakes unsupported rotating group spans with specific reasons", async () => {

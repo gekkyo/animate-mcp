@@ -99,15 +99,26 @@
             sx: sx, sy: (matrix.a * matrix.d - matrix.b * matrix.c < 0 ? -sy : sy) };
     }
     /**
+     * Reduces an angle delta into [0, 360).
+     * @param value Degrees, possibly negative or beyond one turn.
+     * @returns The equivalent non-negative angle below 360.
+     */
+    function positiveModulo(value) {
+        return ((value % 360) + 360) % 360;
+    }
+    /**
      * Checks group interpolation against converted per-frame matrices.
      * @param frames Converted layer frames.
      * @param start First span frame.
      * @param end Terminal keyframe.
      * @param ease Numeric Classic ease.
      * @param customEase Whether the span uses unsupported ease settings.
+     * @param total Unwrapped endpoint rotation delta from the span's rotate mode and turn count;
+     *     the caller only passes it when its magnitude exceeds 0.001, so a non-rotating span
+     *     never reaches this function (the old `classic` early return now lives in the caller).
      * @returns Fallback reason or the endpoint transforms.
      */
-    function groupFallback(frames, start, end, ease, customEase) {
+    function groupFallback(frames, start, end, ease, customEase, total) {
         if (customEase || !isFinite(ease) || Math.abs(ease) > 100) return "unsupported-ease";
         var endpoints = [];
         for (var endpointFrame = start; endpointFrame <= end; endpointFrame += end - start) {
@@ -116,7 +127,7 @@
             endpoints.push(groupTransform(el.matrix));
         }
         if (!endpoints[0] || !endpoints[1]) return "skew";
-        if (Math.abs(endpoints[1].rotation - endpoints[0].rotation) < 0.001) return "classic";
+        endpoints[1].rotation = endpoints[0].rotation + total;
         var fallback = null;
         var maxima = { position: { error: 0 }, scale: { error: 0 }, rotation: { error: 0 } };
         var matrices = [];
@@ -166,7 +177,7 @@
             var t = (sample - start) / (end - start), eased = t + ease / 100 * t * (1 - t);
             var tx = firstWorld.x + eased * (lastWorld.x - firstWorld.x);
             var ty = firstWorld.y + eased * (lastWorld.y - firstWorld.y);
-            var rotation = endpoints[0].rotation + eased * (endpoints[1].rotation - endpoints[0].rotation);
+            var rotation = endpoints[0].rotation + eased * total;
             var sx = endpoints[0].sx + eased * (endpoints[1].sx - endpoints[0].sx);
             var sy = endpoints[0].sy + eased * (endpoints[1].sy - endpoints[0].sy);
             var positionActual = { tx: element.matrix.tx + element.matrix.a * anchorX + element.matrix.c * anchorY,
@@ -175,7 +186,10 @@
                 position: Math.sqrt(Math.pow(tx - positionActual.tx, 2) + Math.pow(ty - positionActual.ty, 2)),
                 scale: Math.max(Math.abs(actual.sx - sx) / Math.abs(actual.sx) * 100,
                     Math.abs(actual.sy - sy) / Math.abs(actual.sy) * 100),
-                rotation: Math.abs(actual.rotation - rotation)
+                // Compared mod 360, so a >180-degree change between frames, or a span with no mid
+                // frames, cannot confirm direction or turn count; those rest on the probed formulas
+                // in docs/animate-quirks.md.
+                rotation: Math.abs(positiveModulo(actual.rotation - rotation + 180) - 180)
             };
             var candidates = { tx: tx, ty: ty, rotation: rotation, sx: sx, sy: sy };
             var channels = [
@@ -426,12 +440,35 @@
                     spanStart >= from && spanIndex <= to && spanIndex - spanStart > 1) {
                     var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
                     var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
-                    var startAngle = startEl && Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI;
-                    var endAngle = endEl && Math.atan2(endEl.matrix.b, endEl.matrix.a) * 180 / Math.PI;
-                    var hasRotation = startEl && endEl && Math.abs(startAngle - endAngle) > 0.001;
-                    if (hasRotation && spanFrame.motionTweenRotate !== "auto") result = "rotation-mode";
-                    else if (hasRotation) {
-                        var groupResult = groupFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
+                    var endpoints = startEl && endEl;
+                    var startAngle = endpoints && Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI;
+                    var endAngle = endpoints && Math.atan2(endEl.matrix.b, endEl.matrix.a) * 180 / Math.PI;
+                    var rawDelta = endpoints ? endAngle - startAngle : null;
+                    // Identical matrices still differ by ~1e-12 through atan2; fold that noise to zero
+                    // so a zero-turn span cannot gain a whole 360-degree turn from the positive modulo.
+                    if (rawDelta !== null && Math.abs(rawDelta) < 0.001) rawDelta = 0;
+                    // Saved-copy probe: auto turns by the shortest signed endpoint delta;
+                    // clockwise and counter-clockwise add whole signed turns on top of the
+                    // positive-modulo endpoint delta (CW 0->30 x2 is +750, CCW is -1050).
+                    var rawTimes = spanFrame.motionTweenRotateTimes;
+                    // unverified: an undefined/null turn count was never observed in real Animate
+                    // (an unset count read back auto/0), so this default assumes zero turns.
+                    var turns = rawTimes === undefined || rawTimes === null ? 0 : Number(rawTimes);
+                    var turnsValid = isFinite(turns) && turns >= 0 && Math.floor(turns) === turns;
+                    var rotateMode = spanFrame.motionTweenRotate;
+                    var knownMode = rotateMode === "auto" || rotateMode === "clockwise" || rotateMode === "counter-clockwise";
+                    var eligible = knownMode && turnsValid && (rotateMode !== "auto" || turns === 0);
+                    var total = null;
+                    if (eligible && endpoints) {
+                        total = rotateMode === "auto" ? positiveModulo(rawDelta + 180) - 180
+                            : rotateMode === "clockwise" ? positiveModulo(rawDelta) + 360 * turns
+                                : -positiveModulo(-rawDelta) - 360 * turns;
+                    }
+                    // Metadata this exporter cannot honour only costs a span the compact E row when its
+                    // endpoints actually rotate; a translate/scale-only span keeps it.
+                    if (endpoints && !eligible && Math.abs(rawDelta) > 0.001) result = "rotation-mode";
+                    else if (total !== null && Math.abs(total) > 0.001) {
+                        var groupResult = groupFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase, total);
                         if (groupResult instanceof Array) {
                             result = "group";
                             groupSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex,

@@ -41,6 +41,7 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.tweenSpan.customEase Whether Animate reports a custom curve.
  * @param options.tweenSpan.motionObject Whether to model a Motion span through the end of its layer.
  * @param options.tweenSpan.motionTweenRotate Animate Classic rotation mode.
+ * @param options.tweenSpan.motionTweenRotateTimes Animate Classic rotation turn count.
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
  * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
  * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
@@ -100,6 +101,7 @@ export async function runExportLottieJsfl(options: {
         customEase?: boolean;
         motionObject?: boolean;
         motionTweenRotate?: string;
+        motionTweenRotateTimes?: number;
     };
     convertFails?: "throw" | "noop";
     copyDir?: string;
@@ -430,6 +432,7 @@ export async function runExportLottieJsfl(options: {
             tweenEasing?: number;
             hasCustomEase?: boolean;
             motionTweenRotate?: string;
+            motionTweenRotateTimes?: number;
             elements: object[];
         }[];
     }[];
@@ -483,6 +486,7 @@ export async function runExportLottieJsfl(options: {
                 tweenEasing: span.ease,
                 hasCustomEase: span.customEase,
                 motionTweenRotate: span.motionTweenRotate ?? "auto",
+                motionTweenRotateTimes: span.motionTweenRotateTimes,
                 elements: [
                     {
                         ...instance,

@@ -6,6 +6,7 @@
 
 - Added `export_lottie` to export a timeline or inclusive frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
 - `export_lottie` writes eligible Classic translate/scale spans as two Bézier path keys and other supported Classic and Shape spans as per-frame hold keys (`tween-baked`). Both paths use a disposable OS-temp copy of a saved FLA without unsaved edits and never convert the original. Motion spans are omitted with `tween` (`motion-not-supported`). See [Lottie diagnostics](docs/lottie-diagnostics.md).
+- `export_lottie` writes an eligible rotating Classic span as a Lottie group transform instead of baked frames: a complete single-symbol stage span with `motionTweenRotate=auto` (including rotations that cross ±180°) or `clockwise`/`counter-clockwise` with a non-negative integer `motionTweenRotateTimes`, easing position/rotation/scale around a solved pivot with unwrapped endpoint rotation. Other rotation modes and invalid turn counts fall back to `tween-baked/rotation-mode`. Direction and turn-count behavior was verified on real Animate; see [Animate quirks](docs/animate-quirks.md) and [Lottie diagnostics](docs/lottie-diagnostics.md).
 
 ## 0.4.0
 

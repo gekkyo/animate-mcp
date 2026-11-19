@@ -13,6 +13,6 @@ The exporter flattens symbols and bakes each instance matrix into path vertices,
 
 ## Consequences
 
-- First slice: single stage-level symbol, `motionTweenRotate=auto`. Rotation direction/count, skew, nested symbols stay baked (`lottie-tween-deferred`).
+- Widened slice: single stage-level symbol with `motionTweenRotate=auto` (zero turns, including ±180° crossings) or `clockwise`/`counter-clockwise` with a non-negative integer `motionTweenRotateTimes`; the `G` row's endpoint rotation is the unwrapped total, per the saved-copy probe in [Animate quirks](../animate-quirks.md). `none`-mode rotation, `auto` with nonzero turns, and non-integer/negative counts fall back to `tween-baked/rotation-mode`. Skew, nested symbols, and partial or multiple spans stay baked (`lottie-tween-deferred`).
 - Unsupported or out-of-tolerance group spans fall back to bake with a `tween-baked` reason; the measured tolerances are 0.5 px position, 1% scale, and 1 degree rotation.
 - The local-coordinate path plus `tr` is the same shape the all-symbol hierarchy needs, so widening later does not redo this work.
