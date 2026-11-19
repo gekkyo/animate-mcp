@@ -89,6 +89,6 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 
 **Baked tween**: a tween span that a Lottie export writes as one hold key per frame from Animate's interpolation; used for supported Classic and Shape spans and reported as `tween-baked` (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
-**Easing approximation** (planned, not yet implemented): a cubic Bezier standing in for a Classic tween's ease when a Lottie export writes it as two keyframes. Accepted only while it stays within tolerance of Animate's own interpolated values; otherwise the span becomes a Baked tween.
+**Easing approximation**: two cubic Bézier path keys for an eligible Classic translate/scale span, checked against Animate's per-frame values; otherwise the span stays a Baked tween (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
 **Lottie diagnostic**: a report that a Lottie export left out or approximated something it cannot express (for example, an unsupported element, nested symbol, or unreadable symbol matrix). Each names the frame, layer, and kind of element. A diagnostic is a result, not a tool error.

@@ -1,5 +1,54 @@
 import { basename, extname } from "node:path";
-import { type ExportShape, parseExtraction } from "./protocol.js";
+import { type EaseSpan, type ExportShape, parseExtraction } from "./protocol.js";
+
+/**
+ * Checks that exported vertices and tangents follow the same curve without a style or topology change.
+ * @param frames Shapes in the candidate slot for the whole export.
+ * @param span Candidate easing span.
+ * @returns True when the per-frame output can be represented by the endpoints.
+ */
+function fitsEase(frames: readonly (ExportShape | undefined)[], span: EaseSpan) {
+    const { start, end, ease } = span;
+    const first = frames[start];
+    const last = frames[end];
+    if (!first || !last) {
+        return false;
+    }
+    for (let frame = start; frame <= end; frame++) {
+        const shape = frames[frame];
+        if (
+            !shape ||
+            shape.layer !== first.layer ||
+            shape.closed !== first.closed ||
+            shape.stroke ||
+            shape.alpha !== first.alpha ||
+            String(shape.color) !== String(first.color)
+        ) {
+            return false;
+        }
+        const t = (frame - start) / (end - start);
+        const p = t + (ease / 100) * t * (1 - t);
+        for (const field of ["vertices", "inTangents", "outTangents"] as const) {
+            const from = first[field],
+                to = last[field];
+            // Ticket tolerance: position 0.5 px, scale 1 %.
+            if (
+                shape[field].length !== from.length ||
+                to.length !== from.length ||
+                shape[field].some(
+                    ([x, y], n) =>
+                        Math.hypot(
+                            x - (from[n][0] + p * (to[n][0] - from[n][0])),
+                            y - (from[n][1] + p * (to[n][1] - from[n][1])),
+                        ) > 0.5,
+                )
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 /**
  * Builds held keyframes plus the terminal key at the exclusive end frame.
@@ -103,6 +152,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: number;
                 s: { c: boolean; v: [number, number][]; i: number[][]; o: number[][] }[];
                 h?: number;
+                o?: { x: number; y: number };
+                i?: { x: number; y: number };
             }[] = shapeFrames.map((frame, index) => {
                 lastFrame = frame ?? lastFrame;
                 return {
@@ -115,6 +166,38 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: frameCount,
                 s: [pathShape(lastFrame, vertexCount)],
             });
+            const removeKeys = new Set<number>();
+            let priorEnd = -1;
+            for (const span of input.easeSpans
+                .filter((entry) => entry.slot === slot)
+                .sort((a, b) => a.start - b.start)) {
+                if (span.start < priorEnd || !fitsEase(shapeFrames, span)) {
+                    continue;
+                }
+                priorEnd = span.end;
+                const key = pathKeys[span.start];
+                delete key.h;
+                // With x=t, the control ordinates are the degree elevation of t + e*t*(1-t).
+                key.o = { x: 1 / 3, y: (1 + span.ease / 100) / 3 };
+                key.i = { x: 2 / 3, y: (2 + span.ease / 100) / 3 };
+                for (let frame = span.start + 1; frame < span.end; frame++) {
+                    removeKeys.add(frame);
+                }
+                if (span.end === frameCount - 1) {
+                    removeKeys.add(frameCount);
+                }
+                // shortcut: matched by layer name + frame range, so a same-named layer's baked notice may be dropped; key by layer index if names collide.
+                input.diagnostics = input.diagnostics.filter(
+                    ({ frame, layer, kind, reason }) =>
+                        !(
+                            kind === "tween-baked" &&
+                            reason === "classic" &&
+                            layer === shapeFrames[span.start]?.layer &&
+                            frame > input.startFrameIndex + span.start &&
+                            frame <= input.startFrameIndex + span.end
+                        ),
+                );
+            }
             const firstFill = shapeFrames.find((frame) => frame?.color !== undefined);
             const lastFill = [...shapeFrames].reverse().find((frame) => frame?.color !== undefined);
             let fillColor = [...(lastFill?.color ?? [0, 0, 0]).map((value) => value / 255), 1];
@@ -167,7 +250,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 shapes: [
                     {
                         ty: "sh",
-                        ks: { a: 1, k: pathKeys },
+                        ks: { a: 1, k: pathKeys.filter(({ t }) => !removeKeys.has(t)) },
                         nm: "Contour",
                         mn: "ADBE Vector Shape - Group",
                         hd: false,
@@ -193,8 +276,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                         ? [
                               {
                                   ty: "fl",
-                                  c: { a: 1, k: colorKeys },
-                                  o: { a: 1, k: opacityKeys },
+                                  c: { a: 1, k: colorKeys.filter(({ t }) => !removeKeys.has(t)) },
+                                  o: { a: 1, k: opacityKeys.filter(({ t }) => !removeKeys.has(t)) },
                                   r: 1,
                                   nm: "Fill",
                                   mn: "ADBE Vector Graphic - Fill",

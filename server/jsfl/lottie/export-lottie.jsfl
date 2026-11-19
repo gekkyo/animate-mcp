@@ -46,6 +46,45 @@
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
+    var easeSpans = [], stageSlots = {};
+    /**
+     * Reads the transform of a sole, static symbol on an axis-aligned Classic span.
+     * @param frame Converted or endpoint frame.
+     * @returns Matrix or null when the span cannot use compact keys.
+     */
+    function easeMatrix(frame) {
+        var el = frame.elements.length === 1 && frame.elements[0];
+        var item = el && el.libraryItem;
+        var m = item && item.timeline && item.timeline.frameCount === 1 && el.matrix;
+        return m && m.a > 0 && m.d > 0 && m.b === 0 && m.c === 0 ? m : null;
+    }
+    /**
+     * Checks the proposed ease against the converted copy, including hidden rotation/skew.
+     * @param frames Layer frames.
+     * @param start First span frame.
+     * @param end Terminal keyframe.
+     * @param ease Numeric Classic ease.
+     * @param customEase Whether the span uses unsupported ease settings.
+     * @returns Fallback reason or null for a compact candidate.
+     */
+    function easeFallback(frames, start, end, ease, customEase) {
+        var first = easeMatrix(frames[start]), last = easeMatrix(frames[end]);
+        if (!first || !last) return "classic";
+        var fallback = customEase || !isFinite(ease) || Math.abs(ease) > 100 ? "unsupported-ease" : null;
+        for (var i = start + 1; i < end; i++) {
+            var m = easeMatrix(frames[i]);
+            if (!m) return "classic";
+            if (fallback) continue;
+            var t = (i - start) / (end - start), p = t + ease / 100 * t * (1 - t);
+            var dx = m.tx - (first.tx + p * (last.tx - first.tx));
+            var dy = m.ty - (first.ty + p * (last.ty - first.ty));
+            // Ticket tolerance: position 0.5 px, scale 1 %.
+            if (Math.sqrt(dx * dx + dy * dy) > 0.5 ||
+                Math.abs(m.a - (first.a + p * (last.a - first.a))) > 0.01 * m.a ||
+                Math.abs(m.d - (first.d + p * (last.d - first.d))) > 0.01 * m.d) fallback = "ease-out-of-tolerance";
+        }
+        return fallback;
+    }
     /**
      * Builds the lookup key for one baked frame.
      * @param scope Library item name, or an empty string for the main timeline.
@@ -181,7 +220,7 @@
     var copyPlatformPath = null;
     var copyDoc = null;
     /**
-     * Tells whether a keyframe element carries a color effect (alpha interpolation is unverified).
+     * Tells whether a keyframe uses an instance color effect, which extraction does not flatten.
      * @param keyFrame Animate frame object at a span's start or end keyframe, or undefined.
      * @returns True when any element has a color mode other than none.
      */
@@ -220,7 +259,9 @@
                     spanStart > to || spanIndex - 1 < from ||
                     !spanLayerInfo.frames[spanIndex] ||
                     keyHasColorEffect(spanFrame) || keyHasColorEffect(spanLayerInfo.frames[spanIndex])) continue;
-                var result = kind;
+                var result = kind, ease = spanFrame.tweenEasing;
+                // The Animate probe confirmed the flags for shared and position-only custom curves.
+                var customEase = spanFrame.hasCustomEase === true || spanFrame.useSingleEaseCurve === false;
                 try {
                     spanTimeline.currentLayer = spanLayer;
                     spanTimeline.convertToKeyframes(spanStart, spanIndex);
@@ -232,6 +273,12 @@
                     if (!convertedFrame || convertedFrame.startFrame !== checkFrame) {
                         result = "not-keyframed";
                     }
+                }
+                if (result === "classic" && !scope && (customEase || typeof ease === "number") &&
+                    spanStart >= from && spanIndex <= to && spanIndex - spanStart > 1) {
+                    var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
+                    if (fallback) result = fallback;
+                    else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
                 }
                 for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
                     bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
@@ -380,7 +427,7 @@
      */
     function skipTweenFrame(frame, key, frameIndex, layerName) {
         var result = bakeResults[key];
-        if (result === "classic" || result === "shape") {
+        if (result === "classic" || result === "shape" || result === "unsupported-ease" || result === "ease-out-of-tolerance") {
             diag(frameIndex, layerName, "tween-baked", result);
         } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
             // Motion conversion left property keys and a stale matrix in the Animate probe.
@@ -579,6 +626,10 @@
                     } else if (element.elementType === "instance" && element.instanceType === "symbol") {
                         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
                         var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null);
+                        if (elements.length === 1 && expanded.length === 1 && !expanded[0].rectangle.paths &&
+                            !expanded[0].rectangle.stroke) {
+                            stageSlots[bakeKey("", layerIndex, frameIndex)] = shapes.length;
+                        }
                         for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
                             shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
                                 rectangle: expanded[expandedIndex].rectangle });
@@ -637,6 +688,15 @@
                     }
                 }
             }
+        }
+        for (var easeIndex = 0; easeIndex < easeSpans.length; easeIndex++) {
+            var span = easeSpans[easeIndex], slot = stageSlots[bakeKey("", span.layer, span.start)];
+            if (slot === undefined) continue;
+            var stable = true;
+            for (var sample = span.start + 1; sample <= span.end; sample++) {
+                if (stageSlots[bakeKey("", span.layer, sample)] !== slot) stable = false;
+            }
+            if (stable) output.push("E|" + span.start + "|" + span.end + "|" + slot + "|" + span.ease);
         }
         // The JSFL runner JSON-parses every result, so the line protocol travels as one JSON string.
         return serialize(output.join("\n"));

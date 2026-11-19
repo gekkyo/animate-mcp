@@ -10,7 +10,7 @@ const TWEEN_REGIONS = [
     { layer: "smoke_tween_rotate", top: 0, bottom: 145, type: "motion", reason: "classic" },
     { layer: "smoke_tween_shape", top: 145, bottom: 200, type: "shape", reason: "shape" },
     { layer: "smoke_tween_motion", top: 200, bottom: 265, type: "motion object", reason: "motion-not-supported" },
-    { layer: "smoke_tween_plain", top: 265, bottom: Infinity, type: "motion", reason: "classic" },
+    { layer: "smoke_tween_plain", top: 265, bottom: Infinity, type: "motion", reason: "bezier" },
 ];
 // Ticket tolerance: position 0.5 px, scale and opacity 1 %.
 const TWEEN_POSITION_TOLERANCE = 0.5;
@@ -55,8 +55,8 @@ async function createTweenFixture(runValue, pathURI, stage) {
             timeline.layers[0].name = "smoke_tween_rotate";
             timeline.addNewLayer("smoke_tween_plain", "normal", true);
             var specs = [
-                {layer: "smoke_tween_rotate", x: 60, y: 60, endX: 380, endY: 100, rotation: 60, scale: 1.5, ease: 0},
-                {layer: "smoke_tween_plain", wrapper: "tween_nested", x: 60, y: 300, endX: 380, endY: 320, rotation: 0, scale: 2, ease: -100}
+                {layer: "smoke_tween_rotate", wrapper: "tween_nested", x: 60, y: 60, endX: 380, endY: 100, rotation: 60, scale: 1.5, ease: 0},
+                {layer: "smoke_tween_plain", x: 60, y: 300, endX: 380, endY: 320, rotation: 0, scale: 2, ease: -50}
             ];
             for (var specIndex = 0; specIndex < specs.length; specIndex++) {
                 var spec = specs[specIndex], index = -1;
@@ -302,14 +302,16 @@ export async function runTweenComparison({
     assert.equal(tweenExport.frameCount, TWEEN_FRAME_COUNT);
     assert.deepEqual(
         tweenExport.diagnostics.map(({ frame, layer, kind, reason }) => `${layer}:${frame}:${kind}:${reason}`).sort(),
-        TWEEN_REGIONS.flatMap(({ layer, reason }) =>
-            reason === "motion-not-supported"
-                ? Array.from({ length: TWEEN_FRAME_COUNT }, (_, index) => `${layer}:${index + 1}:tween:${reason}`)
-                : Array.from(
-                      { length: TWEEN_FRAME_COUNT - 1 },
-                      (_, index) => `${layer}:${index + 1}:tween-baked:${reason}`,
-                  ),
-        ).sort(),
+        TWEEN_REGIONS.filter(({ reason }) => reason !== "bezier")
+            .flatMap(({ layer, reason }) =>
+                reason === "motion-not-supported"
+                    ? Array.from({ length: TWEEN_FRAME_COUNT }, (_, index) => `${layer}:${index + 1}:tween:${reason}`)
+                    : Array.from(
+                          { length: TWEEN_FRAME_COUNT - 1 },
+                          (_, index) => `${layer}:${index + 1}:tween-baked:${reason}`,
+                      ),
+            )
+            .sort(),
     );
     assert.equal(
         await readTweenDocumentState(runValue, pathURI),
@@ -321,6 +323,15 @@ export async function runTweenComparison({
     );
     assert.deepEqual(leftovers, [], "the disposable copy is deleted from the OS temp folder");
     const tweenAnimation = JSON.parse(await readFile(tweenExport.path, "utf8"));
+    const compactPath = tweenAnimation.layers
+        .map(({ shapes }) => shapes.find(({ ty }) => ty === "sh")?.ks.k)
+        .find((keys) => keys?.[0]?.s?.[0]?.v?.every(([, y]) => y > 265));
+    assert.deepEqual(
+        compactPath?.map(({ t }) => t),
+        [0, TWEEN_FRAME_COUNT - 1],
+        "compact path has two keys",
+    );
+    assert.equal(compactPath[0].o.y, 1 / 6, "intermediate Classic ease is exported");
     await writeFile(join(tweenDir, "animation.json"), `${JSON.stringify(tweenAnimation, null, 2)}\n`);
     const tweenAnimateFrames = await captureAnimateFrames(pathURI, TWEEN_FRAME_COUNT, join(tweenDir, "animate-png"));
     const tweenComparison = await compareTweenRender(

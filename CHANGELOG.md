@@ -5,8 +5,7 @@
 ### Added
 
 - Added `export_lottie` to export a timeline or inclusive frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
-- `export_lottie` exports Classic tween spans (including rotation) as one hold key per frame, reported as `tween-baked`. A saved FLA without unsaved edits is required for a tween span; Animate converts the span on a disposable copy in the OS temp folder, never on the open document.
-- `export_lottie` also bakes supported Shape tween contours into per-frame holds. Motion spans are omitted with `tween` (`motion-not-supported`).
+- `export_lottie` writes eligible Classic translate/scale spans as two Bézier path keys and other supported Classic and Shape spans as per-frame hold keys (`tween-baked`). Both paths use a disposable OS-temp copy of a saved FLA without unsaved edits and never convert the original. Motion spans are omitted with `tween` (`motion-not-supported`). See [Lottie diagnostics](docs/lottie-diagnostics.md).
 
 ## 0.4.0
 

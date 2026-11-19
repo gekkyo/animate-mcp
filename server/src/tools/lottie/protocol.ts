@@ -19,6 +19,7 @@ export type ExportShape = {
     outTangents: [number, number][];
 };
 export type ExportFrame = Record<string, ExportShape | undefined>;
+export type EaseSpan = { start: number; end: number; slot: string; ease: number };
 export type LottieDiagnostic = { frame: number; layer: string; kind: string; reason?: string };
 
 /**
@@ -88,6 +89,7 @@ export function parseExtraction(
     startFrameIndex: number;
     endFrameIndex: number;
     frames: ExportFrame[];
+    easeSpans: EaseSpan[];
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
@@ -141,6 +143,7 @@ export function parseExtraction(
     }
     const frames: ExportFrame[] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => ({}));
     const diagnostics: LottieDiagnostic[] = [];
+    const easeSpans: EaseSpan[] = [];
     for (const row of rows) {
         const fields = row.split("|");
         const rowType = fields[0];
@@ -149,7 +152,35 @@ export function parseExtraction(
         if (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex) {
             throw new Error("Animate returned a row outside the requested frame range.");
         }
-        if (rowType === "D") {
+        if (rowType === "E") {
+            // E: absolute start frame, absolute terminal frame, shape index (path 0), numeric Classic ease.
+            const [, start, end, index, ease] = fields;
+            const terminal = Number(end);
+            const shape = Number(index);
+            const amount = Number(ease);
+            if (
+                fields.length !== 5 ||
+                !start ||
+                !end ||
+                !index ||
+                !ease ||
+                !Number.isInteger(terminal) ||
+                terminal <= absoluteFrame + 1 ||
+                terminal > endFrameIndex ||
+                !Number.isInteger(shape) ||
+                shape < 0 ||
+                !Number.isFinite(amount) ||
+                Math.abs(amount) > 100
+            ) {
+                throw new Error("Animate returned an invalid Lottie ease span.");
+            }
+            easeSpans.push({
+                start: absoluteFrame - startFrameIndex,
+                end: terminal - startFrameIndex,
+                slot: `${shape}:0`,
+                ease: amount,
+            });
+        } else if (rowType === "D") {
             const [, , rawLayer, kind, reason] = fields;
             if (fields.length !== 5 || !kind || (kind === "tween-baked" && !reason)) {
                 throw new Error(`Animate returned an invalid diagnostic at frame ${absoluteFrame + 1}.`);
@@ -283,6 +314,7 @@ export function parseExtraction(
         startFrameIndex,
         endFrameIndex,
         frames,
+        easeSpans,
         diagnostics: uniqueDiagnostics,
     };
 }

@@ -30,15 +30,19 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.allowUnsaved Whether a no-path document is permitted.
  * @param options.startFrame First exported frame, 1-based.
  * @param options.endFrame Last exported frame, 1-based.
- * @param options.tweenSpan Classic tween on the first stage symbol layer: frames start..end-1 read the start matrix
+ * @param options.tweenSpan Tween on a stage symbol layer: frames start..end-1 read the start matrix
  *   until Animate converts them; the copy's convertToKeyframes then yields one matrix per frame, like real Animate.
  * @param options.tweenSpan.start First zero-based span frame.
+ * @param options.tweenSpan.layer Zero-based stage layer index (defaults to zero).
  * @param options.tweenSpan.end Zero-based end keyframe.
  * @param options.tweenSpan.matrices Matrix per frame from start to end, inclusive.
  * @param options.tweenSpan.startColorMode Optional color effect on the start keyframe's instance.
+ * @param options.tweenSpan.ease Optional numeric Classic ease.
+ * @param options.tweenSpan.customEase Whether Animate reports a custom curve.
  * @param options.tweenSpan.motionObject Whether to model a Motion span through the end of its layer.
- * @param options.symbols[].innerSpan Whether all but the last inner frame form one Classic span
- *   (converted to per-frame keyframes by editing the symbol and calling convertToKeyframes).
+ * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
+ * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
+ * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
  * @param options.convertFails How the copy's convertToKeyframes fails.
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
@@ -86,10 +90,13 @@ export async function runExportLottieJsfl(options: {
     startFrame?: number;
     endFrame?: number;
     tweenSpan?: {
+        layer?: number;
         start: number;
         end: number;
         matrices: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
         startColorMode?: string;
+        ease?: number;
+        customEase?: boolean;
         motionObject?: boolean;
     };
     convertFails?: "throw" | "noop";
@@ -119,6 +126,8 @@ export async function runExportLottieJsfl(options: {
         innerLayerType?: string;
         innerTween?: boolean;
         innerSpan?: boolean | "shape";
+        innerCustomEase?: boolean;
+        stageStartFrame?: number;
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -363,6 +372,7 @@ export async function runExportLottieJsfl(options: {
                         startFrame: inSpan ? 0 : frameIndex,
                         duration: inSpan ? frames.length - 1 : 1,
                         tweenType: inSpan ? tweenType : "none",
+                        hasCustomEase: inSpan && symbol.innerCustomEase,
                     });
                 });
             }
@@ -411,7 +421,14 @@ export async function runExportLottieJsfl(options: {
     let layers: {
         name: string;
         layerType: string;
-        frames: { startFrame?: number; duration?: number; tweenType?: string; elements: unknown[] }[];
+        frames: {
+            startFrame?: number;
+            duration?: number;
+            tweenType?: string;
+            tweenEasing?: number;
+            hasCustomEase?: boolean;
+            elements: object[];
+        }[];
     }[];
     if (options.sameLayerSymbolShape) {
         layers = [
@@ -429,8 +446,11 @@ export async function runExportLottieJsfl(options: {
             name: stageSymbols[index].name,
             layerType: "normal",
             frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => ({
-                startFrame: options.symbolStartFrame ?? 0,
-                elements: frameIndex >= (options.symbolStartFrame ?? 0) ? [instance] : [],
+                startFrame: stageSymbols[index].stageStartFrame ?? options.symbolStartFrame ?? 0,
+                elements:
+                    frameIndex >= (stageSymbols[index].stageStartFrame ?? options.symbolStartFrame ?? 0)
+                        ? [instance]
+                        : [],
             })),
         }));
     } else if (options.multipleShapes) {
@@ -449,13 +469,16 @@ export async function runExportLottieJsfl(options: {
     if (span) {
         const tweenType = span.motionObject ? "motion object" : "motion";
         // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.
-        const instance = symbolInstances[0];
+        const spanLayer = span.layer ?? 0;
+        const instance = symbolInstances[spanLayer];
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
             const inSpan = frameIndex < span.end || span.motionObject;
-            layers[0].frames[frameIndex] = {
+            layers[spanLayer].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
                 duration: inSpan ? span.end - span.start + Number(Boolean(span.motionObject)) : 1,
                 tweenType: inSpan ? tweenType : "none",
+                tweenEasing: span.ease,
+                hasCustomEase: span.customEase,
                 elements: [
                     {
                         ...instance,
@@ -479,6 +502,7 @@ export async function runExportLottieJsfl(options: {
     const editedItems: string[] = [];
     let modifiedCallCount = 0;
     const doc = {
+        saveAsCopy,
         pathURI: options.pathURI ?? "file:///movie.fla",
         docClass: options.docClass,
         as3SourcePath: options.as3SourcePath,
@@ -508,7 +532,11 @@ export async function runExportLottieJsfl(options: {
     let copyPathURI = "";
     let copyExists = false;
     const copyEvents: string[] = [];
-    doc.saveAsCopy = (pathURI: string) => {
+    /** Creates the disposable fixture copy.
+     * @param pathURI Copy destination.
+     * @returns Whether the copy was saved.
+     */
+    function saveAsCopy(pathURI: string) {
         copyEvents.push(`saveAsCopy:${pathURI}`);
         copyPathURI = pathURI;
         copyExists = true;
@@ -565,7 +593,7 @@ export async function runExportLottieJsfl(options: {
             },
         };
         return true;
-    };
+    }
     const context = createContext({
         fl: {
             getDocumentDOM: () => activeDoc,

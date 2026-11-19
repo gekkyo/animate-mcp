@@ -48,3 +48,24 @@ test("protocol rejects invalid tags, missing document paths, and malformed rows"
         );
     }
 });
+
+test("protocol rejects malformed Classic easing rows", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
+    for (const row of [
+        "E|0|2|0",
+        "E||2|0|0",
+        "E|0||0|0",
+        "E|0|2.5|0|0",
+        "E|0|1|0|0",
+        "E|0|4|0|0",
+        "E|0|2||0",
+        "E|0|2|0.5|0",
+        "E|0|2|-1|0",
+        "E|0|2|0|",
+        "E|0|2|0|Infinity",
+        "E|0|2|0|101",
+        "E|0|2|0|-101",
+    ]) {
+        assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /invalid Lottie ease span/, row);
+    }
+});

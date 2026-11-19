@@ -724,7 +724,7 @@ test("export_lottie writes multiple rectangles in Lottie stacking order", async 
         assert.deepEqual(
             animation.layers.map(
                 ({ shapes }: { shapes: { ty: string; c: { k: { s: number[] }[] } }[] }) =>
-                    shapes.find(({ ty }) => ty === "fl").c.k[0].s,
+                    shapes.find(({ ty }) => ty === "fl")?.c.k[0].s,
             ),
             [
                 [0, 0, 1, 1],
@@ -952,6 +952,7 @@ test("Lottie tween export reads from a disposable saved copy and restores the or
     assert.equal(copyEvents[2], "close:false");
     assert.equal(activeDoc(), originalDoc);
     assert.equal(originalDoc.pathURI, "file:///movie.fla");
+    assert.ok(originalDoc.isModified);
     assert.equal(originalDoc.isModified(), false);
 });
 
@@ -1097,6 +1098,70 @@ test("Lottie export keeps Animate's non-linear Classic positions and converted G
     assert.deepEqual(firstXs(run.result), [10, 21, 42, 100]);
 });
 
+test("Lottie VM emits compact easing metadata only when converted values fit", async () => {
+    for (const [mid, customEase, expected] of [
+        [25, false, "E|0|2|0|-100"],
+        [25, true, "D|1|Move|tween-baked|unsupported-ease"],
+        [30, false, "D|1|Move|tween-baked|ease-out-of-tolerance"],
+    ] as const) {
+        const { result, error } = await runExportLottieJsfl({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                ease: -100,
+                customEase,
+                matrices: [0, mid, 100].map((x) => rotation(0, x, 0)),
+            },
+        });
+        assert.equal(error, undefined);
+        assert.ok(String(result).split("\n").includes(expected));
+        assert.equal(String(result).includes("\nE|"), expected.startsWith("E|"));
+    }
+});
+
+test("Lottie VM keeps a rotating Classic tween baked even with numeric ease zero", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, ease: 0, matrices: [30, 40, 50].map((angle) => rotation(angle, 0, 0)) },
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.ok(rows.includes("D|1|Move|tween-baked|classic"));
+    assert.ok(!rows.some((row) => row.startsWith("E|")));
+});
+
+test("Lottie VM compacts a late span only when it is complete and its output slot is stable", async () => {
+    for (const [shift, clipped] of [
+        [false, false],
+        [true, false],
+        [false, true],
+    ] as const) {
+        const { result, error } = await runExportLottieJsfl({
+            symbols: [...(shift ? [{ name: "Late", stageStartFrame: 2 }] : []), { name: "Move" }],
+            parentFrameCount: 4,
+            startFrame: clipped ? 3 : 1,
+            tweenSpan: {
+                layer: shift ? 1 : 0,
+                start: 1,
+                end: 3,
+                ease: 0,
+                customEase: clipped,
+                matrices: [0, 50, 100].map((x) => rotation(0, x, 0)),
+            },
+        });
+        assert.equal(error, undefined);
+        const rows = String(result).split("\n");
+        assert.deepEqual(
+            rows.filter((row) => row.startsWith("E|")),
+            shift || clipped ? [] : ["E|1|3|0|0"],
+        );
+        assert.ok(rows.includes("D|2|Move|tween-baked|classic"));
+    }
+});
+
 test("Lottie export bakes Shape tween vertices on a symbol timeline", async () => {
     const run = await runExportLottieJsfl({
         symbols: [{ name: "Morph", innerSpan: "shape", contents: [["shape"], ["shape"], ["shape"]] }],
@@ -1137,7 +1202,15 @@ test("Lottie export does not refuse an unsaved document that only has a Motion t
 test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {
     for (const itemType of ["graphic", "movie clip"]) {
         const run = await runExportLottieJsfl({
-            symbols: [{ name: "Spin", itemType, innerSpan: true, contents: [["shape"], ["shape"], ["shape"]] }],
+            symbols: [
+                {
+                    name: "Spin",
+                    itemType,
+                    innerSpan: true,
+                    innerCustomEase: true,
+                    contents: [["shape"], ["shape"], ["shape"]],
+                },
+            ],
             parentFrameCount: 3,
         });
         assert.equal(run.error, undefined);
@@ -1173,6 +1246,24 @@ test("export_lottie returns a baked-tween diagnostic reason and keeps rows witho
         assert.equal(
             called.generatedJsfl.match(/var __copyDir = ("[^"]*");/)?.[1],
             JSON.stringify(await realpath(tmpdir())),
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie decodes an easing row through the tool and writes two path keys", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-easing-"));
+    const called = await callExportLottie("", { outputDir: root }, `${extraction("", 0, 2, 3)}\nE|0|2|0|0`);
+    const path = (called.result.structuredContent as { path?: string } | undefined)?.path;
+    try {
+        assert.equal(called.result.isError, undefined);
+        assert.ok(path);
+        const animation = JSON.parse(await readFile(path, "utf8"));
+        assert.deepEqual(
+            animation.layers[0].shapes[0].ks.k.map(({ t }: { t: number }) => t),
+            [0, 2],
         );
     } finally {
         await rm(root, { recursive: true, force: true });
@@ -1487,10 +1578,11 @@ test("production export_lottie JSFL rejects unreachable jump cycles for the whol
 });
 
 test("production export_lottie JSFL chooses simple-loop fallback for the whole MovieClip", async () => {
-    for (const scripts of [
+    const fixtures: Record<number, string>[] = [
         { 0: "gotoAndPlay(2);", 2: "if (ready) stop();" },
         { 0: "gotoAndPlay(2); unsupported();" },
-    ]) {
+    ];
+    for (const scripts of fixtures) {
         const { result, error } = await runExportLottieJsfl({
             parentFrameCount: 4,
             symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]], scripts }],
