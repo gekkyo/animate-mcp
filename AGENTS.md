@@ -2,7 +2,7 @@
 
 Run `npm run lint|build|test` from the repo root. `server/` has no package.json. `npm test` takes about 2 minutes (run it in the background); its summary lines start with `ℹ tests|pass|fail|skipped`.
 Before closing each implementation lane, run Biome and ESLint on changed lintable files and relevant focused tests (`npx tsx --test <file>`; the runner is not vitest).
-After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list.
+After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list. When a probe disproves a ticket or spec acceptance item, rewrite that item in the same turn.
 
 ## Commits and standards
 
