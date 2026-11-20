@@ -223,6 +223,98 @@ export const TWEEN_FIXTURES = {
         ],
         includeShapeMotion: false,
     },
+    // unverified: observe real-Animate interpolation for these rotation metadata edges.
+    edges: {
+        stageHeight: 300,
+        specs: [
+            {
+                layer: "smoke_tween_auto_times",
+                x: 60,
+                y: 35,
+                endX: 380,
+                endY: 35,
+                rotation: 30,
+                scale: 1,
+                ease: 0,
+                rotateMode: "auto",
+                times: 2,
+            },
+            {
+                layer: "smoke_tween_cw_fractional",
+                x: 60,
+                y: 105,
+                endX: 380,
+                endY: 105,
+                rotation: 30,
+                scale: 1,
+                ease: 0,
+                rotateMode: "clockwise",
+                times: 1.5,
+                readbackTimes: 2,
+            },
+            {
+                layer: "smoke_tween_cw_negative",
+                x: 60,
+                y: 175,
+                endX: 380,
+                endY: 175,
+                rotation: 30,
+                scale: 1,
+                ease: 0,
+                rotateMode: "clockwise",
+                times: -1,
+                readbackTimes: 65535,
+            },
+            // Equal authored rotations with turn metadata: either compact or baked output is acceptable.
+            {
+                layer: "smoke_tween_nonrotating_turns",
+                x: 60,
+                y: 245,
+                endX: 380,
+                endY: 245,
+                rotation: 0,
+                scale: 1,
+                ease: 0,
+                rotateMode: "auto",
+                times: 2,
+            },
+        ],
+        regions: [
+            // Observed 2026-11-20: auto + turns bakes frames 1-10 as tween-baked/rotation-mode.
+            { layer: "smoke_tween_auto_times", top: 0, bottom: 70, type: "motion", reason: "rotation-mode" },
+            // Group export. The old ~4.6 deg rotation error was the band-clipped last frame (ink touches the
+            // band top); frames inside the band differ by <= 0.23 deg in 2026-11-20T12-47-46.
+            {
+                layer: "smoke_tween_cw_fractional",
+                top: 70,
+                bottom: 140,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 8,
+            },
+            // Observed: negative turns bake as tween-baked/group-out-of-tolerance.
+            {
+                layer: "smoke_tween_cw_negative",
+                top: 140,
+                bottom: 210,
+                type: "motion",
+                reason: "group-out-of-tolerance",
+            },
+            // Observed: equal rotations with turn metadata export compact (no diagnostics).
+            {
+                layer: "smoke_tween_nonrotating_turns",
+                top: 210,
+                bottom: 280,
+                type: "motion",
+                reason: "group",
+            },
+        ],
+        // Only cw_fractional exports a group (Animate stores 1.5 turns as 2: 30 + 720 = 750).
+        groupRotations: [{ start: 0, end: 750 }],
+        clippedRotation: true,
+        includeShapeMotion: false,
+    },
 };
 
 /** Builds the tween fixture document: classic tween layers, plus the Shape and Motion spans when the fixture asks for them.
@@ -427,10 +519,13 @@ export function measureInk(png, top, bottom) {
  * @returns Record written to tween-comparison.json.
  */
 export function buildTweenRecord(frame, region, animate, lottie) {
+    // Logged so a large rotationErrorDegrees on a clipped frame reads as a measurement artifact, not a defect.
+    const inkInsideBand = isInkInsideBand(region, animate, lottie);
     const record = { frame, layer: region.layer, animate, lottie };
     if (region.reason === "motion-not-supported") {
         return record;
     }
+    record.inkInsideBand = inkInsideBand;
     // The opaque black interiors expose alpha independently of the anti-aliased edges.
     const scale = Math.sqrt(lottie.area / lottie.maxInk / (animate.area / animate.maxInk));
     return Object.assign(record, {
@@ -443,6 +538,21 @@ export function buildTweenRecord(frame, region, animate, lottie) {
                 ? null
                 : Math.abs(((((lottie.orientation - animate.orientation + 90) % 180) + 180) % 180) - 90),
     });
+}
+
+/** Tells whether both renders keep their ink strictly inside the region's band.
+ * @param region Layer band with top and bottom rows.
+ * @param animate Animate measurement with topRow and bottomRow.
+ * @param lottie Lottie measurement with topRow and bottomRow.
+ * @returns True when neither render touches the band edge.
+ */
+function isInkInsideBand(region, animate, lottie) {
+    return (
+        animate.topRow > region.top + 0.5 &&
+        animate.bottomRow < region.bottom - 0.5 &&
+        lottie.topRow > region.top + 0.5 &&
+        lottie.bottomRow < region.bottom - 0.5
+    );
 }
 
 /** Asserts recorded or freshly measured tween comparisons against ticket tolerance.
@@ -477,12 +587,7 @@ export function assertTweenComparison(records, regions, clippedRotation) {
         );
         // A rotated shape taller than its band is clipped by the band, so its moment axis measures
         // the clipped blob rather than the rotation; assert only while the ink stays inside the band.
-        const inkInsideBand =
-            animate.topRow > region.top + 0.5 &&
-            animate.bottomRow < region.bottom - 0.5 &&
-            lottie.topRow > region.top + 0.5 &&
-            lottie.bottomRow < region.bottom - 0.5;
-        if (region.checkRotation && (!clippedRotation || inkInsideBand)) {
+        if (region.checkRotation && (!clippedRotation || isInkInsideBand(region, animate, lottie))) {
             assert.ok(
                 record.rotationErrorDegrees <= 1,
                 `${layer} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
@@ -545,7 +650,9 @@ export function assertTweenReadback(tweenReadback, fixture) {
         if (spec?.rotateMode !== undefined) {
             assert.equal(rotateMode, spec.rotateMode, `${layer} reads back its authored rotation mode`);
             if (spec.times !== undefined) {
-                assert.equal(Number(turnCount), spec.times, `${layer} reads back its authored turn count`);
+                // Observed 2026-11-20: Animate stores turns as an integer (1.5 reads 2) and wraps negatives as uint16 (-1 reads 65535).
+                const expectedTurns = spec.readbackTimes ?? spec.times;
+                assert.equal(Number(turnCount), expectedTurns, `${layer} reads back its authored turn count`);
             }
         }
         if (spec?.startRotation !== undefined) {
@@ -569,7 +676,13 @@ export function assertTweenReadback(tweenReadback, fixture) {
 export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
     assert.equal(frameCount, TWEEN_FRAME_COUNT);
     assert.deepEqual(
-        diagnostics.map(({ frame, layer, kind, reason }) => `${layer}:${frame}:${kind}:${reason}`).sort(),
+        diagnostics
+            // Only group-out-of-tolerance carries a measured ";detail" suffix; other reasons match exactly.
+            .map(({ frame, layer, kind, reason }) => {
+                const text = String(reason);
+                return `${layer}:${frame}:${kind}:${text.startsWith("group-out-of-tolerance;") ? "group-out-of-tolerance" : text}`;
+            })
+            .sort(),
         regions
             .filter(({ reason }) => reason !== "bezier" && reason !== "group")
             .flatMap(({ layer, reason }) => {

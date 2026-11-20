@@ -179,3 +179,18 @@ test("compact path assertion requires two keys with the authored intermediate ea
     assert.throws(() => assertCompactPath(path(0.5), compact), /intermediate Classic ease/);
     assert.throws(() => assertCompactPath({ layers: [{ shapes: [] }] }, compact), /compact path has two keys/);
 });
+
+test("readbackTimes replaces the authored turn count in the readback assertion", () => {
+    const fixture = {
+        stageHeight: 400,
+        specs: [{ layer: "smoke_tween", rotateMode: "clockwise", times: 1.5, readbackTimes: 2 }],
+        regions: [region({ type: "motion", reason: "group" })],
+        groupRotations: [],
+        includeShapeMotion: false,
+    };
+    assertTweenReadback("tween\tsmoke_tween\tmotion\t10\tmotion\t0\t0\t1\tnone\tclockwise\t2\t\n", fixture);
+    assert.throws(
+        () => assertTweenReadback("tween\tsmoke_tween\tmotion\t10\tmotion\t0\t0\t1\tnone\tclockwise\t1.5\t\n", fixture),
+        /reads back/,
+    );
+});
