@@ -46,7 +46,7 @@
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
-    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, stageSlots = {};
+    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, groupSlotCounts = {}, stageSlots = {};
     var GROUP_POSITION_TOLERANCE = 0.5, GROUP_SCALE_TOLERANCE = 0.01, GROUP_ROTATION_TOLERANCE = 1;
     /**
      * Reads the transform of a sole, static symbol on an axis-aligned Classic span.
@@ -834,7 +834,20 @@
                 var isMask = layer.layerType === "mask" || layer.layerType === "masked";
                 var bakeResult = bakeResults[bakeKey("", layerIndex, frameIndex)];
                 if (groupSuppress[bakeKey("", layerIndex, frameIndex)] &&
-                    !groupStarts[bakeKey("", layerIndex, frameIndex)]) continue;
+                    !groupStarts[bakeKey("", layerIndex, frameIndex)]) {
+                    // Keep later layers' shape slots stable: placeholders replace the span's start-frame shapes.
+                    // Relies on ascending frameIndex so the span's start frame already recorded groupSlotCounts.
+                    // bakeSpans only groups stage spans (!scope) lying wholly inside the export range, so the
+                    // start frame is always visited first and the per-stage-layer count always exists.
+                    if (groupSlotCounts[layerIndex] === undefined) {
+                        throw new Error("A grouped span's start frame was not read before its later frames.");
+                    }
+                    for (var holdIndex = 0; holdIndex < groupSlotCounts[layerIndex]; holdIndex++) {
+                        shapes.push({ shape: null, layerName: layerName, rectangle: { skip: true } });
+                    }
+                    continue;
+                }
+                var shapesBefore = shapes.length;
                 if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
                 for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                     var element = elements[elementIndex];
@@ -861,6 +874,7 @@
                         diag(frameIndex, layerName, elementKind(element));
                     }
                 }
+                if (groupStarts[bakeKey("", layerIndex, frameIndex)]) groupSlotCounts[layerIndex] = shapes.length - shapesBefore;
             }
             for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
                 var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);

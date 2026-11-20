@@ -1042,6 +1042,29 @@ test("Lottie export emits a rotating Classic tween as a group with one local sha
     assert.equal(run.activeDoc(), run.originalDoc);
 });
 
+test("Lottie export keeps a later layer's shape slot stable across a grouped span's suppressed frames", async () => {
+    const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }, { name: "Other" }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 0, end: 3, ease: 0, matrices },
+        copyDir: "/var/tmp",
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|3|0|0|")),
+        rows.join(";"),
+    );
+    // Row layout: S|frame|shapeIndex|layerName|...; the Other layer is the second slot on every frame.
+    const otherSlots = [0, 1, 2, 3].map((frame) =>
+        rows
+            .filter((row) => row.startsWith(`S|${frame}|`) && row.split("|")[3] === "Other")
+            .map((row) => row.split("|")[2]),
+    );
+    assert.deepEqual(otherSlots, [["1"], ["1"], ["1"], ["1"]], rows.join(";"));
+});
+
 test("Lottie group pivot fits the logged Animate tween matrices", async () => {
     const samples = [
         [40, 10, 0, 1, 1],
