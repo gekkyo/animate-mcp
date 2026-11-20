@@ -13,7 +13,7 @@ In shared worktrees, preserve other lanes' changes: do not use `git restore`, `g
 
 Before implementing JSFL, AIR descriptor checks or driving real Animate, read `docs/animate-quirks.md` and any applicable feature ticket or prototype findings. `GLOSSARY.md` and `docs/adr/` are version-controlled.
 
-Real-Animate smoke prerequisites (e.g. `LOTTIE_BROWSER_PATH` for `smoke-lottie-render`) are in `SMOKE_TESTS.md`; read it before the first live run.
+Real-Animate smoke prerequisites (e.g. `LOTTIE_BROWSER_PATH` for `smoke-lottie-render`) are in `SMOKE_TESTS.md`; read it before the first live run. `npm run smoke` only SKIPs `lottie-render` without that variable, so run it with the direct command listed there.
 
 For an Animate API no doc names, follow "Probing an unknown Animate API" in `docs/animate-quirks.md` before implementing.
 

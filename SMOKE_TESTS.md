@@ -48,7 +48,7 @@ npm run test:prompt-e2e
 - Output directory: `VERIFICATION_RUN_DIR=/path/to/dir`. Smoke report only: `SMOKE_REPORT=/path/to/report.json`.
 - The old `verify:readme`, `test:readme-e2e`, and `README_*E2E*` environment variables are no longer supported. Update your commands to the new names. Historical diagnostics and run evidence are not moved or deleted.
 - Scripts: `server/verification/smoke/scenarios/`. Most use disposable FLAs. **`smoke-publish.mjs <name.fla>...` publishes the named existing documents; without arguments it creates an owned disposable FLA.**
-- **Lottie render comparison:** `npm run build && LOTTIE_BROWSER_PATH=/absolute/path/Chrome node server/verification/smoke/scenarios/smoke-lottie-render.mjs`; uses the bundled lottie-web 5.13.0 (`server/verification/assets/lottie.min.js`, MIT, SHA-256 pinned; override with `LOTTIE_WEB_PATH`) and an executable Chrome, performs no downloads, and retains PNGs/logs in `verification-runs/`. `npm run smoke` reports it as SKIP unless `LOTTIE_BROWSER_PATH` is set.
+- **Lottie render comparison:** `npm run build && LOTTIE_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node server/verification/smoke/scenarios/smoke-lottie-render.mjs`; uses the bundled lottie-web 5.13.0 (`server/verification/assets/lottie.min.js`, MIT, SHA-256 pinned; override with `LOTTIE_WEB_PATH`) and an executable Chrome, performs no downloads, and retains PNGs/logs in `verification-runs/`. `npm run smoke` reports it as SKIP unless `LOTTIE_BROWSER_PATH` is set.
 
 </details>
 
