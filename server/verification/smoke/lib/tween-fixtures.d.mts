@@ -68,6 +68,8 @@ export type TweenFixture = {
     groupRotations: Array<{ start?: number; end?: number; rotations?: number[] }>;
     clippedRotation?: boolean;
     includeShapeMotion: boolean;
+    /** Asserts one shared precomp asset referenced by this many root layers. */
+    sharedPrecomp?: { asset: string; instances: number };
 };
 
 export const TWEEN_FRAME_COUNT: number;

@@ -365,33 +365,44 @@ export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
  * @returns Nothing.
  */
 export function assertGroupRotations(animation, groupRotations) {
-    const groups = animation.layers.flatMap(({ shapes }) => shapes).filter(({ ty }) => ty === "gr");
-    assert.equal(groups.length, groupRotations.length, "each eligible rotating fixture exports a vector group");
-    const actual = groups.map((group) => {
-        const groupTransform = group.it.find(({ ty }) => ty === "tr");
+    // A rotating symbol now carries its transform on the precomp layer; a shape group remains for
+    // targets that never became an instance row. Symbol definitions rotate their own layers too.
+    const allLayers = [...animation.layers, ...(animation.assets ?? []).flatMap(({ layers }) => layers ?? [])];
+    const vectorGroups = allLayers
+        .flatMap(({ shapes }) => shapes ?? [])
+        .filter(({ ty }) => ty === "gr")
+        .map((group) => group.it.find(({ ty }) => ty === "tr"))
+        // A viewport-offset wrapper group is static; only a G span carries rotation keys.
+        .filter((transform) => transform && Array.isArray(transform.r.k) && transform.r.k.length >= 2);
+    const instanceTransforms = allLayers.filter(({ ty, ks }) => ty === 0 && ks?.r?.a === 1).map(({ ks }) => ks);
+    const transforms = [...vectorGroups, ...instanceTransforms];
+    assert.equal(transforms.length, groupRotations.length, "each eligible rotating fixture exports one transform");
+    const actual = transforms.map((groupTransform) => {
         assert.ok(groupTransform, "rotating tween group has a tr");
         const keyCount = groupTransform.r.k.length;
         for (const property of ["p", "r", "s"]) {
             assert.equal(groupTransform[property].k.length, keyCount, `${property} uses the span endpoint keys`);
         }
-        return groupTransform.r.k.map(({ s }) => s[0]);
+        return groupTransform.r.k.map(({ s }) => (Array.isArray(s) ? s[0] : s));
     });
     // 0.5 deg absorbs Animate's decomposed endpoints (authored 190 read back as 189.772, eased 60.18);
     // direction and turn mismatches differ by at least 360 deg.
+    const unmatched = [...actual];
     for (const expected of groupRotations) {
         const rotations = expected.rotations ?? [expected.start, expected.end];
-        const matches = actual.filter(
+        const matchIndex = unmatched.findIndex(
             (values) =>
                 values.length === rotations.length &&
                 values.every((value, index) => Math.abs(value - rotations[index]) <= 0.5),
         );
-        assert.equal(
-            matches.length,
-            1,
+        assert.notEqual(
+            matchIndex,
+            -1,
             expected.rotations
                 ? `exactly one group carries rotation [${rotations.join(", ")}]`
                 : `exactly one group carries unwrapped rotation ${rotations[0]} -> ${rotations[1]}`,
         );
+        unmatched.splice(matchIndex, 1);
     }
 }
 
@@ -402,7 +413,7 @@ export function assertGroupRotations(animation, groupRotations) {
  */
 export function assertCompactPath(animation, compactRegion) {
     const compactPath = animation.layers
-        .map(({ shapes }) => shapes.find(({ ty }) => ty === "sh")?.ks.k)
+        .map(({ shapes }) => shapes?.find(({ ty }) => ty === "sh")?.ks.k)
         .find((keys) => keys?.[0]?.s?.[0]?.v?.every(([, y]) => y > compactRegion.top && y < compactRegion.bottom));
     assert.deepEqual(
         compactPath?.map(({ t }) => t),
@@ -516,6 +527,22 @@ export async function runTweenComparison({
     );
     assert.deepEqual(leftovers, [], "the disposable copy is deleted from the OS temp folder");
     const tweenAnimation = JSON.parse(await readFile(tweenExport.path, "utf8"));
+    if (fixture.sharedPrecomp) {
+        const { asset, instances } = fixture.sharedPrecomp;
+        assert.equal(
+            tweenAnimation.assets.filter(({ id }) => id === asset).length,
+            1,
+            `one shared precomp asset ${asset}`,
+        );
+        assert.equal(
+            tweenAnimation.layers.filter(({ refId }) => refId === asset).length,
+            instances,
+            `${instances} instances reference ${asset}`,
+        );
+    }
+    const sizeBytes = Buffer.byteLength(JSON.stringify(tweenAnimation));
+    await writeFile(join(tweenDir, "size.json"), `${JSON.stringify({ bytes: sizeBytes }, null, 2)}\n`);
+    await appendFile(logPath, `${JSON.stringify({ event: "tween-size", bytes: sizeBytes })}\n`);
     assertGroupRotations(tweenAnimation, fixture.groupRotations);
     const compactRegion = fixture.regions.find(({ compactPath }) => compactPath);
     if (compactRegion) {

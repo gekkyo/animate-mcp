@@ -1,5 +1,15 @@
 import { basename, extname } from "node:path";
-import { type EaseSpan, type ExportShape, type GroupSpan, parseExtraction } from "./protocol.js";
+import {
+    type EaseSpan,
+    type ExportFrame,
+    type ExportInstance,
+    type ExportShape,
+    type ExportSymbol,
+    type GroupSpan,
+    type InstanceMatrix,
+    type LottieDiagnostic,
+    parseExtraction,
+} from "./protocol.js";
 
 export const TWEEN_POSITION_TOLERANCE = 0.5;
 export const TWEEN_SCALE_TOLERANCE = 0.01;
@@ -72,6 +82,10 @@ export type LottieGroup = {
     hd: boolean;
 };
 export type LottieItem = LottieContour | LottiePaint | LottieTransform | LottieGroup;
+/** A scalar time-remap property that plays a precomp in the parent comp's time. */
+type LottieTimeRemap =
+    | { a: 0; k: number }
+    | { a: 1; k: { t: number; s: number[]; o?: { x: number; y: number }; i?: { x: number; y: number } }[] };
 type LottieLayer = {
     ddd: number;
     ind: number;
@@ -80,13 +94,18 @@ type LottieLayer = {
     sr: number;
     ks: {
         o: LottieValue<number>;
-        r: LottieValue<number>;
+        r: LottieValue<number> | { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
         p: LottieValue<number[]>;
         a: LottieValue<number[]>;
         s: LottieValue<number[]>;
     };
     ao: number;
-    shapes: LottieItem[];
+    shapes?: LottieItem[];
+    /** Precomp layers reference one shared symbol asset instead of carrying shapes. */
+    refId?: string;
+    w?: number;
+    h?: number;
+    tm?: LottieTimeRemap;
     ip: number;
     op: number;
     st: number;
@@ -203,13 +222,261 @@ function pathShape(frame: ExportShape, vertexCount: number) {
 }
 
 /**
- * Converts extracted solid rectangles into one-layer hold-key Lottie.
- * @param input Parsed Animate extraction.
- * @returns Lottie animation data.
+ * Decomposes an instance matrix into Lottie layer transform properties, refusing shear.
+ * @param matrix Animate element matrix (a, b, c, d, tx, ty).
+ * @param offsetX Symbol viewport offset that the referenced asset applies to its content.
+ * @param offsetY Symbol viewport offset that the referenced asset applies to its content.
+ * @returns Static layer transform properties.
  */
-function convertExtraction(input: ReturnType<typeof parseExtraction>) {
-    const frameCount = input.frames.length;
-    const shapeSlots = [...new Set(input.frames.flatMap((frame) => Object.keys(frame)))]
+function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: number) {
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    if (!(scaleX > 0) || !Number.isFinite(determinant)) {
+        throw new Error("Animate returned a degenerate Lottie symbol matrix.");
+    }
+    // A layer transform has no shear channel; the JSFL only references similarity matrices.
+    const scaleY = determinant / scaleX;
+    const radians = Math.atan2(matrix.b, matrix.a);
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const tolerance =
+        1e-6 * Math.max(1, Math.abs(matrix.a), Math.abs(matrix.b), Math.abs(matrix.c), Math.abs(matrix.d));
+    if (
+        Math.abs(matrix.a - scaleX * cos) > tolerance ||
+        Math.abs(matrix.b - scaleX * sin) > tolerance ||
+        Math.abs(matrix.c + scaleY * sin) > tolerance ||
+        Math.abs(matrix.d - scaleY * cos) > tolerance
+    ) {
+        throw new Error("Animate returned a sheared Lottie symbol matrix.");
+    }
+    return {
+        o: { a: 0 as const, k: 100 },
+        r: { a: 0 as const, k: (radians * 180) / Math.PI },
+        p: { a: 0 as const, k: [matrix.tx, matrix.ty, 0] },
+        // The asset content is shifted by its viewport offset, so the anchor takes the same shift.
+        a: { a: 0 as const, k: [offsetX, offsetY, 0] },
+        s: { a: 0 as const, k: [scaleX * 100, scaleY * 100, 100] },
+    };
+}
+
+/**
+ * Resolves the Graphic playhead at one parent frame.
+ * @param playback Graphic playback token from the instance row.
+ * @param firstFrame Graphic first frame.
+ * @param length Symbol timeline length.
+ * @param elapsed Parent frames since the instance exposure began.
+ * @returns Symbol-local frame.
+ */
+function playbackFrame(playback: ExportInstance["playback"], firstFrame: number, length: number, elapsed: number) {
+    const first = Math.min(firstFrame, length - 1);
+    if (playback === "single") {
+        return first;
+    }
+    if (playback === "once") {
+        return Math.min(first + elapsed, length - 1);
+    }
+    return (first + elapsed) % length;
+}
+
+/**
+ * Builds the time-remap property that plays a Graphic's timeline in the parent comp.
+ * @param instance Instance node from the wire.
+ * @param length Symbol timeline length.
+ * @param parentFrameCount Parent comp length.
+ * @param frameRate Parent comp frame rate.
+ * @returns Time-remap property, or undefined when the playhead already matches parent time.
+ */
+function playbackRemap(
+    instance: ExportInstance,
+    length: number,
+    parentFrameCount: number,
+    frameRate: number,
+): LottieTimeRemap | undefined {
+    const frames = Array.from({ length: parentFrameCount }, (_, elapsed) =>
+        playbackFrame(instance.playback, instance.firstFrame, length, elapsed),
+    );
+    if (frames.every((value, index) => value === index)) {
+        return undefined;
+    }
+    // lottie-web's time remap is a time value: it multiplies the stored number by the frame
+    // rate, so the wire's symbol frames must be written in seconds. A small bias keeps the
+    // seconds round-trip inside the frame: 7 / 24 * 24 can land on 6.999999999999999, which
+    // lottie-web then samples as the previous frame.
+    const frameBias = 0.001;
+    if (frames.every((value) => value === frames[0])) {
+        return { a: 0, k: frames[0] / frameRate };
+    }
+    // One key per slope change keeps a 1:1 playhead in one segment; a loop wrap stays a one-frame
+    // step between consecutive keys, so integer parent frames sample the exact Animate frame.
+    // Slope changes are detected on integer frames so a seconds division cannot split equal steps.
+    const keyTimes = [0];
+    for (let t = 1; t < frames.length; t++) {
+        const delta = frames[t] - frames[t - 1];
+        const next = t + 1 < frames.length ? frames[t + 1] - frames[t] : undefined;
+        if (next !== delta) {
+            keyTimes.push(t);
+        }
+    }
+    const keys: { t: number; s: number[]; o?: { x: number; y: number }; i?: { x: number; y: number } }[] = keyTimes.map(
+        (t) => ({ t, s: [(frames[t] + frameBias) / frameRate] }),
+    );
+    for (const key of keys.slice(0, -1)) {
+        key.o = easeOut(0);
+        key.i = easeIn(0);
+    }
+    return { a: 1, k: keys };
+}
+
+/** One wire scope: the stage or one symbol timeline in local frames. */
+type ScopeInput = {
+    frames: ExportFrame[];
+    easeSpans: EaseSpan[];
+    groupSpans: GroupSpan[];
+    instances: ExportInstance[];
+    diagnostics: LottieDiagnostic[];
+    /** Offset from a local frame to the 1-based frame number used in diagnostics. */
+    frameBase: number;
+};
+
+/** Document metadata and symbol definitions shared by every scope. */
+type LottieDocument = { frameRate: number; width: number; height: number; symbols: Map<string, ExportSymbol> };
+
+/**
+ * Builds the animated group transform shared by aligned G spans of one slot.
+ * @param groupSpans Group spans of one slot, in frame order.
+ * @param label Slot description used in errors.
+ * @returns Animated Lottie transform for the slot.
+ */
+function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimatedTransform {
+    // One group carries one pivot; the JSFL writes the same layer-wide fit to every span.
+    const anchor = groupSpans[0].anchor;
+    for (const span of groupSpans) {
+        // shortcut: pivot equality within 1e-6 px covers the G row's decimal round-trip;
+        // upgrade if the protocol ever rounds these numbers further.
+        if (Math.abs(span.anchor.x - anchor.x) > 1e-6 || Math.abs(span.anchor.y - anchor.y) > 1e-6) {
+            throw new Error(`Animate returned group spans with different pivots for Lottie slot ${label}.`);
+        }
+    }
+    // Unwrap once per span in frame order: each span continues the previous span's rotation
+    // rather than jumping to the same pose 360 degrees away. An exact half-turn join has two
+    // equally short representatives; both map to the same value here, and a whole turn shift
+    // renders the same angles, so the choice cannot add a turn.
+    const rotationBounds: { from: number[]; to: number[] }[] = [];
+    let previousRotation: number | undefined;
+    for (const span of groupSpans) {
+        const total = span.endTransform.rotation - span.startTransform.rotation;
+        const start =
+            previousRotation === undefined
+                ? span.startTransform.rotation
+                : span.startTransform.rotation +
+                  360 * Math.round((previousRotation - span.startTransform.rotation) / 360);
+        previousRotation = start + total;
+        rotationBounds.push({ from: [start], to: [start + total] });
+    }
+    /**
+     * Returns the allowed scale difference for one endpoint scale.
+     * @param value Scale ratio at the shared frame.
+     * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
+     */
+    const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
+    for (let index = 1; index < groupSpans.length; index++) {
+        const previous = groupSpans[index - 1];
+        const next = groupSpans[index];
+        if (previous.end !== next.start) {
+            continue;
+        }
+        // Adjacent spans share one keyframe, so the layer has exactly one pose there. Collapse
+        // the endpoint key only when both source poses agree within the group tolerances;
+        // otherwise one transform cannot represent both and the row set is inconsistent.
+        // The JSFL normally rejects this with group=adjacent; this check guards malformed
+        // or stale rows.
+        const rotationEnd = rotationBounds[index - 1].to[0];
+        const rotationStart = rotationBounds[index].from[0];
+        const agrees =
+            Math.abs(previous.endTransform.x - next.startTransform.x) <= TWEEN_POSITION_TOLERANCE &&
+            Math.abs(previous.endTransform.y - next.startTransform.y) <= TWEEN_POSITION_TOLERANCE &&
+            Math.abs(previous.endTransform.scaleX - next.startTransform.scaleX) <=
+                scaleTolerance(next.startTransform.scaleX) &&
+            Math.abs(previous.endTransform.scaleY - next.startTransform.scaleY) <=
+                scaleTolerance(next.startTransform.scaleY) &&
+            Math.abs(rotationEnd - rotationStart) <= TWEEN_ROTATION_TOLERANCE;
+        if (!agrees) {
+            throw new Error(
+                `Animate returned group spans that disagree at shared frame ${next.start} of Lottie slot ${label}.`,
+            );
+        }
+    }
+    /**
+     * Builds one transform property's keys across every G span of the slot.
+     * Adjacent spans share their endpoint key; a gap holds the previous pose until the next
+     * span's key. The JSFL rejected layers whose pose does not hold outside their spans.
+     * @param channel Endpoint values of one transform channel, by span and span index.
+     * @returns Lottie keyframes.
+     */
+    const transformKeys = (channel: (span: GroupSpan, index: number) => { from: number[]; to: number[] }) => {
+        const keys: LottieKey<number[]>[] = [];
+        for (const [index, span] of groupSpans.entries()) {
+            const { from, to } = channel(span, index);
+            const previous = keys.at(-1);
+            if (previous && previous.e === undefined) {
+                if (previous.t === span.start) {
+                    // Both spans key the same frame, so the layer has one pose there. The
+                    // adjacency check accepted this span's start pose as its value.
+                    previous.s = from;
+                    previous.e = to;
+                    previous.o = easeOut(span.ease);
+                    previous.i = easeIn(span.ease);
+                    keys.push({ t: span.end, s: to });
+                    continue;
+                }
+                // A held gap needs an explicit hold key: lottie-web takes a segment's end value
+                // from the next keyframe's `s` (its `e` is only a fallback), so only `h` holds.
+                previous.h = 1;
+            }
+            keys.push({ t: span.start, s: from, e: to, o: easeOut(span.ease), i: easeIn(span.ease) });
+            keys.push({ t: span.end, s: to });
+        }
+        const first = keys[0];
+        if (first && first.t > 0) {
+            // The JSFL verified the lead hold; an explicit key avoids relying on pre-first-key hold.
+            keys.unshift({ t: 0, s: first.s, e: first.s, o: easeOut(0), i: easeIn(0) });
+        }
+        return keys;
+    };
+    return {
+        ty: "tr" as const,
+        p: {
+            a: 1,
+            k: transformKeys((span) => ({
+                from: [span.startTransform.x, span.startTransform.y],
+                to: [span.endTransform.x, span.endTransform.y],
+            })),
+        },
+        a: { a: 0, k: [anchor.x, anchor.y] },
+        s: {
+            a: 1,
+            k: transformKeys((span) => ({
+                from: [span.startTransform.scaleX * 100, span.startTransform.scaleY * 100],
+                to: [span.endTransform.scaleX * 100, span.endTransform.scaleY * 100],
+            })),
+        },
+        r: { a: 1, k: transformKeys((_span, index) => rotationBounds[index]) },
+        o: { a: 0, k: 100 },
+        sk: { a: 0, k: 0 },
+        sa: { a: 0, k: 0 },
+        nm: "Transform",
+    };
+}
+
+/**
+ * Converts one wire scope into sibling-ordered Lottie layers.
+ * @param scope Wire rows of the scope.
+ * @param document Document metadata and symbol definitions.
+ * @returns Layers in sibling order.
+ */
+function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLayer[] {
+    const frameCount = scope.frames.length;
+    const shapeSlots = [...new Set(scope.frames.flatMap((frame) => Object.keys(frame)))]
         .map((key) => {
             const [shapeIndex, pathIndex] = key.split(":").map(Number);
             return { key, shapeIndex, pathIndex };
@@ -217,11 +484,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
         .sort((a, b) => a.shapeIndex - b.shapeIndex || a.pathIndex - b.pathIndex);
     const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
     let nextExtraLayerIndex = maxShapeIndex + 2;
-    const layers: LottieLayer[] = [];
+    const emitted: { index: number; pathIndex: number; layer: LottieLayer }[] = [];
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
-        const sourceFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[slot]);
-        const groupSpans = input.groupSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
-        const easeSpans = input.easeSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
+        const sourceFrames: (ExportShape | undefined)[] = scope.frames.map((frame) => frame[slot]);
+        const groupSpans = scope.groupSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
+        const easeSpans = scope.easeSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
         // One slot is one Lottie layer: either every G span merges into one transform or none does.
         const grouped = groupSpans.length > 0;
         // The JSFL writes E only for compacted spans and G only for group-eligible spans of one layer,
@@ -243,8 +510,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     strokeStyle = style;
                 } else if (style !== strokeStyle) {
                     shapeFrames[index] = undefined;
-                    input.diagnostics.push({
-                        frame: input.startFrameIndex + index + 1,
+                    scope.diagnostics.push({
+                        frame: scope.frameBase + index + 1,
                         layer: frame.layer,
                         kind: "mixed-stroke",
                     });
@@ -255,8 +522,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 const frame = shapeFrames[index];
                 if (frame && frame.closed !== topology) {
                     shapeFrames[index] = undefined;
-                    input.diagnostics.push({
-                        frame: input.startFrameIndex + index + 1,
+                    scope.diagnostics.push({
+                        frame: scope.frameBase + index + 1,
                         layer: frame.layer,
                         kind: "open-contour",
                     });
@@ -308,16 +575,17 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     removeKeys.add(frameCount);
                 }
                 // shortcut: matched by layer name + frame range, so a same-named layer's baked notice may be dropped; key by layer index if names collide.
-                input.diagnostics = input.diagnostics.filter(
+                const remaining = scope.diagnostics.filter(
                     ({ frame, layer, kind, reason }) =>
                         !(
                             kind === "tween-baked" &&
                             reason === "classic" &&
                             layer === shapeFrames[span.start]?.layer &&
-                            frame > input.startFrameIndex + span.start &&
-                            frame <= input.startFrameIndex + span.end
+                            frame > scope.frameBase + span.start &&
+                            frame <= scope.frameBase + span.end
                         ),
                 );
+                scope.diagnostics.splice(0, scope.diagnostics.length, ...remaining);
             }
             const firstFill = shapeFrames.find((frame) => frame?.color !== undefined);
             const lastFill = [...shapeFrames].reverse().find((frame) => frame?.color !== undefined);
@@ -405,186 +673,278 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                       ]
                     : []),
             ];
-            /**
-             * Builds one transform property's keys across every G span of the slot.
-             * Adjacent spans share their endpoint key; a gap holds the previous pose until the next
-             * span's key. The JSFL rejected layers whose pose does not hold outside their spans.
-             * @param channel Endpoint values of one transform channel, by span and span index.
-             * @returns Lottie keyframes.
-             */
-            const transformKeys = (channel: (span: GroupSpan, index: number) => { from: number[]; to: number[] }) => {
-                const keys: LottieKey<number[]>[] = [];
-                for (const [index, span] of groupSpans.entries()) {
-                    const { from, to } = channel(span, index);
-                    const previous = keys.at(-1);
-                    if (previous && previous.e === undefined) {
-                        if (previous.t === span.start) {
-                            // Both spans key the same frame, so the layer has one pose there. The
-                            // adjacency check accepted this span's start pose as its value.
-                            previous.s = from;
-                            previous.e = to;
-                            previous.o = easeOut(span.ease);
-                            previous.i = easeIn(span.ease);
-                            keys.push({ t: span.end, s: to });
-                            continue;
-                        }
-                        // A held gap needs an explicit hold key: lottie-web takes a segment's end value
-                        // from the next keyframe's `s` (its `e` is only a fallback), so only `h` holds.
-                        previous.h = 1;
-                    }
-                    keys.push({ t: span.start, s: from, e: to, o: easeOut(span.ease), i: easeIn(span.ease) });
-                    keys.push({ t: span.end, s: to });
-                }
-                const first = keys[0];
-                if (first && first.t > 0) {
-                    // The JSFL verified the lead hold; an explicit key avoids relying on pre-first-key hold.
-                    keys.unshift({ t: 0, s: first.s, e: first.s, o: easeOut(0), i: easeIn(0) });
-                }
-                return keys;
-            };
             if (grouped) {
-                // One group carries one pivot; the JSFL writes the same layer-wide fit to every span.
-                const anchor = groupSpans[0].anchor;
-                for (const span of groupSpans) {
-                    // shortcut: pivot equality within 1e-6 px covers the G row's decimal round-trip;
-                    // upgrade if the protocol ever rounds these numbers further.
-                    if (Math.abs(span.anchor.x - anchor.x) > 1e-6 || Math.abs(span.anchor.y - anchor.y) > 1e-6) {
-                        throw new Error(`Animate returned group spans with different pivots for Lottie slot ${slot}.`);
-                    }
-                }
-                // Unwrap once per span in frame order: each span continues the previous span's rotation
-                // rather than jumping to the same pose 360 degrees away. An exact half-turn join has two
-                // equally short representatives; both map to the same value here, and a whole turn shift
-                // renders the same angles, so the choice cannot add a turn.
-                const rotationBounds: { from: number[]; to: number[] }[] = [];
-                let previousRotation: number | undefined;
-                for (const span of groupSpans) {
-                    const total = span.endTransform.rotation - span.startTransform.rotation;
-                    const start =
-                        previousRotation === undefined
-                            ? span.startTransform.rotation
-                            : span.startTransform.rotation +
-                              360 * Math.round((previousRotation - span.startTransform.rotation) / 360);
-                    previousRotation = start + total;
-                    rotationBounds.push({ from: [start], to: [start + total] });
-                }
-                /**
-                 * Returns the allowed scale difference for one endpoint scale.
-                 * @param value Scale ratio at the shared frame.
-                 * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
-                 */
-                const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
-                for (let index = 1; index < groupSpans.length; index++) {
-                    const previous = groupSpans[index - 1];
-                    const next = groupSpans[index];
-                    if (previous.end !== next.start) {
-                        continue;
-                    }
-                    // Adjacent spans share one keyframe, so the layer has exactly one pose there. Collapse
-                    // the endpoint key only when both source poses agree within the group tolerances;
-                    // otherwise one transform cannot represent both and the row set is inconsistent.
-                    // The JSFL normally rejects this with group=adjacent; this check guards malformed
-                    // or stale rows.
-                    const rotationEnd = rotationBounds[index - 1].to[0];
-                    const rotationStart = rotationBounds[index].from[0];
-                    const agrees =
-                        Math.abs(previous.endTransform.x - next.startTransform.x) <= TWEEN_POSITION_TOLERANCE &&
-                        Math.abs(previous.endTransform.y - next.startTransform.y) <= TWEEN_POSITION_TOLERANCE &&
-                        Math.abs(previous.endTransform.scaleX - next.startTransform.scaleX) <=
-                            scaleTolerance(next.startTransform.scaleX) &&
-                        Math.abs(previous.endTransform.scaleY - next.startTransform.scaleY) <=
-                            scaleTolerance(next.startTransform.scaleY) &&
-                        Math.abs(rotationEnd - rotationStart) <= TWEEN_ROTATION_TOLERANCE;
-                    if (!agrees) {
-                        throw new Error(
-                            `Animate returned group spans that disagree at shared frame ${next.start} of Lottie slot ${slot}.`,
-                        );
-                    }
-                }
-                const transform: LottieAnimatedTransform = {
-                    ty: "tr" as const,
-                    p: {
-                        a: 1,
-                        k: transformKeys((span) => ({
-                            from: [span.startTransform.x, span.startTransform.y],
-                            to: [span.endTransform.x, span.endTransform.y],
-                        })),
-                    },
-                    a: { a: 0, k: [anchor.x, anchor.y] },
-                    s: {
-                        a: 1,
-                        k: transformKeys((span) => ({
-                            from: [span.startTransform.scaleX * 100, span.startTransform.scaleY * 100],
-                            to: [span.endTransform.scaleX * 100, span.endTransform.scaleY * 100],
-                        })),
-                    },
-                    r: { a: 1, k: transformKeys((_span, index) => rotationBounds[index]) },
-                    o: { a: 0, k: 100 },
-                    sk: { a: 0, k: 0 },
-                    sa: { a: 0, k: 0 },
-                    nm: "Transform",
-                };
-                shapeItems.push(transform);
+                shapeItems.push(groupedTransform(groupSpans, slot));
             }
-            layers.push({
-                ddd: 0,
-                ind: pathIndex === 0 ? shapeIndex + 1 : nextExtraLayerIndex++,
-                ty: 4,
-                nm: "Rectangle",
-                sr: 1,
-                ks: {
-                    o: { a: 0, k: 100 },
-                    r: { a: 0, k: 0 },
-                    p: { a: 0, k: [0, 0, 0] },
-                    a: { a: 0, k: [0, 0, 0] },
-                    s: { a: 0, k: [100, 100, 100] },
+            emitted.push({
+                index: shapeIndex,
+                pathIndex,
+                layer: {
+                    ddd: 0,
+                    ind: pathIndex === 0 ? shapeIndex + 1 : nextExtraLayerIndex++,
+                    ty: 4,
+                    nm: "Rectangle",
+                    sr: 1,
+                    ks: {
+                        o: { a: 0, k: 100 },
+                        r: { a: 0, k: 0 },
+                        p: { a: 0, k: [0, 0, 0] },
+                        a: { a: 0, k: [0, 0, 0] },
+                        s: { a: 0, k: [100, 100, 100] },
+                    },
+                    ao: 0,
+                    shapes: grouped
+                        ? [
+                              {
+                                  ty: "gr",
+                                  it: shapeItems,
+                                  nm: "Group",
+                                  np: shapeItems.length,
+                                  cix: 2,
+                                  bm: 0,
+                                  ix: 1,
+                                  mn: "ADBE Vector Group",
+                                  hd: false,
+                              },
+                          ]
+                        : [
+                              ...shapeItems,
+                              {
+                                  ty: "tr",
+                                  p: { a: 0, k: [0, 0] },
+                                  a: { a: 0, k: [0, 0] },
+                                  s: { a: 0, k: [100, 100] },
+                                  r: { a: 0, k: 0 },
+                                  o: { a: 0, k: 100 },
+                                  sk: { a: 0, k: 0 },
+                                  sa: { a: 0, k: 0 },
+                                  nm: "Transform",
+                              },
+                          ],
+                    ip: 0,
+                    op: frameCount,
+                    st: 0,
+                    bm: 0,
                 },
-                ao: 0,
-                shapes: grouped
-                    ? [
-                          {
-                              ty: "gr",
-                              it: shapeItems,
-                              nm: "Group",
-                              np: shapeItems.length,
-                              cix: 2,
-                              bm: 0,
-                              ix: 1,
-                              mn: "ADBE Vector Group",
-                              hd: false,
-                          },
-                      ]
-                    : [
-                          ...shapeItems,
-                          {
-                              ty: "tr",
-                              p: { a: 0, k: [0, 0] },
-                              a: { a: 0, k: [0, 0] },
-                              s: { a: 0, k: [100, 100] },
-                              r: { a: 0, k: 0 },
-                              o: { a: 0, k: 100 },
-                              sk: { a: 0, k: 0 },
-                              sa: { a: 0, k: 0 },
-                              nm: "Transform",
-                          },
-                      ],
-                ip: 0,
-                op: frameCount,
-                st: 0,
-                bm: 0,
             });
         }
     }
+    for (const instance of scope.instances) {
+        const symbol = document.symbols.get(instance.symbol);
+        if (!symbol) {
+            throw new Error(`Animate returned an instance of undefined Lottie symbol ${instance.symbol}.`);
+        }
+        if (instance.playback === "movieclip") {
+            throw new Error(
+                `Animate returned a MovieClip Lottie symbol instance ${instance.name}; bake it before exporting.`,
+            );
+        }
+        // A rotating tween on an instance layer keeps the group transform channels, but they drive
+        // the precomp layer instead of a vector group, so the symbol stays a shared asset.
+        const instanceSlot = `${instance.index}:0`;
+        if (shapeSlots.some(({ key }) => key === instanceSlot)) {
+            throw new Error(`Animate returned both a contour and a symbol instance in Lottie slot ${instanceSlot}.`);
+        }
+        const span = scope.groupSpans.find((candidate) => candidate.slot === instanceSlot);
+        let layerTransform: LottieLayer["ks"] = instanceTransform(instance.matrix, symbol.offsetX, symbol.offsetY);
+        if (span) {
+            const spans = scope.groupSpans
+                .filter((candidate) => candidate.slot === instanceSlot)
+                .sort((a, b) => a.start - b.start);
+            const animated = groupedTransform(spans, instanceSlot);
+            // The pivot and eased position keys of a G span are a layer transform; no extra mapping.
+            // Rotation keys stay one-value arrays, the shape lottie-web reads for layer transforms.
+            layerTransform = {
+                o: animated.o,
+                r: animated.r,
+                p: animated.p,
+                // The asset content is shifted by its offset, so the anchor takes the same shift.
+                a: { a: 0, k: [animated.a.k[0] + symbol.offsetX, animated.a.k[1] + symbol.offsetY] },
+                s: animated.s,
+            };
+        }
+        const remap = playbackRemap(instance, symbol.frames.length, frameCount, document.frameRate);
+        // The layer's `op` only clips the parent-comp visibility, so keep it above every symbol
+        // frame the remap can reach (in frames; the remap itself stores seconds).
+        let remapMax = -1;
+        if (remap?.a === 0) {
+            remapMax = Math.round(remap.k * document.frameRate);
+        } else if (remap) {
+            remapMax = Math.max(...remap.k.map(({ s }) => Math.round(s[0] * document.frameRate)));
+        }
+        emitted.push({
+            index: instance.index,
+            pathIndex: 0,
+            layer: {
+                ddd: 0,
+                ind: nextExtraLayerIndex++,
+                ty: 0,
+                nm: instance.name,
+                sr: 1,
+                ks: layerTransform,
+                ao: 0,
+                refId: `comp_${instance.symbol}`,
+                w: document.width + symbol.offsetX,
+                h: document.height + symbol.offsetY,
+                ...(remap ? { tm: remap } : {}),
+                ip: 0,
+                op: Math.max(frameCount, remapMax + 1),
+                st: 0,
+                bm: 0,
+            },
+        });
+    }
+    // Sibling index ascends like the wire's stacking order, so the first emitted layer stays on top.
+    return emitted.sort((a, b) => a.index - b.index || a.pathIndex - b.pathIndex).map(({ layer }) => layer);
+}
+
+/**
+ * Refuses a cyclic symbol definition before it becomes an infinite asset graph.
+ * @param symbols Symbol definitions by id.
+ */
+function assertAcyclic(symbols: Map<string, ExportSymbol>): void {
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    /**
+     * Visits one definition and its nested instances.
+     * @param id Symbol id.
+     */
+    const visit = (id: string): void => {
+        if (visited.has(id)) {
+            return;
+        }
+        if (visiting.has(id)) {
+            throw new Error(`Animate returned a cyclic Lottie symbol ${id}.`);
+        }
+        visiting.add(id);
+        for (const instance of symbols.get(id)?.instances ?? []) {
+            visit(instance.symbol);
+        }
+        visiting.delete(id);
+        visited.add(id);
+    };
+    for (const id of symbols.keys()) {
+        visit(id);
+    }
+}
+
+/**
+ * Shifts every top-level layer of one symbol asset into its non-negative precomp viewport.
+ * @param layers Asset layers in sibling order.
+ * @param offsetX Horizontal shift.
+ * @param offsetY Vertical shift.
+ */
+function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: number): void {
+    if (offsetX === 0 && offsetY === 0) {
+        return;
+    }
+    /**
+     * Shifts a position value in place, including every animation key.
+     * @param value Layer position property.
+     */
+    const shift = (value: LottieValue<number[]>) => {
+        if (typeof value.k[0] === "number") {
+            const point = value.k as number[];
+            value.k = [point[0] + offsetX, point[1] + offsetY, point[2] ?? 0];
+            return;
+        }
+        for (const key of value.k as LottieKey<number[]>[]) {
+            key.s = [key.s[0] + offsetX, key.s[1] + offsetY, key.s[2] ?? 0];
+            if (key.e) {
+                key.e = [key.e[0] + offsetX, key.e[1] + offsetY, key.e[2] ?? 0];
+            }
+        }
+    };
+    for (const layer of layers) {
+        if (layer.ty === 4) {
+            const shapes = layer.shapes ?? [];
+            // lottie-web ignores a layer position on a shape layer without a group, so an
+            // ungrouped shape layer takes the shift on a wrapping group's transform instead.
+            if (!(shapes.length === 1 && shapes[0].ty === "gr")) {
+                const transform = shapes.find((item): item is LottieStaticTransform => item.ty === "tr");
+                const group: LottieGroup = {
+                    ty: "gr",
+                    it: shapes,
+                    nm: "Group",
+                    np: shapes.length,
+                    cix: 2,
+                    bm: 0,
+                    ix: 1,
+                    mn: "ADBE Vector Group",
+                    hd: false,
+                };
+                if (transform && transform.p.a === 0) {
+                    transform.p.k = [offsetX, offsetY];
+                }
+                layer.shapes = [group];
+                continue;
+            }
+        }
+        shift(layer.ks.p);
+    }
+}
+
+/**
+ * Converts one extraction into a root comp plus one shared precomp asset per symbol.
+ * @param input Parsed Animate extraction.
+ * @returns Lottie animation data.
+ */
+function convertExtraction(input: ReturnType<typeof parseExtraction>) {
+    const symbols = new Map(input.symbols.map((symbol) => [symbol.id, symbol]));
+    const document: LottieDocument = {
+        frameRate: input.frameRate,
+        width: input.width,
+        height: input.height,
+        symbols,
+    };
+    assertAcyclic(symbols);
+    // One asset per definition: every instance references the same comp, so a nested symbol's
+    // timeline, playback and geometry are carried once.
+    const assets = input.symbols.map((symbol) => {
+        const layers = buildScopeLayers(
+            {
+                frames: symbol.frames,
+                easeSpans: symbol.easeSpans,
+                groupSpans: symbol.groupSpans,
+                instances: symbol.instances,
+                diagnostics: symbol.diagnostics,
+                frameBase: 0,
+            },
+            document,
+        );
+        // A symbol whose content reaches negative local coordinates is shifted into its viewport;
+        // instance anchors took the same shift, so the rendered output is unchanged.
+        shiftScopeLayers(layers, symbol.offsetX, symbol.offsetY);
+        return {
+            id: `comp_${symbol.id}`,
+            nm: symbol.name,
+            fr: input.frameRate,
+            w: Math.ceil(input.width + symbol.offsetX),
+            h: Math.ceil(input.height + symbol.offsetY),
+            layers,
+        };
+    });
+    const layers = buildScopeLayers(
+        {
+            frames: input.frames,
+            easeSpans: input.easeSpans,
+            groupSpans: input.groupSpans,
+            instances: input.instances,
+            diagnostics: input.diagnostics,
+            frameBase: input.startFrameIndex,
+        },
+        document,
+    );
     return {
         v: "5.12.2",
         fr: input.frameRate,
         ip: 0,
-        op: frameCount,
+        op: input.frames.length,
         w: input.width,
         h: input.height,
         nm: basename(input.path || input.name, extname(input.path || input.name)),
         ddd: 0,
-        assets: [],
+        assets,
         layers,
     };
 }
@@ -597,14 +957,24 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
  */
 export function convert(raw: string, allowUnsaved = false) {
     const extraction = parseExtraction(raw, allowUnsaved);
+    const animation = convertExtraction(extraction);
+    // Symbol diagnostics use their own timeline's 1-based frames and stay visible in the same list.
+    const diagnostics = [
+        ...new Map(
+            [...extraction.diagnostics, ...extraction.symbols.flatMap((symbol) => symbol.diagnostics)].map((item) => [
+                JSON.stringify(item),
+                item,
+            ]),
+        ).values(),
+    ];
     return {
-        animation: convertExtraction(extraction),
+        animation,
         path: extraction.path,
         name: extraction.name,
         frameCount: extraction.frames.length,
         width: extraction.width,
         height: extraction.height,
         frameRate: extraction.frameRate,
-        diagnostics: extraction.diagnostics,
+        diagnostics,
     };
 }

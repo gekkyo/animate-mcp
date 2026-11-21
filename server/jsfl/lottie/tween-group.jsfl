@@ -280,21 +280,22 @@ function holdsPose(frames, first, last, expected, itemName) {
     return -1;
 }
 /**
- * Commits one stage layer's candidate group spans when they can share one Lottie group.
+ * Commits one scope layer's candidate group spans when they can share one Lottie group.
  * A group holds one static symbol and one pivot, so every tween on the layer must be a
  * candidate, the pivot is fitted across the whole layer, and the pose must hold on every
  * exported frame outside the spans. Frames outside the spans are suppressed so the layer
- * emits one local shape row.
+ * emits one local shape row (or one instance row when the target is a nested symbol).
  * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`).
- * @param layerFrames Converted stage-layer frames.
- * @param layerIndex Zero-based stage layer index.
+ * @param scope Library item name, or an empty string for the main timeline.
+ * @param layerFrames Converted scope-layer frames.
+ * @param layerIndex Zero-based scope layer index.
  * @param candidates Group spans that passed the per-span check, in frame order.
  * @param tweenCount Tween spans intersecting the export range on this layer.
  * @param from First exported frame index.
  * @param to Last exported frame index.
  * @returns Null when committed, else the bake reason (with a detail when it is a fit failure).
  */
-function commitGroupSpans(state, layerFrames, layerIndex, candidates, tweenCount, from, to) {
+function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, tweenCount, from, to) {
     // One Lottie layer carries either a group transform or baked path keys, never both.
     if (candidates.length !== tweenCount) return "classic;group=span-count:" + candidates.length + "/" + tweenCount;
     var itemName = candidates[0].item;
@@ -334,11 +335,12 @@ function commitGroupSpans(state, layerFrames, layerIndex, candidates, tweenCount
         span.anchorX = anchor.x;
         span.anchorY = anchor.y;
         span.readFrame = from;
+        span.scope = scope;
         state.groupSpans.push(span);
     }
-    state.groupStarts[bakeKey("", layerIndex, from)] = true;
+    state.groupStarts[bakeKey(scope, layerIndex, from)] = true;
     for (var suppressFrame = from + 1; suppressFrame <= to; suppressFrame++) {
-        state.groupSuppress[bakeKey("", layerIndex, suppressFrame)] = true;
+        state.groupSuppress[bakeKey(scope, layerIndex, suppressFrame)] = true;
     }
     return null;
 }
@@ -347,26 +349,29 @@ function commitGroupSpans(state, layerFrames, layerIndex, candidates, tweenCount
  * The caller re-runs extraction so the layer reads world coordinates at every frame.
  * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`,
  *     `groupSlots`, `bakeResults`) plus the exported frame range.
- * @param layerIndex Zero-based stage layer index.
+ * @param scope Library item name, or an empty string for the main timeline.
+ * @param layerIndex Zero-based scope layer index.
  * @param detail Detail token for the classic diagnostic (`slot-drift` or `slot-geometry`).
+ * @param from First exported scope frame index.
+ * @param to Last exported scope frame index.
  * @returns Nothing.
  */
-function cancelGroupLayer(state, layerIndex, detail) {
+function cancelGroupLayer(state, scope, layerIndex, detail, from, to) {
     var reason = "classic;group=" + detail;
     for (var groupIndex = state.groupSpans.length - 1; groupIndex >= 0; groupIndex--) {
         var span = state.groupSpans[groupIndex];
-        if (span.layer !== layerIndex) continue;
+        if (span.scope !== scope || span.layer !== layerIndex) continue;
         for (var spanFrame = span.start; spanFrame < span.end; spanFrame++) {
-            state.bakeResults[bakeKey("", layerIndex, spanFrame)] = reason;
+            state.bakeResults[bakeKey(scope, layerIndex, spanFrame)] = reason;
         }
         state.groupSpans.splice(groupIndex, 1);
     }
-    for (var frameIndex = state.firstFrame; frameIndex <= state.lastFrame; frameIndex++) {
-        delete state.groupStarts[bakeKey("", layerIndex, frameIndex)];
-        delete state.groupSuppress[bakeKey("", layerIndex, frameIndex)];
+    for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+        delete state.groupStarts[bakeKey(scope, layerIndex, frameIndex)];
+        delete state.groupSuppress[bakeKey(scope, layerIndex, frameIndex)];
     }
     // A canceled layer's slot record is rebuilt by the re-run.
-    delete state.groupSlots[layerIndex];
+    if (state.groupSlots[scope]) delete state.groupSlots[scope][layerIndex];
 }
 /**
  * Builds the lookup key for one baked frame.

@@ -94,22 +94,23 @@ function rotationAxis(rotations: number[]) {
     };
 }
 
-test("group rotation matcher tolerates the decomposed endpoint and rejects duplicates", () => {
+test("group rotation matcher tolerates the decomposed endpoint and consumes duplicates", () => {
     const expected = { start: 170, end: 190 };
     assertGroupRotations(animation([{ start: 170, end: 189.772 }]), [expected]);
+    // Two layers may rotate identically; each expectation consumes one transform.
+    assertGroupRotations(
+        animation([
+            { start: 170, end: 189.772 },
+            { start: 170, end: 189.9 },
+        ]),
+        [expected, expected],
+    );
     assert.throws(
-        () =>
-            assertGroupRotations(
-                animation([
-                    { start: 170, end: 189.772 },
-                    { start: 170, end: 189.9 },
-                ]),
-                [expected, expected],
-            ),
-        /exactly one group carries unwrapped rotation 170 -> 190/,
+        () => assertGroupRotations(animation([{ start: 170, end: 189.772 }]), [expected, expected]),
+        /exports one transform|exactly one group carries unwrapped rotation 170 -> 190/,
     );
     assert.throws(() => assertGroupRotations(animation([{ start: 170, end: 190 + 360 }]), [expected]), /exactly one/);
-    assert.throws(() => assertGroupRotations(animation([{ start: 170, end: 190 }]), []), /exports a vector group/);
+    assert.throws(() => assertGroupRotations(animation([{ start: 170, end: 190 }]), []), /exports one transform/);
 });
 
 test("group rotation matcher accepts merged multi-span keys", () => {
@@ -474,10 +475,13 @@ test("group fallback fixtures assert exact reasons, content and readback", () =>
     assert.ok(
         fixture.regions
             .find(({ layer }) => layer === "smoke_tween_geometry")
-            ?.expectedDiagnostics?.every(({ kind }) => kind === undefined || kind === "tween-baked"),
+            ?.expectedDiagnostics?.every(({ kind }) => kind === undefined || kind === "tween-baked") ?? true,
         "the geometry layer has no multiple-contours diagnostic",
     );
-    assert.deepEqual(fixture.groupRotations, []);
+    assert.deepEqual(fixture.groupRotations, [
+        { start: 0, end: 15 },
+        { start: 0, end: 45 },
+    ]);
     const diagnostics = synthesizedDiagnostics(fixture);
     assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics }, fixture.regions);
     // The mixed span-count layer states both causes: candidate shortfall and the rotation-mode span.
@@ -555,7 +559,7 @@ test("group hold fixtures keep content while color effects omit only their expos
     );
 });
 
-test("nested static symbol bakes every rotated frame with slot-geometry", () => {
+test("nested static symbol exports as an instance row and renders on every rotated frame", () => {
     const fixture = TWEEN_FIXTURES["group-fallbacks"];
     const spec = fixture.specs.find(({ layer }) => layer === "smoke_tween_nested_static");
     assert.ok(spec?.container, "the nested layer names its Outer container");
@@ -567,17 +571,17 @@ test("nested static symbol bakes every rotated frame with slot-geometry", () => 
     assert.ok(region);
     // Full-span defaults assert motion/duration 10, middle frame 0 and no end tween.
     assert.equal(region.readback, undefined);
+    assert.equal(region.reason, "group", "a nested Graphic exports no bake diagnostic");
+    assert.equal(region.expectedDiagnostics, undefined);
     assert.deepEqual(
-        region.expectedDiagnostics?.map(({ frame }) => frame),
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        fixture.groupRotations,
+        [
+            { start: 0, end: 15 },
+            { start: 0, end: 45 },
+        ],
+        "the instance transform is a layer channel, not a vector group",
     );
-    assert.ok(
-        region.expectedDiagnostics?.every(
-            ({ reason, detail }) => reason === "classic" && detail === "group=slot-geometry",
-        ),
-    );
-    assert.deepEqual(fixture.groupRotations, [], "the nested span exports no group");
-    // The safety bake must keep the nested shape on every rotated frame.
+    // The hierarchy must keep the nested shape on every rotated frame.
     const records = Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) =>
         buildTweenRecord(frame, region, ink(), ink()),
     );
@@ -597,6 +601,56 @@ test("nested static symbol bakes every rotated frame with slot-geometry", () => 
     assert.match(code, /"tween_outer"/);
     assert.match(code, /doc\.library\.editItem\(spec\.container\)/);
     assert.match(code, /addItemToDocument\(\{x: 0, y: 0\}, specItem\)/);
+});
+
+test("nested-wire fixture authors a static nested Graphic and an inner-tween Graphic", () => {
+    const fixture = TWEEN_FIXTURES["nested-wire"];
+    assert.deepEqual(
+        fixture.specs.map(({ layer }) => layer),
+        ["smoke_nested_static", "smoke_inner_loop"],
+    );
+    // Both layers export without a bake diagnostic: one static instance row and one looped Graphic.
+    assert.ok(fixture.regions.every(({ reason }) => reason === "group"));
+    assert.ok(fixture.regions.every(({ expectedDiagnostics }) => expectedDiagnostics === undefined));
+    assert.ok(
+        fixture.regions.every(({ readback }) => readback?.startType === "none"),
+        "both stage layers are static, so each readback row expects no tween",
+    );
+    assert.deepEqual(fixture.groupRotations, []);
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    assert.match(code, /"tween_inner_loop"/);
+    assert.match(code, /"x":0,"y":0,"endX":240,"endY":0/);
+    assert.match(code, /createMotionTween\(0, innerSpec\.frames - 1\)/);
+    assert.match(code, /playbackElement\.firstFrame = spec\.firstFrame/);
+    assert.match(code, /playbackElement\.loop = spec\.loop/);
+    assert.match(code, /"tween_static_outer"/);
+});
+
+test("multi-instance fixture shares one precomp across five instances", () => {
+    const fixture = TWEEN_FIXTURES["multi-instance"];
+    assert.equal(fixture.specs.length, 5);
+    assert.equal(fixture.specs.filter((spec) => spec.spans).length, 2);
+    assert.deepEqual(fixture.sharedPrecomp, { asset: "comp_tween_box", instances: 5 });
+    assert.deepEqual(fixture.groupRotations, [
+        { start: 0, end: 15 },
+        { start: 0, end: 30 },
+    ]);
+    assert.ok(fixture.regions.every(({ reason }) => reason === "group"));
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    assert.match(code, /"smoke_multi_4"/);
+    assert.equal(
+        code.match(/addNewItem\("graphic", "tween_box"\)/g)?.length,
+        1,
+        "the fixture creates the shared symbol once",
+    );
 });
 
 test("fixture generator authors only the new group fallbacks that need symbols", () => {

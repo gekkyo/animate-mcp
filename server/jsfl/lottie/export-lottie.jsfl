@@ -42,15 +42,26 @@
         throw new Error("Lottie export is limited to 240 frames per call.");
     }
     var tweenMovieScriptPlans = {};
-    // Library item names ("$name" keys) that own a tween frame reachable from the exported range.
+    // Library item names ("$name" keys) that own a tween frame reachable from the exported range
+    // or from a symbol section the export writes.
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
-    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, groupSlots = {}, stageSlots = {};
-    // Span maps mutated by the shared group helpers (lottie/tween-group.jsfl); the entry re-points
-    // groupSlots after each retry replaces it.
-    var groupState = { groupSpans: groupSpans, groupStarts: groupStarts, groupSuppress: groupSuppress,
-        groupSlots: groupSlots, bakeResults: bakeResults, firstFrame: firstFrame, lastFrame: lastFrame };
+    var scopeEase = {}, scopeGroups = {};
+    var groupStarts = {}, groupSuppress = {}, groupSlots = {}, stageSlots = {};
+    // Per-scope transform spans mutated by the shared group helpers (lottie/tween-group.jsfl).
+    var groupState = { groupSpans: [], groupStarts: groupStarts, groupSuppress: groupSuppress,
+        groupSlots: groupSlots, stageSlots: stageSlots, bakeResults: bakeResults,
+        firstFrame: firstFrame, lastFrame: lastFrame };
+    // Symbol definitions the wire may reference, in discovery order.
+    var plannedSymbols = {}, plannedOrder = [], plannedTween = false, tweenScanned = {};
+    // Symbol instances that could not hold one sibling slot; extraction bakes them instead.
+    var nestedDisabled = {};
+    // Symbol definitions whose local content bounds were measured for the viewport offset.
+    var symbolBoundsCache = {};
+    var usedSymbols = {}, usedOrder = [];
+    // Instance rows already written for the current scope attempt, keyed by scope|layer|element.
+    var emittedInstances = {};
     /**
      * Resolves the symbol frame shared by tween preflight and extraction.
      * @param instance Animate symbol instance.
@@ -159,7 +170,333 @@
         }
         return found;
     }
-    var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame);
+    /**
+     * Checks whether an instance is one this exporter can place as a nested-wire symbol.
+     * @param instance Animate symbol instance.
+     * @returns True for a Graphic whose item has a short timeline.
+     */
+    function symbolElement(instance) {
+        return !!instance && instance.elementType === "instance" && instance.instanceType === "symbol";
+    }
+    /**
+     * Tells whether a Library item can be a wire symbol definition.
+     * @param item Animate Library item.
+     * @returns True when the item has a 1..240 frame timeline.
+     */
+    function symbolEligible(item) {
+        var symbolTimeline = item && item.timeline;
+        return !!symbolTimeline && symbolTimeline.frameCount >= 1 && symbolTimeline.frameCount <= 240;
+    }
+    /**
+     * Maps an instance's Graphic playback to the wire token.
+     * @param instance Animate symbol instance.
+     * @param item Animate Library item.
+     * @returns Playback token and first frame, or null for unsupported playback.
+     */
+    function instancePlayback(instance, item) {
+        var symbolType = String(instance.symbolType || (item && item.itemType));
+        if (symbolType !== "graphic") return null;
+        var loop = String(instance.loop || "loop");
+        var first = Number(instance.firstFrame);
+        if (!isFinite(first) || first < 0 || Math.floor(first) !== first) return null;
+        var playback = loop === "loop" ? "loop" : loop === "play once" ? "once" :
+            loop === "single frame" ? "single" : null;
+        return playback ? { playback: playback, firstFrame: first } : null;
+    }
+    /**
+     * Checks that the converter can decompose an instance matrix into a layer transform.
+     * @param matrix Animate element matrix, possibly null.
+     * @returns True for a finite, non-degenerate, shear-free matrix.
+     */
+    function instanceMatrixOk(matrix) {
+        if (!matrix) return false;
+        var values = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+        for (var valueIndex = 0; valueIndex < values.length; valueIndex++) {
+            if (!isFinite(values[valueIndex])) return false;
+        }
+        if (Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) <= 0.0001) return false;
+        var magnitude = Math.max(1, Math.abs(matrix.a), Math.abs(matrix.b), Math.abs(matrix.c), Math.abs(matrix.d));
+        return Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) <= 0.000001 * magnitude * magnitude;
+    }
+    /**
+     * Compares two instance rows so one static pose can become one instance row.
+     * @param left First Animate symbol instance.
+     * @param right Second Animate symbol instance.
+     * @returns True when both place the same item with the same transform and playback.
+     */
+    function sameInstance(left, right) {
+        if (!left.libraryItem || !right.libraryItem || left.libraryItem.name !== right.libraryItem.name) return false;
+        if (String(left.symbolType) !== String(right.symbolType)) return false;
+        if (String(left.loop) !== String(right.loop)) return false;
+        if (Number(left.firstFrame) !== Number(right.firstFrame)) return false;
+        var leftMatrix = left.matrix, rightMatrix = right.matrix;
+        if (!leftMatrix || !rightMatrix) return false;
+        var names = ["a", "b", "c", "d", "tx", "ty"];
+        for (var nameIndex = 0; nameIndex < names.length; nameIndex++) {
+            if (Math.abs(Number(leftMatrix[names[nameIndex]]) - Number(rightMatrix[names[nameIndex]])) > 0.000001) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /**
+     * Reads an instance whose single-element layer keeps one pose for the whole scope.
+     * @param instance Instance on the first scope frame.
+     * @param layer Scope layer that holds it.
+     * @param from First exported scope frame.
+     * @param to Last exported scope frame.
+     * @returns The first frame's instance when the pose holds, else null.
+     */
+    function staticInstance(instance, layer, from, to) {
+        var itemName = instance.libraryItem ? instance.libraryItem.name : "";
+        var first = null;
+        for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+            var frame = layer.frames[frameIndex];
+            if (!frame || (frame.tweenType && frame.tweenType !== "none") ||
+                !frame.elements || frame.elements.length !== 1) return null;
+            var element = frame.elements[0];
+            if (!symbolElement(element) || !element.libraryItem || element.libraryItem.name !== itemName) return null;
+            if (!first) first = element;
+            else if (!sameInstance(first, element)) return null;
+        }
+        return first;
+    }
+    /**
+     * Reads the local content bounds of a symbol definition, including nested placements.
+     * @param item Animate Library item.
+     * @param ancestors Active item names for cycle protection.
+     * @returns Bounds in symbol-local coordinates, or null when the item is unusable.
+     */
+    function symbolBounds(item, ancestors) {
+        if (!item || !item.timeline) return null;
+        var key = "$" + item.name;
+        if (symbolBoundsCache[key] !== undefined) return symbolBoundsCache[key];
+        if (ancestors[key]) return null;
+        var nextAncestors = {}, ancestorName;
+        for (ancestorName in ancestors) nextAncestors[ancestorName] = true;
+        nextAncestors[key] = true;
+        var bounds = null;
+        /**
+         * Extends the current bounds with one point.
+         * @param x Horizontal coordinate.
+         * @param y Vertical coordinate.
+         */
+        function includePoint(x, y) {
+            if (!isFinite(x) || !isFinite(y)) return;
+            if (!bounds) bounds = { minX: x, minY: y, maxX: x, maxY: y };
+            else {
+                if (x < bounds.minX) bounds.minX = x;
+                if (y < bounds.minY) bounds.minY = y;
+                if (x > bounds.maxX) bounds.maxX = x;
+                if (y > bounds.maxY) bounds.maxY = y;
+            }
+        }
+        var symbolTimeline = item.timeline;
+        for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
+            var layer = symbolTimeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            for (var frameIndex = 0; frameIndex < symbolTimeline.frameCount; frameIndex++) {
+                var frame = layer.frames[frameIndex];
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    var element = elements[elementIndex];
+                    if (symbolElement(element)) {
+                        var matrix = element.matrix;
+                        var childBounds = element.libraryItem ? symbolBounds(element.libraryItem, nextAncestors) : null;
+                        if (!childBounds || !matrix) continue;
+                        // Transform the four child corners: an affine placement can rotate the bounds.
+                        var corners = [
+                            [childBounds.minX, childBounds.minY],
+                            [childBounds.maxX, childBounds.minY],
+                            [childBounds.maxX, childBounds.maxY],
+                            [childBounds.minX, childBounds.maxY]
+                        ];
+                        for (var cornerIndex = 0; cornerIndex < corners.length; cornerIndex++) {
+                            var cornerX = corners[cornerIndex][0], cornerY = corners[cornerIndex][1];
+                            includePoint(matrix.a * cornerX + matrix.c * cornerY + matrix.tx,
+                                matrix.b * cornerX + matrix.d * cornerY + matrix.ty);
+                        }
+                    } else if (isRawShape(element)) {
+                        var rectangle = readRectangle(element.contours ? element : element.shape);
+                        if (rectangle.kind || rectangle.skip) continue;
+                        var paths = rectangle.paths || [rectangle];
+                        for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
+                            var points = paths[pathIndex].points, stroke = paths[pathIndex].stroke;
+                            var margin = stroke ? Number(stroke.thickness) / 2 : 0;
+                            if (!isFinite(margin)) margin = 0;
+                            for (var pointIndex = 0; pointIndex < points.length; pointIndex++) {
+                                // A contour may carry control coordinates after x/y; they bound the curve.
+                                for (var coordinate = 0; coordinate + 1 < points[pointIndex].length; coordinate += 2) {
+                                    includePoint(points[pointIndex][coordinate] - margin,
+                                        points[pointIndex][coordinate + 1] - margin);
+                                    includePoint(points[pointIndex][coordinate] + margin,
+                                        points[pointIndex][coordinate + 1] + margin);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        symbolBoundsCache[key] = bounds;
+        return bounds;
+    }
+    /**
+     * Computes the non-negative viewport shift that moves a symbol's content into a precomp viewport.
+     * @param item Animate Library item.
+     * @returns Viewport offset in symbol-local coordinates.
+     */
+    function symbolViewportOffset(item) {
+        var bounds = symbolBounds(item, {});
+        if (!bounds) return { x: 0, y: 0 };
+        // Keep one pixel of margin so anti-aliased edges at zero are not clipped.
+        return { x: bounds.minX < 0 ? -bounds.minX + 1 : 0, y: bounds.minY < 0 ? -bounds.minY + 1 : 0 };
+    }
+    /**
+     * Tells whether an instance can become an instance row in the current scope.
+     * @param instance Animate symbol instance.
+     * @returns True for a planned Graphic instance with a wire matrix and playback.
+     */
+    function nestedInstanceEligible(instance) {
+        var item = instance.libraryItem;
+        if (!item || !item.timeline) return false;
+        if (String(instance.symbolType || item.itemType) !== "graphic") return false;
+        if (instance.colorMode && instance.colorMode !== "none") return false;
+        if (!plannedSymbols["$" + item.name]) return false;
+        return !!instancePlayback(instance, item) && instanceMatrixOk(instance.matrix);
+    }
+    /**
+     * Records a symbol definition for the A sections and returns its planned entry.
+     * @param item Animate Library item.
+     * @returns Planned symbol entry, or undefined when the item is not planned.
+     */
+    function useSymbol(item) {
+        var key = "$" + item.name;
+        var entry = plannedSymbols[key];
+        if (!entry) return undefined;
+        if (!usedSymbols[key]) {
+            usedSymbols[key] = entry;
+            usedOrder.push(entry);
+        }
+        return entry;
+    }
+    /**
+     * Escapes a Library item name for the wire.
+     * @param value Text to encode.
+     * @returns encodeURIComponent-encoded text.
+     */
+    function wireName(value) {
+        return encodeURIComponent(String(value));
+    }
+    /**
+     * Writes one instance row and remembers its sibling slot for later frames.
+     * @param instance Animate symbol instance.
+     * @param scopeKey Scope wire key (empty for the stage, else the item name).
+     * @param layerIndex Zero-based scope layer index.
+     * @param elementIndex Zero-based element index on that layer.
+     * @param slot Sibling slot the instance occupies.
+     * @returns Instance record, or null when the row cannot be written.
+     */
+    function registerInstance(instance, scopeKey, layerIndex, elementIndex, slot) {
+        var item = instance.libraryItem;
+        var key = scopeKey + "|" + layerIndex + "|" + elementIndex;
+        var existing = emittedInstances[key];
+        if (existing) {
+            // A static instance's slot must stay put on every frame; otherwise bake the layer.
+            if (existing.slot !== slot) {
+                throw { exportKind: "nested-slot", layer: layerIndex, detail: "slot-drift" };
+            }
+            return existing;
+        }
+        var playback = instancePlayback(instance, item);
+        if (!playback || !instanceMatrixOk(instance.matrix)) return null;
+        if (!useSymbol(item)) return null;
+        var name = String(instance.name || item.name);
+        var matrix = instance.matrix;
+        // Field order is defined by server/src/tools/lottie/protocol.ts.
+        output.push("I|" + slot + "|" + wireName(item.name) + "|" + wireName(name) + "|" + playback.playback + "|" +
+            playback.firstFrame + "|" + matrix.a + "|" + matrix.b + "|" + matrix.c + "|" + matrix.d + "|" +
+            matrix.tx + "|" + matrix.ty);
+        emittedInstances[key] = { slot: slot };
+        return emittedInstances[key];
+    }
+    /**
+     * Scans one Library item for tween frames the export must bake.
+     * @param item Animate Library item.
+     * @param ancestors Active item names for cycle protection.
+     * @param planChildren Whether Graphic child items may become symbol definitions.
+     */
+    function scanItem(item, ancestors, planChildren) {
+        if (!item || !item.timeline) return;
+        var key = "$" + item.name;
+        if (ancestors[key] || tweenScanned[key]) return;
+        tweenScanned[key] = true;
+        var childAncestors = {}, ancestorName;
+        for (ancestorName in ancestors) childAncestors[ancestorName] = true;
+        childAncestors[key] = true;
+        var symbolTimeline = item.timeline;
+        for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
+            var layer = symbolTimeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            for (var frameIndex = 0; frameIndex < symbolTimeline.frameCount; frameIndex++) {
+                var frame = layer.frames[frameIndex];
+                if (!frame) continue;
+                if (isBakeableTween(frame)) {
+                    tweenItems[key] = item.name;
+                    plannedTween = true;
+                }
+                var elements = frame.elements || [];
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    var element = elements[elementIndex];
+                    if (!symbolElement(element) || !element.libraryItem) continue;
+                    var childItem = element.libraryItem;
+                    var childType = String(element.symbolType || childItem.itemType);
+                    if (planChildren && childType === "graphic" && symbolEligible(childItem)) {
+                        planSymbol(childItem, childAncestors);
+                    } else {
+                        scanItem(childItem, childAncestors, false);
+                    }
+                }
+            }
+        }
+    }
+    /**
+     * Plans one symbol definition and every Graphic symbol it can place as a definition.
+     * @param item Animate Library item.
+     * @param ancestors Active item names for cycle protection.
+     * @returns True when the item is (or already was) planned.
+     */
+    function planSymbol(item, ancestors) {
+        var key = "$" + item.name;
+        if (ancestors[key] || !symbolEligible(item)) return false;
+        if (plannedSymbols[key]) return true;
+        var entry = { name: item.name, item: item, frames: item.timeline.frameCount };
+        plannedSymbols[key] = entry;
+        plannedOrder.push(entry);
+        scanItem(item, ancestors, true);
+        return true;
+    }
+    /**
+     * Plans the stage's full-exposure Graphic symbols before the copy decision.
+     * @param sourceTimeline Main Animate timeline.
+     * @param from First exported frame index.
+     */
+    function planStageSymbols(sourceTimeline, from) {
+        for (var layerIndex = 0; layerIndex < sourceTimeline.layers.length; layerIndex++) {
+            var layer = sourceTimeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            var frame = layer.frames[from];
+            var elements = frame && frame.elements ? frame.elements : [];
+            for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                var element = elements[elementIndex];
+                if (!symbolElement(element) || !element.libraryItem) continue;
+                if (String(element.symbolType || element.libraryItem.itemType) !== "graphic") continue;
+                planSymbol(element.libraryItem, {});
+            }
+        }
+    }
+    planStageSymbols(timeline, firstFrame);
+    var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame) || plannedTween;
     // A temp copy can lose relative AS3 dependencies; a sibling copy can lose sound source links.
     var skipCopyForSourceLinks = hasTween && originalPathURI && (doc.docClass || doc.as3SourcePath);
     var needsCopy = hasTween && originalPathURI && !skipCopyForSourceLinks;
@@ -197,6 +534,10 @@
      * @param to Last zero-based frame that must be baked.
      */
     function bakeSpans(spanTimeline, scope, from, to) {
+        var easeSpans = scopeEase[scope] || (scopeEase[scope] = []);
+        var groupSpans = scopeGroups[scope] || (scopeGroups[scope] = []);
+        groupState.groupSpans = groupSpans;
+        groupState.groupSlots = groupSlots[scope] || (groupSlots[scope] = {});
         for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
             var spanLayerInfo = spanTimeline.layers[spanLayer];
             if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
@@ -233,13 +574,14 @@
                         result = "not-keyframed";
                     }
                 }
-                if (result === "classic" && !scope && (customEase || typeof ease === "number") &&
+                if (result === "classic" && (customEase || typeof ease === "number") &&
                     spanStart >= from && spanIndex - spanStart > 1) {
                     var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
                     var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
-                    var endpoints = startEl && endEl;
-                    var startAngle = endpoints && Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI;
-                    var endAngle = endpoints && Math.atan2(endEl.matrix.b, endEl.matrix.a) * 180 / Math.PI;
+                    // Anchor-only Classic metadata can sit on a raw shape element, which has no matrix.
+                    var endpoints = startEl && endEl && startEl.matrix && endEl.matrix;
+                    var startAngle = endpoints ? Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI : 0;
+                    var endAngle = endpoints ? Math.atan2(endEl.matrix.b, endEl.matrix.a) * 180 / Math.PI : 0;
                     var rawDelta = endpoints ? endAngle - startAngle : null;
                     // Identical matrices still differ by ~1e-12 through atan2; fold that noise to zero
                     // so a zero-turn span cannot gain a whole 360-degree turn from the positive modulo.
@@ -285,7 +627,7 @@
                 }
             }
             if (layerGroups.length) {
-                var groupFailure = commitGroupSpans(groupState, spanLayerInfo.frames, spanLayer, layerGroups,
+                var groupFailure = commitGroupSpans(groupState, scope, spanLayerInfo.frames, spanLayer, layerGroups,
                     layerTweens, from, to);
                 // Candidate spans bake if they cannot share one group transform.
                 if (groupFailure) {
@@ -419,9 +761,10 @@
             "|" +
             lastFrame
     ];
+    var metaRowCount = output.length;
     /**
      * Records one diagnostic row.
-     * @param frameIndex Zero-based timeline frame.
+     * @param frameIndex Zero-based scope frame.
      * @param layerName Layer name.
      * @param kind Diagnostic kind.
      * @param reason Optional reason token (empty for kinds without one).
@@ -478,12 +821,25 @@
     var enteredSymbolItems = {};
     var movieScriptPlans = {};
     /**
+     * Enters and leaves a Library item so its timeline reads as saved on the disposable copy.
+     * @param item Animate Library item.
+     * @returns Nothing.
+     */
+    function refreshItem(item) {
+        if (skipCopyForSourceLinks) return;
+        var itemKey = "$" + item.name;
+        if (enteredSymbolItems[itemKey]) return;
+        doc.library.editItem(item.name);
+        doc.exitEditMode();
+        enteredSymbolItems[itemKey] = true;
+    }
+    /**
      * Extracts supported rectangles from one symbol instance.
      * @param instance Animate symbol instance.
      * @param parentFrame Parent timeline frame.
      * @param elapsedFrame Frames elapsed since this layer exposure began.
      * @param layerName Parent layer name.
-     * @param parentMatrix Composed ancestor transform, or null on the stage.
+     * @param parentMatrix Composed ancestor transform, or null for local coordinates.
      * @param localOnly Whether to retain symbol-local vertices.
      * @returns Extracted shapes and diagnostics.
      */
@@ -538,12 +894,7 @@
         }
         var innerFrame = playback.frame;
         try {
-            var itemKey = "$" + item.name;
-            if (!skipCopyForSourceLinks && !enteredSymbolItems[itemKey]) {
-                doc.library.editItem(item.name);
-                doc.exitEditMode();
-                enteredSymbolItems[itemKey] = true;
-            }
+            refreshItem(item);
             symbolTimeline = item.timeline;
             if (symbolType === "movie clip") {
                 if (playback.kind) {
@@ -560,16 +911,13 @@
                 var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
                 var isMask = symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked";
                 if (!isMask && skipTweenFrame(frame, bakeKey(item.name, symbolLayer, innerFrame), parentFrame, layerName)) continue;
-                for (var symbolElement = elements.length - 1; symbolElement >= 0; symbolElement--) {
-                    var child = elements[symbolElement];
+                for (var childIndex = elements.length - 1; childIndex >= 0; childIndex--) {
+                    var child = elements[childIndex];
                     if (isMask) {
                         diag(parentFrame, layerName, "mask");
-                    } else if (child.elementType === "instance" && child.instanceType === "symbol") {
-                        // A group holds one local shape; a nested instance would be composed to world
-                        // coordinates. Reject the local read so the group candidate bakes instead.
-                        if (localOnly) return [];
+                    } else if (symbolElement(child)) {
                         var childElapsed = innerFrame - Number(frame.startFrame || 0);
-                        var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix);
+                        var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix, localOnly);
                         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
                             extracted.push(descendants[descendantIndex]);
                         }
@@ -626,164 +974,336 @@
             return [];
         }
     }
-    var metaRowCount = output.length;
-    var groupRetries = 0;
-    var framesExtracted = false;
-    try {
-        // A grouped layer suppresses its frames, so a moved or unusable slot re-runs extraction
-        // with that layer baked instead of silently dropping its shapes.
-        while (!framesExtracted) {
-            output.length = metaRowCount;
-            stageSlots = {};
-            groupSlots = {};
-            groupState.groupSlots = groupSlots;
-            try {
-                for (var frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++) {
-                    if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
-                        throw new Error("The active document changed during Lottie export.");
-                    }
-                    timeline.currentFrame = frameIndex;
-                    var shapes = [];
-                    for (layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-                        var layer = timeline.layers[layerIndex];
-                        var layerName = String(layer.name || "Layer " + layerIndex);
-                        var layerFrame = layer.frames[frameIndex];
-                        var elements = layerFrame ? layerFrame.elements : null;
-                        if (layerFrame && layerFrame.startFrame === frameIndex && /\S/.test(String(layerFrame.actionScript || ""))) {
-                            diag(frameIndex, layerName, "frame-script");
-                        }
-                        if (!elements) {
-                            continue;
-                        }
-                        var isMask = layer.layerType === "mask" || layer.layerType === "masked";
-                        var bakeResult = bakeResults[bakeKey("", layerIndex, frameIndex)];
-                        if (groupSuppress[bakeKey("", layerIndex, frameIndex)] &&
-                            !groupStarts[bakeKey("", layerIndex, frameIndex)]) {
-                            // Keep later layers' shape slots stable: placeholders replace a grouped layer's shapes.
-                            // groupSlots is set while reading the group's first exported frame, which always
-                            // precedes the suppressed frames; an unusable slot cancels the group there.
-                            // A preceding layer's shape count changed: placeholders would land on another
-                            // layer's slot, so cancel the group and bake this layer instead.
-                            if (shapes.length !== groupSlots[layerIndex]) {
-                                throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-drift" };
-                            }
-                            // The grouped layer contributes exactly one shape at every frame.
-                            shapes.push({ shape: null, layerName: layerName, rectangle: { skip: true } });
-                            continue;
-                        }
-                        if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
-                        for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
-                            var element = elements[elementIndex];
-                            if (isMask) {
-                                diag(frameIndex, layerName, "mask");
-                            } else if (element.elementType === "instance" && element.instanceType === "symbol") {
-                                var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-                                var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null,
-                                    !!groupStarts[bakeKey("", layerIndex, frameIndex)]);
-                                if (elements.length === 1 && expanded.length === 1 && !expanded[0].rectangle.paths &&
-                                    !expanded[0].rectangle.stroke) {
-                                    stageSlots[bakeKey("", layerIndex, frameIndex)] = shapes.length;
-                                }
-                                for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
-                                    shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
-                                        rectangle: expanded[expandedIndex].rectangle });
-                                }
-                            } else if (isRawShape(element)) {
-                                shapes.push({
-                                    shape: element.contours ? element : element.shape,
-                                    layerName: layerName
-                                });
-                            } else {
-                                diag(frameIndex, layerName, elementKind(element));
-                            }
-                        }
-                        if (groupStarts[bakeKey("", layerIndex, frameIndex)]) {
-                            var groupSlot = stageSlots[bakeKey("", layerIndex, frameIndex)];
-                            // Stroked, open or multiple-path symbols have no group slot; suppressing their
-                            // frames would emit no G row and drop the whole layer.
-                            if (groupSlot === undefined) {
-                                throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
-                            }
-                            // The slot gate above admits exactly one element with one shape, so the
-                            // suppressed frames need exactly one placeholder.
-                            groupSlots[layerIndex] = groupSlot;
-                        }
-                    }
-                    for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
-                        var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);
-                        if (rectangle.kind) {
-                            diag(frameIndex, shapes[shapeIndex].layerName, rectangle.kind);
-                        } else if (rectangle.skip) {
-                            continue;
-                        } else {
-                            var outputPaths = rectangle.paths || [rectangle];
-                            for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
-                                var outputPath = outputPaths[outputPathIndex];
-                                var pointValues = [];
-                                for (var vertexIndex = 0; vertexIndex < outputPath.points.length; vertexIndex++) {
-                                    pointValues.push(outputPath.points[vertexIndex].join(","));
-                                }
-                                // Field order is defined by server/src/tools/lottie/protocol.ts.
-                                output.push(
-                                    "S|" +
-                                        frameIndex +
-                                        "|" +
-                                        shapeIndex +
-                                        "|" +
-                                        encodeURIComponent(shapes[shapeIndex].layerName) +
-                                        "|" +
-                                        (outputPath.fill || "") +
-                                        "|" +
-                                        (outputPath.closed ? outputPath.orientation : "open") +
-                                        "|" +
-                                        pointValues.join(";") +
-                                        "|" +
-                                        (outputPath.stroke ? outputPath.stroke.color : "") +
-                                        "|" +
-                                        (outputPath.stroke ? outputPath.stroke.thickness : "") +
-                                        "|" +
-                                        (outputPath.stroke ? outputPath.stroke.capType : "") +
-                                        "|" +
-                                        (outputPath.stroke ? outputPath.stroke.joinType : "") +
-                                        "|" +
-                                        (outputPath.stroke ? outputPath.stroke.miterLimit : "") +
-                                        "|" +
-                                        outputPathIndex
-                                );
-                            }
-                        }
-                    }
-                }
-                framesExtracted = true;
-            } catch (slotError) {
-                if (!slotError || slotError.exportKind !== "group-slot") {
-                    throw slotError;
-                }
-                groupRetries++;
-                if (groupRetries > timeline.layers.length) {
-                    throw new Error("Lottie export could not bake a grouped layer after " + groupRetries +
-                        " slot retries (layer " + (slotError.layer + 1) + ", " + slotError.detail +
-                        "); the slot did not stabilize.");
-                }
-                cancelGroupLayer(groupState, slotError.layer, slotError.detail);
-            }
-        }
+    /**
+     * Appends the scope's E and G rows once its frames are read.
+     * @param scopeKey Scope wire key.
+     * @param slots Sibling slots recorded during the scope's extraction.
+     */
+    function emitScopeSpans(scopeKey, slots) {
+        var easeSpans = scopeEase[scopeKey] || [];
         for (var easeIndex = 0; easeIndex < easeSpans.length; easeIndex++) {
-            var span = easeSpans[easeIndex], slot = stageSlots[bakeKey("", span.layer, span.start)];
+            var span = easeSpans[easeIndex], slot = slots[bakeKey(scopeKey, span.layer, span.start)];
             if (slot === undefined) continue;
             var stable = true;
             for (var sample = span.start + 1; sample <= span.end; sample++) {
-                if (stageSlots[bakeKey("", span.layer, sample)] !== slot) stable = false;
+                if (slots[bakeKey(scopeKey, span.layer, sample)] !== slot) stable = false;
             }
             if (stable) output.push("E|" + span.start + "|" + span.end + "|" + slot + "|" + span.ease);
         }
+        var groupSpans = scopeGroups[scopeKey] || [];
         for (var groupIndex = 0; groupIndex < groupSpans.length; groupIndex++) {
             // commitGroupSpans recorded this slot at readFrame and extraction did not cancel the group.
-            var group = groupSpans[groupIndex], groupSlot = stageSlots[bakeKey("", group.layer, group.readFrame)];
+            var group = groupSpans[groupIndex], groupSlot = slots[bakeKey(scopeKey, group.layer, group.readFrame)];
             var a = group.first, b = group.last;
             output.push("G|" + group.start + "|" + group.end + "|" + groupSlot + "|" + group.ease + "|" +
                 [group.anchorX, group.anchorY, a.worldX, a.worldY, a.rotation, a.sx, a.sy,
                     b.worldX, b.worldY, b.rotation, b.sx, b.sy].join("|"));
+        }
+    }
+    /**
+     * Reads one wire scope (the stage or one symbol timeline) into output rows.
+     * @param scopeKey Scope wire key: empty for the stage, else the Library item name.
+     * @param scopeTimeline Timeline to read.
+     * @param from First exported scope frame.
+     * @param to Last exported scope frame.
+     * @param isStage Whether the scope is the stage (absolute frames and frame-script checks).
+     * @param resetTo Output length to restore before each retry.
+     */
+    function extractScope(scopeKey, scopeTimeline, from, to, isStage, resetTo) {
+        var retries = 0;
+        var extracted = false;
+        var previousTimeline = null;
+        scopeTimelines[scopeKey] = scopeTimeline;
+        if (!isStage) {
+            previousTimeline = scopeTimeline.currentFrame;
+        }
+        try {
+            while (!extracted) {
+                output.length = resetTo;
+                emittedInstances = {};
+                var usedCount = usedOrder.length;
+                var slots = {};
+                stageSlots[scopeKey] = slots;
+                groupSlots[scopeKey] = {};
+                try {
+                    for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+                        if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
+                            throw new Error("The active document changed during Lottie export.");
+                        }
+                        scopeTimeline.currentFrame = frameIndex;
+                        var shapes = [];
+                        for (var layerIndex = 0; layerIndex < scopeTimeline.layers.length; layerIndex++) {
+                            var layer = scopeTimeline.layers[layerIndex];
+                            var layerName = String(layer.name || "Layer " + layerIndex);
+                            var layerFrame = layer.frames[frameIndex];
+                            var elements = layerFrame ? layerFrame.elements : null;
+                            if (isStage && layerFrame && layerFrame.startFrame === frameIndex &&
+                                /\S/.test(String(layerFrame.actionScript || ""))) {
+                                diag(frameIndex, layerName, "frame-script");
+                            }
+                            if (!elements) {
+                                continue;
+                            }
+                            var isMask = layer.layerType === "mask" || layer.layerType === "masked";
+                            var groupStartKey = bakeKey(scopeKey, layerIndex, frameIndex);
+                            if (isMask) {
+                                diag(frameIndex, layerName, "mask");
+                                continue;
+                            }
+                            if (groupSuppress[groupStartKey] && !groupStarts[groupStartKey]) {
+                                // Keep later layers' shape slots stable: placeholders replace a grouped layer's shapes.
+                                // groupSlots is set while reading the group's first exported frame, which always
+                                // precedes the suppressed frames; an unusable slot cancels the group there.
+                                // A preceding layer's shape count changed: placeholders would land on another
+                                // layer's slot, so cancel the group and bake this layer instead.
+                                if (shapes.length !== groupSlots[scopeKey][layerIndex]) {
+                                    throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-drift" };
+                                }
+                                shapes.push({ skip: true });
+                                continue;
+                            }
+                            if (skipTweenFrame(layerFrame, bakeKey(scopeKey, layerIndex, frameIndex), frameIndex, layerName)) continue;
+                            if (groupStarts[groupStartKey]) {
+                                var grouped = groupInstanceSlot(elements, scopeKey, layerIndex, shapes.length);
+                                if (grouped) {
+                                    slots[groupStartKey] = shapes.length;
+                                    shapes.push(grouped);
+                                } else {
+                                    var groupShapes = [];
+                                    for (var groupElementIndex = elements.length - 1; groupElementIndex >= 0; groupElementIndex--) {
+                                        pushElement(groupShapes, elements[groupElementIndex], layerName, frameIndex,
+                                            layerFrame, true, scopeKey, layerIndex, groupElementIndex);
+                                    }
+                                    for (var groupShapeIndex = 0; groupShapeIndex < groupShapes.length; groupShapeIndex++) {
+                                        shapes.push(groupShapes[groupShapeIndex]);
+                                    }
+                                    if (groupShapes.length === 1 && groupShapes[0].rectangle &&
+                                        !groupShapes[0].rectangle.paths && !groupShapes[0].rectangle.stroke) {
+                                        slots[groupStartKey] = shapes.length - 1;
+                                    }
+                                }
+                                // Stroked, open or multiple-path symbols have no group slot; suppressing their
+                                // frames would emit no G row and drop the whole layer.
+                                if (slots[groupStartKey] === undefined) {
+                                    throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+                                }
+                                groupSlots[scopeKey][layerIndex] = slots[groupStartKey];
+                                continue;
+                            }
+                            for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                                pushElement(shapes, elements[elementIndex], layerName, frameIndex, layerFrame,
+                                    false, scopeKey, layerIndex, elementIndex);
+                            }
+                        }
+                        for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
+                            var entry = shapes[shapeIndex];
+                            if (entry.skip || entry.instance) continue;
+                            var rectangle = entry.rectangle || readRectangle(entry.shape);
+                            if (rectangle.kind) {
+                                diag(frameIndex, entry.layerName, rectangle.kind);
+                            } else if (rectangle.skip) {
+                                continue;
+                            } else {
+                                var outputPaths = rectangle.paths || [rectangle];
+                                for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
+                                    var outputPath = outputPaths[outputPathIndex];
+                                    var pointValues = [];
+                                    for (var vertexIndex = 0; vertexIndex < outputPath.points.length; vertexIndex++) {
+                                        pointValues.push(outputPath.points[vertexIndex].join(","));
+                                    }
+                                    // Field order is defined by server/src/tools/lottie/protocol.ts.
+                                    output.push(
+                                        "S|" +
+                                            frameIndex +
+                                            "|" +
+                                            shapeIndex +
+                                            "|" +
+                                            encodeURIComponent(entry.layerName) +
+                                            "|" +
+                                            (outputPath.fill || "") +
+                                            "|" +
+                                            (outputPath.closed ? outputPath.orientation : "open") +
+                                            "|" +
+                                            pointValues.join(";") +
+                                            "|" +
+                                            (outputPath.stroke ? outputPath.stroke.color : "") +
+                                            "|" +
+                                            (outputPath.stroke ? outputPath.stroke.thickness : "") +
+                                            "|" +
+                                            (outputPath.stroke ? outputPath.stroke.capType : "") +
+                                            "|" +
+                                            (outputPath.stroke ? outputPath.stroke.joinType : "") +
+                                            "|" +
+                                            (outputPath.stroke ? outputPath.stroke.miterLimit : "") +
+                                            "|" +
+                                            outputPathIndex
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    emitScopeSpans(scopeKey, slots);
+                    extracted = true;
+                } catch (slotError) {
+                    if (!slotError || (slotError.exportKind !== "group-slot" && slotError.exportKind !== "nested-slot")) {
+                        throw slotError;
+                    }
+                    retries++;
+                    if (retries > scopeTimeline.layers.length) {
+                        throw new Error("Lottie export could not bake a grouped layer after " + retries +
+                            " slot retries (layer " + (slotError.layer + 1) + ", " + slotError.detail +
+                            "); the slot did not stabilize.");
+                    }
+                    if (slotError.exportKind === "group-slot") {
+                        cancelGroupLayer(groupState, scopeKey, slotError.layer, slotError.detail, from, to);
+                    } else {
+                        nestedDisabled[bakeKey(scopeKey, slotError.layer, from)] = true;
+                    }
+                    for (var addedIndex = usedOrder.length - 1; addedIndex >= usedCount; addedIndex--) {
+                        delete usedSymbols["$" + usedOrder[addedIndex].name];
+                        usedOrder.length = addedIndex;
+                    }
+                }
+            }
+        } finally {
+            if (!isStage && scopeTimeline) {
+                scopeTimeline.currentFrame = previousTimeline;
+            }
+        }
+    }
+    /**
+     * Reads one instance as an instance row for an ordinary scope frame.
+     * @param instance Animate symbol instance.
+     * @param layer Layer holding it.
+     * @param frameIndex Zero-based scope frame.
+     * @param from First exported scope frame.
+     * @param to Last exported scope frame.
+     * @param scopeKey Scope wire key.
+     * @param layerIndex Zero-based scope layer index.
+     * @param elementIndex Zero-based element index.
+     * @param slot Sibling slot the instance occupies.
+     * @returns True when the instance was written as a row.
+     */
+    function pushInstanceRow(instance, layer, frameIndex, from, to, scopeKey, layerIndex, elementIndex, slot) {
+        if (nestedDisabled[bakeKey(scopeKey, layerIndex, from)]) return false;
+        if (!nestedInstanceEligible(instance)) return false;
+        var held = staticInstance(instance, layer, from, to);
+        if (!held) return false;
+        return !!registerInstance(held, scopeKey, layerIndex, elementIndex, slot);
+    }
+    /**
+     * Appends one element to the frame's sibling list, preferring an instance row.
+     * @param shapes Frame sibling list.
+     * @param element Animate element.
+     * @param layerName Output layer name.
+     * @param frameIndex Zero-based scope frame.
+     * @param layerFrame Frame record.
+     * @param localOnly Whether a symbol read keeps local coordinates.
+     * @param scopeKey Scope wire key.
+     * @param layerIndex Zero-based scope layer index.
+     * @param elementIndex Zero-based element index.
+     */
+    function pushElement(shapes, element, layerName, frameIndex, layerFrame, localOnly,
+        scopeKey, layerIndex, elementIndex) {
+        if (!symbolElement(element)) {
+            if (isRawShape(element)) {
+                shapes.push({ shape: element.contours ? element : element.shape, layerName: layerName });
+            } else {
+                diag(frameIndex, layerName, elementKind(element));
+            }
+            return;
+        }
+        if (pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex, fromFor(scopeKey), toFor(scopeKey),
+            scopeKey, layerIndex, elementIndex, shapes.length)) {
+            // registerInstance wrote the row; the sibling slot must still be counted.
+            shapes.push({ instance: emittedInstances[scopeKey + "|" + layerIndex + "|" + elementIndex] });
+            return;
+        }
+        var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
+        var descendants = readSymbol(element, frameIndex, elapsedFrame, layerName, null, localOnly);
+        var slot = shapes.length;
+        for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
+            shapes.push({ instance: null, layerName: descendants[descendantIndex].layerName,
+                rectangle: descendants[descendantIndex].rectangle });
+        }
+        // One compacted symbol path keeps a stable E-row slot, like the stage-scope rules.
+        if (descendants.length === 1 && descendants[0].rectangle && !descendants[0].rectangle.paths &&
+            !descendants[0].rectangle.stroke) {
+            stageSlots[scopeKey][bakeKey(scopeKey, layerIndex, frameIndex)] = slot;
+        }
+    }
+    /**
+     * Returns the layer that holds a scope layer index.
+     * @param scopeKey Scope wire key.
+     * @param layerIndex Zero-based scope layer index.
+     * @returns Animate layer.
+     */
+    function layerFor(scopeKey, layerIndex) {
+        return (scopeTimelines[scopeKey] || timeline).layers[layerIndex];
+    }
+    /**
+     * Returns the first exported frame of the scope being read.
+     * @param scopeKey Scope wire key.
+     * @returns First zero-based frame.
+     */
+    function fromFor(scopeKey) {
+        return scopeBounds[scopeKey] ? scopeBounds[scopeKey].from : firstFrame;
+    }
+    /**
+     * Returns the last exported frame of the scope being read.
+     * @param scopeKey Scope wire key.
+     * @returns Last zero-based frame.
+     */
+    function toFor(scopeKey) {
+        return scopeBounds[scopeKey] ? scopeBounds[scopeKey].to : lastFrame;
+    }
+    /**
+     * Reads a grouped layer's single instance as an instance row.
+     * @param elements Layer elements.
+     * @param scopeKey Scope wire key.
+     * @param layerIndex Zero-based scope layer index.
+     * @param slot Sibling slot the instance occupies.
+     * @returns Sibling marker, or null when the layer must use the shape-group path.
+     */
+    function groupInstanceSlot(elements, scopeKey, layerIndex, slot) {
+        if (elements.length !== 1 || !symbolElement(elements[0])) return null;
+        if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
+        if (!nestedInstanceEligible(elements[0])) return null;
+        var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot);
+        return info ? { instance: info } : null;
+    }
+    /**
+     * Finds a Library item by name in the active document.
+     * @param name Library item name.
+     * @returns The current document's item, or null when it is unavailable.
+     */
+    function libraryItemByName(name) {
+        var items = doc.library && doc.library.items ? doc.library.items : null;
+        if (!items) return null;
+        for (var itemIndex = 0; itemIndex < items.length; itemIndex++) {
+            if (items[itemIndex] && items[itemIndex].name === name) return items[itemIndex];
+        }
+        return null;
+    }
+    var scopeBounds = {};
+    var scopeTimelines = {};
+    try {
+        // Stage rows first; the A sections follow once the stage pass finished.
+        scopeBounds[""] = { from: firstFrame, to: lastFrame };
+        extractScope("", timeline, firstFrame, lastFrame, true, metaRowCount);
+        for (var usedIndex = 0; usedIndex < usedOrder.length; usedIndex++) {
+            var symbolEntry = usedOrder[usedIndex];
+            var headerIndex = output.length;
+            // The copy's library item is the baked one; the planning entry may still name the original.
+            var currentItem = libraryItemByName(symbolEntry.name) || symbolEntry.item;
+            refreshItem(currentItem);
+            var symbolTimeline = currentItem.timeline;
+            // Field order is defined by server/src/tools/lottie/protocol.ts.
+            var viewportOffset = symbolViewportOffset(currentItem);
+            output.push("A|" + wireName(symbolEntry.name) + "|" + wireName(symbolEntry.name) + "|" +
+                symbolEntry.frames + "|" + viewportOffset.x + "|" + viewportOffset.y);
+            scopeBounds[symbolEntry.name] = { from: 0, to: symbolEntry.frames - 1 };
+            extractScope(symbolEntry.name, symbolTimeline, 0, symbolEntry.frames - 1, false, headerIndex + 1);
         }
         // The JSFL runner JSON-parses every result, so the line protocol travels as one JSON string.
         return serialize(output.join("\n"));

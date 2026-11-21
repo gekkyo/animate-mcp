@@ -67,7 +67,8 @@ export const TWEEN_FIXTURES = {
                 top: 70,
                 bottom: 145,
                 type: "motion",
-                reason: "classic",
+                // A static wrapper Graphic now exports as one instance row and an A section.
+                reason: "group",
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
             },
@@ -83,7 +84,11 @@ export const TWEEN_FIXTURES = {
             { layer: "smoke_tween_plain", top: 265, bottom: 340, type: "motion", reason: "bezier", compactPath: true },
         ],
         // Unwrapped endpoint rotation each eligible fixture's group keys must carry (saved-copy probe semantics).
-        groupRotations: [{ start: 0, end: 60 }],
+        // The stage rotation and the nested wrapper both rotate 0 -> 60 on their own layer now.
+        groupRotations: [
+            { start: 0, end: 60 },
+            { start: 0, end: 60 },
+        ],
         includeShapeMotion: true,
     },
     // Rotation direction/count fixtures; endpoint deltas and turn totals follow the saved-copy probe in docs/animate-quirks.md.
@@ -533,10 +538,10 @@ export const TWEEN_FIXTURES = {
                 top: 90,
                 bottom: 180,
                 type: "motion",
-                reason: "classic",
+                // A two-layer symbol is one instance row whose precomp layer rotates.
+                reason: "group",
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
-                expectedDiagnostics: expectedBaked([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "classic", "group=slot-geometry"),
             },
             {
                 layer: "smoke_tween_item",
@@ -568,13 +573,17 @@ export const TWEEN_FIXTURES = {
                 top: 360,
                 bottom: 450,
                 type: "motion",
-                reason: "classic",
+                // A nested Graphic on a rotating span is one instance row with a layer transform.
+                reason: "group",
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
-                expectedDiagnostics: expectedBaked([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "classic", "group=slot-geometry"),
             },
         ],
-        groupRotations: [],
+        // Both nested fixtures export a precomp layer transform, not a vector group.
+        groupRotations: [
+            { start: 0, end: 15 },
+            { start: 0, end: 45 },
+        ],
         includeShapeMotion: false,
     },
     // Color effects on lead/gap/tail held frames: each layer must bake with the hold detail and still
@@ -673,7 +682,133 @@ export const TWEEN_FIXTURES = {
                 ],
             },
         ],
+        // Every hold layer bakes, so no transform is expected.
         groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Nested-wire cases the JSFL now emits as instance rows: a static nested Graphic, and a
+    // multi-frame Graphic with an inner Classic tween played with a firstFrame offset.
+    "nested-wire": {
+        stageHeight: 300,
+        specs: [
+            {
+                layer: "smoke_nested_static",
+                container: "tween_static_outer",
+                x: 60,
+                y: 40,
+                static: true,
+            },
+            {
+                layer: "smoke_inner_loop",
+                inner: { name: "tween_inner_loop", x: 0, y: 0, endX: 240, endY: 0, frames: TWEEN_FRAME_COUNT + 5 },
+                firstFrame: 3,
+                loop: "loop",
+                x: 200,
+                y: 170,
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_nested_static",
+                top: 0,
+                bottom: 120,
+                type: "motion",
+                reason: "group",
+                checkRotation: false,
+                // Static instance: no stage tween, content held for the whole exported range.
+                readback: { startType: "none", middleType: "none", middleStart: 0, endType: "none" },
+            },
+            {
+                layer: "smoke_inner_loop",
+                top: 120,
+                bottom: 290,
+                type: "motion",
+                reason: "group",
+                checkRotation: false,
+                readback: { startType: "none", middleType: "none", middleStart: 0, endType: "none" },
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Five instances of one symbol (two rotating): one shared precomp asset is referenced by all five.
+    "multi-instance": {
+        stageHeight: 700,
+        specs: [
+            {
+                layer: "smoke_multi_0",
+                item: "tween_box",
+                x: 60,
+                y: 30,
+                startRotation: 0,
+                keys: [{ frame: 10, rotation: 15 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            { layer: "smoke_multi_1", item: "tween_box", x: 60, y: 150, static: true },
+            {
+                layer: "smoke_multi_2",
+                item: "tween_box",
+                x: 60,
+                y: 270,
+                startRotation: 0,
+                keys: [{ frame: 10, rotation: 30 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            { layer: "smoke_multi_3", item: "tween_box", x: 60, y: 390, static: true },
+            { layer: "smoke_multi_4", item: "tween_box", x: 60, y: 510, static: true },
+        ],
+        regions: [
+            {
+                layer: "smoke_multi_0",
+                top: 0,
+                bottom: 110,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 10,
+            },
+            {
+                layer: "smoke_multi_1",
+                top: 110,
+                bottom: 230,
+                type: "motion",
+                reason: "group",
+                checkRotation: false,
+                readback: { startType: "none", middleType: "none", middleStart: 0, endType: "none" },
+            },
+            {
+                layer: "smoke_multi_2",
+                top: 230,
+                bottom: 350,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 10,
+            },
+            {
+                layer: "smoke_multi_3",
+                top: 350,
+                bottom: 470,
+                type: "motion",
+                reason: "group",
+                checkRotation: false,
+                readback: { startType: "none", middleType: "none", middleStart: 0, endType: "none" },
+            },
+            {
+                layer: "smoke_multi_4",
+                top: 470,
+                bottom: 590,
+                type: "motion",
+                reason: "group",
+                checkRotation: false,
+                readback: { startType: "none", middleType: "none", middleStart: 0, endType: "none" },
+            },
+        ],
+        groupRotations: [
+            { start: 0, end: 15 },
+            { start: 0, end: 30 },
+        ],
+        sharedPrecomp: { asset: "comp_tween_box", instances: 5 },
         includeShapeMotion: false,
     },
 };
@@ -714,7 +849,7 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
     };
     const itemNames = new Set();
     for (const spec of specs) {
-        if (spec.item) {
+        if (spec.item && spec.item !== "tween_box") {
             itemNames.add(spec.item);
         }
         for (const key of spec.keys ?? []) {
@@ -730,6 +865,8 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         }
         return { name, layers };
     });
+    // Multi-frame Graphics with an inner Classic tween, played by the stage instance.
+    const innerSpecs = specs.filter((spec) => spec.inner).map((spec) => spec.inner);
     // Emit authoring blocks only for fixtures that need them, so a plain document stays one symbol.
     const swapCode = specs.some((spec) => (spec.keys ?? []).some((key) => key.libraryItem))
         ? `                        if (keySpec.libraryItem) {
@@ -762,7 +899,7 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
     // Static nesting: the stage instance is a one-frame Outer graphic that contains one Inner rectangle.
     const containerCode = specs.some((spec) => spec.container)
         ? `                if (spec.container) {
-                    if (!doc.library.addNewItem("graphic", spec.container)) throw new Error("Could not create " + spec.container);
+                    if (!hasLibraryItem(spec.container) && !doc.library.addNewItem("graphic", spec.container)) throw new Error("Could not create " + spec.container);
                     doc.library.editItem(spec.container);
                     if (!doc.library.addItemToDocument({x: 0, y: 0}, specItem)) throw new Error("Could not place " + specItem + " in " + spec.container);
                     doc.exitEditMode();
@@ -774,6 +911,19 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
     return `(function () {
         var doc = fl.getDocumentDOM();
         if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active tween smoke document");
+        /**
+         * Tells whether the library already holds an item. A retried fixture must not call
+         * addNewItem for an existing name: Animate raises a modal "name already in use" dialog.
+         * @param name Library item name.
+         * @returns True when the item exists.
+         */
+        function hasLibraryItem(name) {
+            var items = doc.library.items || [];
+            for (var scanIndex = 0; scanIndex < items.length; scanIndex++) {
+                if (items[scanIndex] && String(items[scanIndex].name) === String(name)) return true;
+            }
+            return false;
+        }
         doc.backgroundColor = "#FFFFFF"; doc.width = ${stage.width}; doc.height = ${stage.height}; doc.frameRate = ${stage.frameRate};
         var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
         if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
@@ -781,7 +931,7 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         fill.style = "solid"; fill.color = "#000000"; stroke.style = "noStroke";
         try {
             doc.setCustomFill(fill); doc.setCustomStroke(stroke);
-            if (!doc.library.addNewItem("graphic", "tween_box")) throw new Error("Could not create tween_box");
+            if (!hasLibraryItem("tween_box") && !doc.library.addNewItem("graphic", "tween_box")) throw new Error("Could not create tween_box");
             doc.library.editItem("tween_box");
             doc.addNewRectangle({left: 0, top: 0, right: 40, bottom: 20}, 0, false, true);
             // The toolbar stroke style does not read back as set; verify the drawn rectangle instead (solid black, no stroke).
@@ -798,10 +948,29 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
             }
             if (boxFills.join(",") !== "#000000") throw new Error("Tween box fill readback differs: " + boxFills.join(","));
             doc.exitEditMode();
+            var innerSpecs = ${JSON.stringify(innerSpecs)};
+            for (var innerIndex = 0; innerIndex < innerSpecs.length; innerIndex++) {
+                var innerSpec = innerSpecs[innerIndex];
+                if (!hasLibraryItem(innerSpec.name) && !doc.library.addNewItem("graphic", innerSpec.name)) throw new Error("Could not create " + innerSpec.name);
+                doc.library.editItem(innerSpec.name);
+                var innerTimeline = doc.getTimeline();
+                innerTimeline.currentLayer = 0;
+                innerTimeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x: innerSpec.x, y: innerSpec.y}, "tween_box")) throw new Error("Could not place inner tween target");
+                innerTimeline.insertKeyframe(innerSpec.frames - 1);
+                innerTimeline.currentFrame = innerSpec.frames - 1;
+                var innerEnd = innerTimeline.layers[0].frames[innerSpec.frames - 1].elements[0];
+                innerEnd.x = innerSpec.endX;
+                innerEnd.y = innerSpec.endY;
+                innerTimeline.currentLayer = 0;
+                innerTimeline.createMotionTween(0, innerSpec.frames - 1);
+                doc.exitEditMode();
+            }
+            timeline = doc.getTimeline();
             var extraItems = ${JSON.stringify(extraItems)};
             for (var extraItemIndex = 0; extraItemIndex < extraItems.length; extraItemIndex++) {
                 var extraItem = extraItems[extraItemIndex];
-                if (!doc.library.addNewItem("graphic", extraItem.name)) throw new Error("Could not create " + extraItem.name);
+                if (!hasLibraryItem(extraItem.name) && !doc.library.addNewItem("graphic", extraItem.name)) throw new Error("Could not create " + extraItem.name);
                 doc.library.editItem(extraItem.name);
                 var itemTimeline = doc.getTimeline();
                 for (var itemLayerIndex = 0; itemLayerIndex < extraItem.layers.length; itemLayerIndex++) {
@@ -837,12 +1006,12 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                 if (index < 0) throw new Error("Missing tween layer " + spec.layer);
                 var stage = timeline, stageLayer = index;
                 if (spec.wrapper) {
-                    if (!doc.library.addNewItem("graphic", spec.wrapper)) throw new Error("Could not create tween wrapper");
+                    if (!hasLibraryItem(spec.wrapper) && !doc.library.addNewItem("graphic", spec.wrapper)) throw new Error("Could not create tween wrapper");
                     doc.library.editItem(spec.wrapper);
                     timeline = doc.getTimeline();
                     index = 0;
                 }
-                var specItem = spec.item || "tween_box";
+                var specItem = spec.inner ? spec.inner.name : (spec.item || "tween_box");
 ${containerCode}                var startFrame = spec.startFrame || 0;
                 timeline.currentLayer = index;
                 if (startFrame > 0) {
@@ -859,8 +1028,14 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                 if (spec.startRotation !== undefined) timeline.layers[index].frames[startFrame].elements[0].rotation = spec.startRotation;
                 // Read before the tween exists: a tween span's elements[0] reflects the playhead, not frame 0.
                 var startRotationRead = spec.startRotation !== undefined ? timeline.layers[index].frames[startFrame].elements[0].rotation : "";
-                if (spec.static) {
-                    // No tween: a late static layer only moves the shape slots of the layers above it.
+                if (spec.static || spec.inner) {
+                    // No stage tween: a static layer or a Graphic whose own timeline animates.
+                    if (startFrame === 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1}, false, 0);
+                    if (spec.inner) {
+                        var playbackElement = timeline.layers[index].frames[0].elements[0];
+                        if (spec.firstFrame !== undefined) playbackElement.firstFrame = spec.firstFrame;
+                        if (spec.loop !== undefined) playbackElement.loop = spec.loop;
+                    }
                 } else if (spec.spans) {
                     // Multi/partial-span fixture: author every keyframe pose first, then one tween per span.
                     var keySpecs = spec.keys || [];

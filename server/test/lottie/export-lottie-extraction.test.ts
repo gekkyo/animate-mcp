@@ -195,11 +195,19 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
     assert.equal(longerThanParent.error, undefined);
     assert.equal(afterExposureStart.error, undefined);
     assert.equal(reverse.error, undefined);
-    assert.deepEqual(firstXs(loop.result), [30, 10, 20, 30, 10]);
-    assert.deepEqual(firstXs(playOnce.result), [30, 30, 30, 30, 30]);
-    assert.deepEqual(firstXs(singleFrame.result), [30, 30, 30, 30, 30]);
-    assert.deepEqual(firstXs(longerThanParent.result), [30, 40, 50, 60, 70]);
+    // Playback and firstFrame travel on the instance row; the symbol keeps its whole local timeline.
+    assert.match(String(loop.result), /^I\|0\|Loop\|Loop\|loop\|2\|/m);
+    assert.match(String(loop.result), /^A\|Loop\|Loop\|3\|0\|0$/m);
+    assert.match(String(playOnce.result), /^I\|0\|PlayOnce\|PlayOnce\|once\|2\|/m);
+    assert.match(String(playOnce.result), /^A\|PlayOnce\|PlayOnce\|3\|0\|0$/m);
+    assert.match(String(singleFrame.result), /^I\|0\|SingleFrame\|SingleFrame\|single\|2\|/m);
+    assert.match(String(singleFrame.result), /^A\|SingleFrame\|SingleFrame\|3\|0\|0$/m);
+    assert.match(String(longerThanParent.result), /^I\|0\|Longer\|Longer\|loop\|2\|/m);
+    assert.match(String(longerThanParent.result), /^A\|Longer\|Longer\|8\|0\|0$/m);
+    assert.deepEqual(firstXs(loop.result), [10, 20, 30], "the symbol definition carries every local frame");
+    // A partially exposed instance cannot be one instance row, so it stays flattened per stage frame.
     assert.deepEqual(firstXs(afterExposureStart.result), [10, 20, 30]);
+    assert.doesNotMatch(String(afterExposureStart.result), /^I\|/m);
     assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
     assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
     assert.doesNotMatch(String(reverse.result), /\nS\|/);
@@ -430,21 +438,13 @@ test("production export_lottie JSFL uses instance symbolType for playback and un
         ],
     });
     assert.equal(error, undefined);
-    const rows = String(result).split("\n");
-    assert.deepEqual(
-        rows
-            .filter((line) => line.startsWith("S|") && line.includes("|MovieAsGraphic|"))
-            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
-        [20, 20, 20, 20],
-    );
-    assert.deepEqual(
-        rows
-            .filter((line) => line.startsWith("S|") && line.includes("|ButtonAsGraphic|"))
-            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
-        [30, 30, 30, 30],
-    );
+    // The symbol type decides playback; the row keeps the Graphic firstFrame so a remap can select it.
+    assert.match(String(result), /^I\|0\|MovieAsGraphic\|MovieAsGraphic\|single\|1\|/m);
+    assert.match(String(result), /^I\|1\|ButtonAsGraphic\|ButtonAsGraphic\|single\|2\|/m);
+    assert.match(String(result), /^A\|MovieAsGraphic\|MovieAsGraphic\|3\|0\|0$/m);
+    assert.match(String(result), /^A\|ButtonAsGraphic\|ButtonAsGraphic\|3\|0\|0$/m);
     assert.match(String(result), /D\|0\|Button\|nested-symbol/);
-    assert.doesNotMatch(String(result), /\|ButtonAsGraphic\|nested-symbol/);
+    assert.doesNotMatch(String(result), /\|MovieAsGraphic\|(?:nested-symbol|symbol)/);
 });
 
 test("production export_lottie JSFL bakes the complete instance affine matrix into rectangle vertices", async () => {
@@ -492,7 +492,7 @@ test("production export_lottie JSFL transforms symbol quadratic controls with th
     assert.deepEqual(transformedPoint, [79.88, 74.648, 88.883, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
 });
 
-test("production export_lottie JSFL composes rotated parent and scaled child matrices for vertices, controls and strokes", async () => {
+test("production export_lottie JSFL keeps rotated parent and scaled child matrices on instance rows", async () => {
     const stroke = Array.from({ length: 4 }, () => ({
         stroke: { style: "solid", color: "#ff0000", thickness: 4, capType: "round", joinType: "miter", miterLimit: 3 },
         isLine: 0,
@@ -511,15 +511,18 @@ test("production export_lottie JSFL composes rotated parent and scaled child mat
         ],
     });
     assert.equal(error, undefined);
-    const rows = String(result)
-        .split("\n")
-        .filter((line) => line.startsWith("S|"));
-    assert.equal(rows.length, 1);
-    assert.deepEqual(rows[0].split("|")[6].split(";")[0].split(",").map(Number), [53, 45, 33, 65]);
-    assert.match(rows[0], /\|#ff0000\|8\|round\|miter\|3/);
+    const rows = String(result).split("\n");
+    // Composition now happens in Lottie: each instance row keeps its own matrix, not composed vertices.
+    assert.match(String(result), /^I\|0\|Parent\|Parent\|loop\|0\|0\|1\|-1\|0\|100\|20$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|loop\|0\|2\|0\|0\|2\|5\|7$/m);
+    const childShape = rows.find((line) => line.startsWith("S|") && line.split("|")[3] === "Inner");
+    assert.ok(childShape, rows.join(";"));
+    assert.deepEqual(childShape.split("|")[6].split(";")[0].split(",").map(Number), [10, 20, 20, 30]);
+    // The symbol-local stroke stays 4; the Child layer's scale 2 renders it at 8.
+    assert.match(childShape, /\|#ff0000\|4\|round\|miter\|3/);
 });
 
-test("production export_lottie JSFL composes three-level playback with child exposure in parent frame coordinates", async () => {
+test("production export_lottie JSFL exports three-level playback inside the symbol definition", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 6,
         symbols: [
@@ -538,6 +541,10 @@ test("production export_lottie JSFL composes three-level playback with child exp
         ],
     });
     assert.equal(error, undefined);
+    // Outer is one instance row; its MovieClip child cannot be a definition, so it flattens per
+    // symbol-local frame and the stage loop follows from the instance playback.
+    assert.match(String(result), /^I\|0\|Outer\|Outer\|loop\|0\|/m);
+    assert.match(String(result), /^A\|Outer\|Outer\|4\|0\|0$/m);
     const rows = String(result)
         .split("\n")
         .filter((line) => line.startsWith("S|"));
@@ -547,7 +554,6 @@ test("production export_lottie JSFL composes three-level playback with child exp
             [1, 10],
             [2, 20],
             [3, 10],
-            [5, 10],
         ],
     );
 });
@@ -558,13 +564,13 @@ test("production export_lottie JSFL diagnoses unsupported symbols and unreadable
         symbols: [{ name: "NoMatrix", matrix: null }],
     });
     assert.equal(nested.error, undefined);
-    assert.match(String(nested.result), /D\|0\|Outer\|nested-symbol/);
+    assert.match(String(nested.result), /D\|0\|Inner\|nested-symbol/);
     assert.equal(unreadableMatrix.error, undefined);
     assert.match(String(unreadableMatrix.result), /D\|0\|NoMatrix\|matrix/);
     assert.doesNotMatch(String(unreadableMatrix.result), /\nS\|/);
 });
 
-test("production export_lottie JSFL diagnoses color effects and masked/tweened layers at nested depth", async () => {
+test("production export_lottie JSFL diagnoses color effects and masked/tweened layers in the symbol definition", async () => {
     for (const [attribute, expected] of [
         [{ childColorMode: "tint" }, "color-effect"],
         [{ innerLayerType: "mask" }, "mask"],
@@ -577,7 +583,8 @@ test("production export_lottie JSFL diagnoses color effects and masked/tweened l
             ],
         });
         assert.equal(error, undefined);
-        assert.match(String(result), new RegExp(`D\\|0\\|Outer\\|${expected}`));
+        // Symbol-local diagnostics carry the inner layer name and symbol-local frame.
+        assert.match(String(result), new RegExp(`D\\|0\\|Inner\\|${expected}`));
         assert.doesNotMatch(String(result), /\nS\|/);
     }
 });
@@ -602,7 +609,9 @@ test("production export_lottie JSFL scales symbol strokes only for similarity ma
         symbols: [{ name: "Skewed", matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 }, edgeOverrides: strokeEdges }],
     });
     assert.equal(uniform.error, undefined);
-    assert.match(String(uniform.result), /\|#ff0000\|8\|none\|bevel\|2/);
+    // The uniform instance is one nested row; its local stroke stays 4 and Lottie scales it with the layer.
+    assert.match(String(uniform.result), /^I\|0\|Uniform\|Uniform\|loop\|0\|0\|2\|-2\|0\|10\|20$/m);
+    assert.match(String(uniform.result), /\|#ff0000\|4\|none\|bevel\|2/);
     assert.match(String(skewed.result), /D\|0\|Skewed\|matrix/);
 });
 
@@ -625,10 +634,11 @@ test("production export_lottie JSFL exports symbol curves and diagnoses strokes 
     const contents = await runExportLottieJsfl({
         symbols: [{ name: "Contents", contents: [["text"]] }],
     });
-    assert.match(String(curve.result), /S\|0\|0\|Curve\|#123456\|1\|10,20,40,10/);
+    assert.match(String(curve.result), /^I\|0\|Curve\|Curve\|loop\|/m);
+    assert.match(String(curve.result), /^S\|0\|0\|Inner\|#123456\|1\|10,20,40,10/m);
     assert.doesNotMatch(String(curve.result), /\|Curve\|curve/);
-    assert.match(String(stroke.result), /D\|0\|Stroke\|non-solid-stroke/);
-    assert.match(String(contents.result), /D\|0\|Contents\|text/);
+    assert.match(String(stroke.result), /D\|0\|Inner\|non-solid-stroke/);
+    assert.match(String(contents.result), /D\|0\|Inner\|text/);
 });
 
 test("production export_lottie JSFL diagnoses bitmap instances inside symbols as images", async () => {
@@ -636,7 +646,7 @@ test("production export_lottie JSFL diagnoses bitmap instances inside symbols as
         symbols: [{ name: "BitmapHolder", contents: [["bitmap"]] }],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /D\|0\|BitmapHolder\|image/);
+    assert.match(String(result), /D\|0\|Inner\|image/);
 });
 
 test("production export_lottie JSFL keeps multiple symbol instances in parent layer order", async () => {
@@ -647,13 +657,20 @@ test("production export_lottie JSFL keeps multiple symbol instances in parent la
         ],
     });
     assert.equal(error, undefined);
-    const shapeRows = String(result)
+    const instanceRows = String(result)
         .split("\n")
-        .filter((line) => line.startsWith("S|"));
-    assert.match(shapeRows[0], /\|Front\|/);
-    assert.match(shapeRows[1], /\|Back\|/);
-    assert.equal(shapeRows[0].split("|")[6].split(";")[0], "40,20");
-    assert.equal(shapeRows[1].split("|")[6].split(";")[0], "10,20");
+        .filter((line) => line.startsWith("I|"));
+    assert.deepEqual(
+        instanceRows.map((row) => row.split("|").slice(0, 3).join("|")),
+        ["I|0|Front", "I|1|Back"],
+    );
+    assert.deepEqual(
+        instanceRows.map((row) => row.split("|").slice(10, 12).map(Number)),
+        [
+            [30, 0],
+            [0, 0],
+        ],
+    );
 });
 
 test("production export_lottie JSFL reverses back-to-front elements within stage and symbol layers", async () => {
@@ -663,6 +680,8 @@ test("production export_lottie JSFL reverses back-to-front elements within stage
         symbols: [{ name: "FrontSymbol", contents: [["shape", "shape"]] }],
     });
     assert.equal(error, undefined);
+    // A layer holding a raw shape plus an instance cannot be one instance row, so it stays flattened.
+    assert.doesNotMatch(String(result), /^I\|/m);
     const rows = String(result)
         .split("\n")
         .filter((line) => line.startsWith("S|"));

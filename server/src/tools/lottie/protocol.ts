@@ -1,5 +1,8 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, matrix a/b/c/d/tx/ty. An A row starts a symbol section whose S/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
+/** Animate Graphic playback modes carried by an I row; a MovieClip is not convertible. */
+export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
+const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
 
 export type ExportShape = {
     layer: string;
@@ -28,6 +31,29 @@ export type GroupSpan = {
     anchor: { x: number; y: number };
     startTransform: { x: number; y: number; rotation: number; scaleX: number; scaleY: number };
     endTransform: { x: number; y: number; rotation: number; scaleX: number; scaleY: number };
+};
+/** One Animate element matrix in the order the I row carries it. */
+export type InstanceMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
+export type ExportInstance = {
+    index: number;
+    symbol: string;
+    name: string;
+    playback: SymbolPlayback;
+    firstFrame: number;
+    matrix: InstanceMatrix;
+};
+/** A symbol definition: its own timeline of contours, spans and nested instances in symbol-local time. */
+export type ExportSymbol = {
+    id: string;
+    name: string;
+    frames: ExportFrame[];
+    easeSpans: EaseSpan[];
+    groupSpans: GroupSpan[];
+    instances: ExportInstance[];
+    diagnostics: LottieDiagnostic[];
+    /** Non-negative shift that moves the definition's content into a precomp viewport. */
+    offsetX: number;
+    offsetY: number;
 };
 export type LottieDiagnostic = { frame: number; layer: string; kind: string; reason?: string };
 
@@ -80,6 +106,282 @@ function parseStrokeColor(value: string): { color: [number, number, number]; alp
 }
 
 /**
+ * Parses one contour record shared by the stage and symbol scopes.
+ * @param fields Row fields.
+ * @param start Index of the shape-index field: frames precede it in both scopes.
+ * @param where Scope description used in errors.
+ * @returns Shape index, path index and parsed contour.
+ */
+function parseShapeRow(
+    fields: string[],
+    start: number,
+    where: string,
+): { shapeIndex: number; pathIndex: number; shape: ExportShape } {
+    const rawLayer = fields[start + 1];
+    const fill = fields[start + 2];
+    const orientation = fields[start + 3];
+    const rawPoints = fields[start + 4];
+    const strokeColor = fields[start + 5];
+    const strokeWidthText = fields[start + 6];
+    const capText = fields[start + 7];
+    const joinText = fields[start + 8];
+    const miterText = fields[start + 9];
+    const pathIndexText = fields[start + 10];
+    let layer: string;
+    try {
+        layer = decodeURIComponent(rawLayer ?? "");
+    } catch {
+        throw new Error("Animate returned invalid encoded layer metadata.");
+    }
+    const shapeIndex = Number(fields[start]);
+    const pathIndex = pathIndexText === undefined ? 0 : Number(pathIndexText);
+    if (
+        !Number.isInteger(shapeIndex) ||
+        shapeIndex < 0 ||
+        !Number.isInteger(pathIndex) ||
+        pathIndex < 0 ||
+        fill === undefined ||
+        orientation === undefined ||
+        rawPoints === undefined
+    ) {
+        throw new Error(`Incomplete rectangle record ${where}.`);
+    }
+    if (!["-1", "1", "open"].includes(orientation)) {
+        throw new Error(`Invalid rectangle contour metadata ${where}.`);
+    }
+    const closed = orientation !== "open";
+    const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
+    const curved = points.some((point) => point.length === 4);
+    let invalidPointCount = points.length < 2;
+    if (closed && !curved) {
+        invalidPointCount = points.length !== 4;
+    }
+    if (
+        invalidPointCount ||
+        points.some(
+            (point) =>
+                (closed ? point.length !== 2 && point.length !== 4 : point.length !== 6) ||
+                point.some((coordinate) => !Number.isFinite(coordinate)),
+        )
+    ) {
+        throw new Error(`Invalid contour vertices ${where}.`);
+    }
+    const vertices = points.map(([x, y]) => [x, y] as [number, number]);
+    const inTangents = points.map((point): [number, number] => {
+        if (!closed) {
+            return toward(point, [point[0], point[1], point[2], point[3]]);
+        }
+        return point.length === 4 ? toward(point, point) : [0, 0];
+    });
+    const outTangents = points.map((point, index): [number, number] => {
+        if (!closed) {
+            return toward(point, [point[0], point[1], point[4], point[5]]);
+        }
+        const next = points[(index + 1) % points.length];
+        return next.length === 4 ? toward(point, next) : [0, 0];
+    });
+    const shape: ExportShape = {
+        layer,
+        ...(fill ? parseFillColor(fill) : {}),
+        closed,
+        vertices,
+        inTangents,
+        outTangents,
+    };
+    if (strokeColor) {
+        const width = Number(strokeWidthText);
+        // unverified: The numeric cap/join enum appearance is not pixel-rendered against Animate.
+        const cap = ({ none: 1, round: 2, square: 3 } as Record<string, number>)[capText ?? ""];
+        const join = ({ miter: 1, round: 2, bevel: 3 } as Record<string, number>)[joinText ?? ""];
+        const miterLimit = Number(miterText);
+        if (
+            !Number.isFinite(width) ||
+            width <= 0 ||
+            cap === undefined ||
+            join === undefined ||
+            !Number.isFinite(miterLimit) ||
+            miterLimit <= 0
+        ) {
+            throw new Error(`Animate returned unsupported stroke metadata ${where}.`);
+        }
+        shape.stroke = {
+            ...parseStrokeColor(strokeColor),
+            width,
+            cap,
+            join,
+            miterLimit,
+        };
+    }
+    return { shapeIndex, pathIndex, shape };
+}
+
+/**
+ * Parses one Classic ease span in local frames.
+ * @param fields Row fields.
+ * @param frame Local start frame.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @param lastFrame Last local frame whose terminal key can be exported.
+ * @param where Scope description used in errors.
+ * @returns Local ease span.
+ */
+function parseEaseSpanRow(
+    fields: string[],
+    frame: number,
+    frameBase: number,
+    lastFrame: number,
+    where: string,
+): EaseSpan {
+    // E: absolute start frame, absolute terminal frame, shape index (path 0), numeric Classic ease.
+    // Compact output replaces the shape with exactly two keys, so both endpoints must lie inside
+    // the scope's exported frames; its terminal frame is the last exported frame or earlier.
+    const [, , rawEnd, rawIndex, rawEase] = fields;
+    const terminal = Number(rawEnd) - frameBase;
+    const shape = Number(rawIndex);
+    const amount = Number(rawEase);
+    if (
+        fields.length !== 5 ||
+        !rawEnd ||
+        !rawIndex ||
+        !rawEase ||
+        !fields[1] ||
+        !Number.isInteger(terminal) ||
+        terminal <= frame + 1 ||
+        terminal > lastFrame ||
+        !Number.isInteger(shape) ||
+        shape < 0 ||
+        !Number.isFinite(amount) ||
+        Math.abs(amount) > 100
+    ) {
+        throw new Error(`Animate returned an invalid Lottie ease span${where}.`);
+    }
+    return { start: frame, end: terminal, slot: `${shape}:0`, ease: amount };
+}
+
+/**
+ * Parses one group-transform span in local frames.
+ * @param fields Row fields.
+ * @param frame Local start frame.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @param timelineEnd Exclusive local end of the scope's timeline.
+ * @param where Scope description used in errors.
+ * @returns Local group span.
+ */
+function parseGroupSpanRow(
+    fields: string[],
+    frame: number,
+    frameBase: number,
+    timelineEnd: number,
+    where: string,
+): GroupSpan {
+    // G: absolute start frame, absolute terminal frame, shape index (path 0), numeric ease,
+    // pivot x/y, then start and end x/y/rotation/scaleX/scaleY.
+    // Unlike E, a span may end after the exported range: its terminal transform still drives the
+    // visible frames and must extend past the scope's last exported frame. It must stay inside the
+    // timeline, so the largest allowed terminal is the last timeline frame.
+    const [, , rawEnd, rawShape, rawEase, ...transformText] = fields;
+    const terminal = Number(rawEnd) - frameBase;
+    const shape = Number(rawShape);
+    const amount = Number(rawEase);
+    const transform = transformText.map(Number);
+    if (
+        fields.length !== 17 ||
+        !rawEnd ||
+        !rawShape ||
+        !rawEase ||
+        !fields[1] ||
+        !Number.isInteger(terminal) ||
+        terminal <= frame + 1 ||
+        terminal >= timelineEnd ||
+        !Number.isInteger(shape) ||
+        shape < 0 ||
+        !Number.isFinite(amount) ||
+        Math.abs(amount) > 100 ||
+        transform.length !== 12 ||
+        transform.some((value) => !Number.isFinite(value))
+    ) {
+        throw new Error(`Animate returned an invalid Lottie group span ${where}.`);
+    }
+    /**
+     * Reads one transform endpoint from the validated G-row values.
+     * @param offset First value index.
+     * @returns Transform values.
+     */
+    const key = (offset: number) => ({
+        x: transform[offset],
+        y: transform[offset + 1],
+        rotation: transform[offset + 2],
+        scaleX: transform[offset + 3],
+        scaleY: transform[offset + 4],
+    });
+    return {
+        start: frame,
+        end: terminal,
+        slot: `${shape}:0`,
+        ease: amount,
+        anchor: { x: transform[0], y: transform[1] },
+        startTransform: key(2),
+        endTransform: key(7),
+    };
+}
+
+/**
+ * Parses one diagnostic row in local frames.
+ * @param fields Row fields.
+ * @param frame Local frame.
+ * @returns Diagnostic with a 1-based frame number.
+ */
+function parseDiagnosticRow(fields: string[], frame: number): LottieDiagnostic {
+    const [, , rawLayer, kind, reason] = fields;
+    if (fields.length !== 5 || !kind || (kind === "tween-baked" && !reason)) {
+        throw new Error(`Animate returned an invalid diagnostic at frame ${frame + 1}.`);
+    }
+    let layer: string;
+    try {
+        layer = decodeURIComponent(rawLayer ?? "");
+    } catch {
+        throw new Error("Animate returned invalid encoded layer metadata.");
+    }
+    return { frame: frame + 1, layer, kind, ...(reason ? { reason } : {}) };
+}
+
+/**
+ * Parses one instance row of the current scope.
+ * @param fields Row fields.
+ * @returns Parsed instance.
+ */
+function parseInstanceRow(fields: string[]): ExportInstance {
+    const [, indexText, rawId, rawName, playback, firstFrameText, ...matrixText] = fields;
+    const index = Number(indexText);
+    const firstFrame = Number(firstFrameText);
+    const matrix = matrixText.map(Number);
+    let symbol: string;
+    let name: string;
+    try {
+        symbol = decodeURIComponent(rawId ?? "");
+        name = decodeURIComponent(rawName ?? "");
+    } catch {
+        throw new Error("Animate returned invalid encoded Lottie symbol metadata.");
+    }
+    if (
+        fields.length !== 12 ||
+        !indexText ||
+        !Number.isInteger(index) ||
+        index < 0 ||
+        !symbol ||
+        !name ||
+        !PLAYBACKS.includes(playback as SymbolPlayback) ||
+        !Number.isInteger(firstFrame) ||
+        firstFrame < 0 ||
+        matrix.length !== 6 ||
+        matrixText.some((value) => !value || !Number.isFinite(Number(value)))
+    ) {
+        throw new Error(`Animate returned an invalid Lottie symbol instance ${name || symbol}.`);
+    }
+    const [a, b, c, d, tx, ty] = matrix;
+    return { index, symbol, name, playback: playback as SymbolPlayback, firstFrame, matrix: { a, b, c, d, tx, ty } };
+}
+
+/**
  * Parses the delimiter payload returned by the JSFL contour extraction.
  * @param raw Raw extraction string.
  * @param allowUnsaved Whether a custom output directory permits an unsaved document.
@@ -100,6 +402,8 @@ export function parseExtraction(
     frames: ExportFrame[];
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
+    instances: ExportInstance[];
+    symbols: ExportSymbol[];
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
@@ -155,217 +459,142 @@ export function parseExtraction(
     const diagnostics: LottieDiagnostic[] = [];
     const easeSpans: EaseSpan[] = [];
     const groupSpans: GroupSpan[] = [];
+    const instances: ExportInstance[] = [];
+    const symbols: ExportSymbol[] = [];
+    // A section is one symbol's timeline; stage rows precede every section.
+    let scope: ExportSymbol | undefined;
     for (const row of rows) {
         const fields = row.split("|");
         const rowType = fields[0];
+        if (rowType === "A") {
+            const [, rawId, rawName, rawFrameCount, rawOffsetX, rawOffsetY] = fields;
+            let id: string;
+            let name: string;
+            try {
+                id = decodeURIComponent(rawId ?? "");
+                name = decodeURIComponent(rawName ?? "");
+            } catch {
+                throw new Error("Animate returned invalid encoded Lottie symbol metadata.");
+            }
+            const frameCount = Number(rawFrameCount);
+            const offsetX = Number(rawOffsetX);
+            const offsetY = Number(rawOffsetY);
+            if (
+                fields.length !== 6 ||
+                !rawFrameCount ||
+                !rawOffsetX ||
+                !rawOffsetY ||
+                !id ||
+                !name ||
+                !Number.isInteger(frameCount) ||
+                frameCount < 1 ||
+                frameCount > MAX_FRAMES ||
+                !Number.isFinite(offsetX) ||
+                !Number.isFinite(offsetY) ||
+                offsetX < 0 ||
+                offsetY < 0 ||
+                symbols.some((symbol) => symbol.id === id)
+            ) {
+                throw new Error(`Animate returned an invalid Lottie symbol definition ${id}.`);
+            }
+            scope = {
+                id,
+                name,
+                frames: Array.from({ length: frameCount }, () => ({})),
+                easeSpans: [],
+                groupSpans: [],
+                instances: [],
+                diagnostics: [],
+                offsetX,
+                offsetY,
+            };
+            symbols.push(scope);
+            continue;
+        }
+        if (rowType === "I") {
+            const instance = parseInstanceRow(fields);
+            (scope ? scope.instances : instances).push(instance);
+            continue;
+        }
+        if (scope) {
+            // Symbol rows mirror stage rows in symbol-local frames.
+            const localFrame = Number(fields[1]);
+            if (!Number.isInteger(localFrame) || localFrame < 0 || localFrame >= scope.frames.length) {
+                throw new Error(`Animate returned a row outside the timeline of Lottie symbol ${scope.id}.`);
+            }
+            const where = `in Lottie symbol ${scope.id}`;
+            if (rowType === "S") {
+                const { shapeIndex, pathIndex, shape } = parseShapeRow(
+                    fields,
+                    2,
+                    `${where} at frame ${localFrame + 1}`,
+                );
+                const slot = `${shapeIndex}:${pathIndex}`;
+                if (scope.frames[localFrame][slot]) {
+                    throw new Error(
+                        `Animate returned duplicate shape slot ${slot} ${where} at frame ${localFrame + 1}.`,
+                    );
+                }
+                scope.frames[localFrame][slot] = shape;
+            } else if (rowType === "E") {
+                scope.easeSpans.push(parseEaseSpanRow(fields, localFrame, 0, scope.frames.length - 1, where));
+            } else if (rowType === "G") {
+                scope.groupSpans.push(
+                    parseGroupSpanRow(
+                        fields,
+                        localFrame,
+                        0,
+                        scope.frames.length,
+                        `at frame ${localFrame + 1} ${where}`,
+                    ),
+                );
+            } else if (rowType === "D") {
+                scope.diagnostics.push(parseDiagnosticRow(fields, localFrame));
+            } else {
+                throw new Error(`Animate returned an unknown Lottie symbol record ${rowType}.`);
+            }
+            continue;
+        }
         const frameText = fields[1];
         const absoluteFrame = Number(frameText);
         if (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex) {
             throw new Error("Animate returned a row outside the requested frame range.");
         }
-        if (rowType === "E") {
-            // E: absolute start frame, absolute terminal frame, shape index (path 0), numeric Classic ease.
-            // Compact output replaces the shape with exactly two keys, so both endpoints must lie inside
-            // the exported range; its terminal frame is the last exported frame or earlier.
-            const [, start, end, index, ease] = fields;
-            const terminal = Number(end);
-            const shape = Number(index);
-            const amount = Number(ease);
-            if (
-                fields.length !== 5 ||
-                !start ||
-                !end ||
-                !index ||
-                !ease ||
-                !Number.isInteger(terminal) ||
-                terminal <= absoluteFrame + 1 ||
-                terminal > endFrameIndex ||
-                !Number.isInteger(shape) ||
-                shape < 0 ||
-                !Number.isFinite(amount) ||
-                Math.abs(amount) > 100
-            ) {
-                throw new Error("Animate returned an invalid Lottie ease span.");
-            }
-            easeSpans.push({
-                start: absoluteFrame - startFrameIndex,
-                end: terminal - startFrameIndex,
-                slot: `${shape}:0`,
-                ease: amount,
-            });
+        if (rowType === "D") {
+            diagnostics.push(parseDiagnosticRow(fields, absoluteFrame));
+        } else if (rowType === "E") {
+            easeSpans.push(
+                parseEaseSpanRow(fields, absoluteFrame - startFrameIndex, startFrameIndex, frames.length - 1, ""),
+            );
         } else if (rowType === "G") {
-            // G: absolute start frame, absolute terminal frame, shape index (path 0), numeric ease,
-            // pivot x/y, then start and end x/y/rotation/scaleX/scaleY.
-            // Unlike E, a span may end after the exported range: its terminal transform still drives the
-            // visible frames and must extend past endFrameIndex. It must stay inside the timeline, so the
-            // largest allowed terminal is the last timeline frame, totalFrameCount - 1.
-            const [, , end, shapeText, easeText, ...transformText] = fields;
-            const terminal = Number(end);
-            const shape = Number(shapeText);
-            const amount = Number(easeText);
-            const transform = transformText.map(Number);
-            if (
-                fields.length !== 17 ||
-                !end ||
-                !shapeText ||
-                !easeText ||
-                !Number.isInteger(terminal) ||
-                terminal <= absoluteFrame + 1 ||
-                // A span may end after the exported range: its keys still drive the visible part.
-                terminal >= totalFrameCount ||
-                !Number.isInteger(shape) ||
-                shape < 0 ||
-                !Number.isFinite(amount) ||
-                Math.abs(amount) > 100 ||
-                transform.length !== 12 ||
-                transform.some((value) => !Number.isFinite(value))
-            ) {
-                throw new Error(`Animate returned an invalid Lottie group span at frame ${absoluteFrame + 1}.`);
-            }
-            /**
-             * Reads one transform endpoint from the validated G-row values.
-             * @param offset First value index.
-             * @returns Transform values.
-             */
-            const key = (offset: number) => ({
-                x: transform[offset],
-                y: transform[offset + 1],
-                rotation: transform[offset + 2],
-                scaleX: transform[offset + 3],
-                scaleY: transform[offset + 4],
-            });
-            groupSpans.push({
-                start: absoluteFrame - startFrameIndex,
-                end: terminal - startFrameIndex,
-                slot: `${shape}:0`,
-                ease: amount,
-                anchor: { x: transform[0], y: transform[1] },
-                startTransform: key(2),
-                endTransform: key(7),
-            });
-        } else if (rowType === "D") {
-            const [, , rawLayer, kind, reason] = fields;
-            if (fields.length !== 5 || !kind || (kind === "tween-baked" && !reason)) {
-                throw new Error(`Animate returned an invalid diagnostic at frame ${absoluteFrame + 1}.`);
-            }
-            let layer: string;
-            try {
-                layer = decodeURIComponent(rawLayer ?? "");
-            } catch {
-                throw new Error("Animate returned invalid encoded layer metadata.");
-            }
-            diagnostics.push({ frame: absoluteFrame + 1, layer, kind, ...(reason ? { reason } : {}) });
+            groupSpans.push(
+                parseGroupSpanRow(
+                    fields,
+                    absoluteFrame - startFrameIndex,
+                    startFrameIndex,
+                    totalFrameCount - startFrameIndex,
+                    `at frame ${absoluteFrame + 1}`,
+                ),
+            );
         } else if (rowType === "S") {
-            const [
-                ,
-                ,
-                shapeIndexText,
-                rawLayer,
-                fill,
-                orientation,
-                rawPoints,
-                strokeColor,
-                strokeWidthText,
-                capText,
-                joinText,
-                miterText,
-            ] = fields;
-            const pathIndexText = fields[12];
-            let layer: string;
-            try {
-                layer = decodeURIComponent(rawLayer ?? "");
-            } catch {
-                throw new Error("Animate returned invalid encoded layer metadata.");
-            }
-            const shapeIndex = Number(shapeIndexText);
-            const pathIndex = pathIndexText === undefined ? 0 : Number(pathIndexText);
-            if (
-                !Number.isInteger(shapeIndex) ||
-                shapeIndex < 0 ||
-                !Number.isInteger(pathIndex) ||
-                pathIndex < 0 ||
-                fill === undefined ||
-                orientation === undefined ||
-                rawPoints === undefined
-            ) {
-                throw new Error(`Incomplete rectangle record at frame ${absoluteFrame + 1}.`);
-            }
-            if (!["-1", "1", "open"].includes(orientation)) {
-                throw new Error(`Invalid rectangle contour metadata at frame ${absoluteFrame + 1}.`);
-            }
-            const closed = orientation !== "open";
-            const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
-            const curved = points.some((point) => point.length === 4);
-            let invalidPointCount = points.length < 2;
-            if (closed && !curved) {
-                invalidPointCount = points.length !== 4;
-            }
-            if (
-                invalidPointCount ||
-                points.some(
-                    (point) =>
-                        (closed ? point.length !== 2 && point.length !== 4 : point.length !== 6) ||
-                        point.some((coordinate) => !Number.isFinite(coordinate)),
-                )
-            ) {
-                throw new Error(`Invalid contour vertices at frame ${absoluteFrame + 1}.`);
-            }
-            const vertices = points.map(([x, y]) => [x, y] as [number, number]);
-            const inTangents = points.map((point): [number, number] => {
-                if (!closed) {
-                    return toward(point, [point[0], point[1], point[2], point[3]]);
-                }
-                return point.length === 4 ? toward(point, point) : [0, 0];
-            });
-            const outTangents = points.map((point, index): [number, number] => {
-                if (!closed) {
-                    return toward(point, [point[0], point[1], point[4], point[5]]);
-                }
-                const next = points[(index + 1) % points.length];
-                return next.length === 4 ? toward(point, next) : [0, 0];
-            });
+            const { shapeIndex, pathIndex, shape } = parseShapeRow(fields, 2, `at frame ${absoluteFrame + 1}`);
             const localFrame = absoluteFrame - startFrameIndex;
             const slot = `${shapeIndex}:${pathIndex}`;
             if (frames[localFrame][slot]) {
                 throw new Error(`Animate returned duplicate shape slot ${slot} at frame ${absoluteFrame + 1}.`);
-            }
-            const shape: ExportShape = {
-                layer,
-                ...(fill ? parseFillColor(fill) : {}),
-                closed,
-                vertices,
-                inTangents,
-                outTangents,
-            };
-            if (strokeColor) {
-                const width = Number(strokeWidthText);
-                // unverified: The numeric cap/join enum appearance is not pixel-rendered against Animate.
-                const cap = ({ none: 1, round: 2, square: 3 } as Record<string, number>)[capText ?? ""];
-                const join = ({ miter: 1, round: 2, bevel: 3 } as Record<string, number>)[joinText ?? ""];
-                const miterLimit = Number(miterText);
-                if (
-                    !Number.isFinite(width) ||
-                    width <= 0 ||
-                    cap === undefined ||
-                    join === undefined ||
-                    !Number.isFinite(miterLimit) ||
-                    miterLimit <= 0
-                ) {
-                    throw new Error(`Animate returned unsupported stroke metadata at frame ${absoluteFrame + 1}.`);
-                }
-                shape.stroke = {
-                    ...parseStrokeColor(strokeColor),
-                    width,
-                    cap,
-                    join,
-                    miterLimit,
-                };
             }
             frames[localFrame][slot] = shape;
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
     }
+    const definedSymbols = new Set(symbols.map((symbol) => symbol.id));
+    for (const instance of [...instances, ...symbols.flatMap((symbol) => symbol.instances)]) {
+        if (!definedSymbols.has(instance.symbol)) {
+            throw new Error(`Animate returned an instance of undefined Lottie symbol ${instance.symbol}.`);
+        }
+    }
+    // Symbol diagnostics stay with their definition; convert() merges them after conversion.
     const uniqueDiagnostics = [...new Map(diagnostics.map((item) => [JSON.stringify(item), item])).values()];
     return {
         path,
@@ -379,6 +608,8 @@ export function parseExtraction(
         frames,
         easeSpans,
         groupSpans,
+        instances,
+        symbols,
         diagnostics: uniqueDiagnostics,
     };
 }
