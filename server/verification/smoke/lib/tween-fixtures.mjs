@@ -749,6 +749,60 @@ export const TWEEN_FIXTURES = {
         groupRotations: [],
         includeShapeMotion: false,
     },
+    // Non-rotating Classic spans as observed on 2026-11-21: a held lead before an instance row
+    // (nested one-frame target), and a multi-frame Graphic whose tween bakes because Animate
+    // advances the Graphic's playhead across the span (per-frame bake matched in run
+    // verification-runs/lottie-render-2026-11-21T09-20-37-656Z-33170).
+    nonrotating: {
+        stageHeight: 300,
+        specs: [
+            {
+                layer: "smoke_nonrotating_lead",
+                container: "tween_lead_outer",
+                x: 60,
+                y: 45,
+                keys: [{ frame: 3 }, { frame: 8, x: 380 }],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_nonrotating_multiframe",
+                inner: { name: "tween_loop3", x: 0, y: 0, endX: 200, endY: 0, frames: 3 },
+                // A short, centred range keeps every authored frame on-canvas: in the 2026-11-21
+                // 09:09 run the Graphic's own playhead offset ranged from -130 to +178 px around
+                // the tween pose, so the original 60 -> 380 range put frame 0 wholly off the left
+                // edge (no ink in Animate's reference or in the export).
+                x: 150,
+                y: 165,
+                keys: [{ frame: 10, x: 330 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_nonrotating_lead",
+                top: 0,
+                bottom: 120,
+                type: "motion",
+                // The nested one-frame target takes the instance row; the held frames 0-2 must
+                // render Animate's start pose and report no bake diagnostic.
+                reason: "group",
+                readback: { startType: "none", middleType: "motion", middleStart: 3, endType: "none" },
+            },
+            {
+                layer: "smoke_nonrotating_multiframe",
+                top: 120,
+                bottom: 280,
+                type: "motion",
+                // One hold key per exported frame: the flattened content must follow Animate's
+                // per-frame Graphic playback.
+                reason: "classic",
+            },
+        ],
+        // The lead target is the document's only instance row, so it proves the I+G path.
+        sharedPrecomp: { asset: "comp_tween_lead_outer", instances: 1 },
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
     // Five instances of one symbol (two rotating): one shared precomp asset is referenced by all five.
     "multi-instance": {
         stageHeight: 700,
@@ -1048,7 +1102,7 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                 if (spec.startRotation !== undefined) timeline.layers[index].frames[startFrame].elements[0].rotation = spec.startRotation;
                 // Read before the tween exists: a tween span's elements[0] reflects the playhead, not frame 0.
                 var startRotationRead = spec.startRotation !== undefined ? timeline.layers[index].frames[startFrame].elements[0].rotation : "";
-                if (spec.static || spec.inner) {
+                if (spec.static || (spec.inner && !spec.spans)) {
                     // No stage tween: a static layer or a Graphic whose own timeline animates.
                     if (startFrame === 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1}, false, 0);
                     if (spec.inner) {
@@ -1066,6 +1120,8 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                         var keyElement = timeline.layers[index].frames[keySpec.frame].elements[0];
                         if (keySpec.rotation !== undefined) keyElement.rotation = keySpec.rotation;
                         if (keySpec.scale !== undefined) { keyElement.scaleX = keySpec.scale; keyElement.scaleY = keySpec.scale; }
+                        if (keySpec.x !== undefined) keyElement.x = keySpec.x;
+                        if (keySpec.y !== undefined) keyElement.y = keySpec.y;
 ${swapCode}                    }
                     for (var tweenSpanIndex = 0; tweenSpanIndex < spec.spans.length; tweenSpanIndex++) {
                         var spanSpec = spec.spans[tweenSpanIndex];

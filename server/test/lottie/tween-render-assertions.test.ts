@@ -661,6 +661,58 @@ test("nested-wire fixture authors a static nested Graphic and an inner-tween Gra
     assert.match(code, /"tween_static_outer"/);
 });
 
+test("non-rotating fixture covers a held lead and a multi-frame bake", () => {
+    const fixture = TWEEN_FIXTURES.nonrotating;
+    // The multi-frame Graphic bakes one hold key per exported frame.
+    const baked = Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, index) => ({
+        frame: index + 1,
+        layer: "smoke_nonrotating_multiframe",
+        kind: "tween-baked",
+        reason: "classic",
+    }));
+    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: baked }, fixture.regions);
+    // An instance-row (or E-row) recording for the multi-frame layer is a failure: no bake rows.
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: [] }, fixture.regions),
+        /missing smoke_nonrotating_multiframe:1:tween-baked:classic/,
+    );
+    // A bake diagnostic on the held lead means the instance row was not taken.
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: TWEEN_FRAME_COUNT,
+                    diagnostics: [
+                        ...baked,
+                        { frame: 1, layer: "smoke_nonrotating_lead", kind: "tween-baked", reason: "classic" },
+                    ],
+                },
+                fixture.regions,
+            ),
+        /unexpected smoke_nonrotating_lead:1:tween-baked:classic/,
+    );
+    // Rows recorded by the 2026-11-21 09:20 run: held start, span from frame 3. The multi-frame
+    // layer keeps the generic full-span rule (10 frames from the first frame).
+    assertTweenReadback(
+        [
+            "tween\tsmoke_nonrotating_lead\tnone\t3\tmotion\t3\t0\t1\tnone\tauto\t0\t0",
+            "tween\tsmoke_nonrotating_multiframe\tmotion\t10\tmotion\t0\t0\t1\tnone\tauto\t0\t0",
+        ].join("\n"),
+        fixture,
+    );
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    // Keyframe positions drive the partial span, and the inner item is placed without its own tween.
+    assert.match(code, /keyElement\.x = keySpec\.x/);
+    assert.match(code, /"tween_lead_outer"/);
+    assert.match(code, /"tween_loop3"/);
+    assert.match(code, /createMotionTween\(spanSpec\.start, spanSpec\.end\)/);
+    assert.match(code, /"spans":\[\{"start":3,"end":8,/);
+});
+
 test("multi-instance fixture shares one precomp across five instances", () => {
     const fixture = TWEEN_FIXTURES["multi-instance"];
     assert.equal(fixture.specs.length, 5);

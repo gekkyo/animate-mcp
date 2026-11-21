@@ -59,6 +59,9 @@ export type TweenFixture = {
             frame: number;
             rotation?: number;
             scale?: number;
+            /** Stage position of this keyframe's instance, so a partial span can translate. */
+            x?: number;
+            y?: number;
             /** Swaps the keyframe instance to this library item. */
             libraryItem?: string;
         }>;
@@ -78,6 +81,8 @@ export function tweenKeysForExport(spec: TweenFixture["specs"][number]): Array<{
     frame: number;
     rotation?: number;
     scale?: number;
+    x?: number;
+    y?: number;
 }>;
 export function buildTweenFixtureCode(
     pathURI: string,
