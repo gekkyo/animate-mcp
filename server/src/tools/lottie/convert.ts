@@ -143,45 +143,18 @@ function fitsEase(frames: readonly (ExportShape | undefined)[], span: EaseSpan) 
 }
 
 /**
- * Applies an interpolated group transform to one local shape for a baked frame.
- * @param shape Local-coordinate shape from a G span.
- * @param span Group transform span.
- * @param frame Zero-based frame to transform.
- * @returns Shape expressed in stage coordinates.
+ * Returns the outgoing Bézier control point for a numeric Classic ease.
+ * @param ease Numeric ease from -100 to 100.
+ * @returns Lottie outgoing control point.
  */
-function bakeGroupFrame(shape: ExportShape, span: GroupSpan, frame: number): ExportShape {
-    const t = (frame - span.start) / (span.end - span.start);
-    const eased = t + (span.ease / 100) * t * (1 - t);
-    const { startTransform: from, endTransform: to, anchor } = span;
-    const x = from.x + eased * (to.x - from.x);
-    const y = from.y + eased * (to.y - from.y);
-    const rotation = ((from.rotation + eased * (to.rotation - from.rotation)) * Math.PI) / 180;
-    const scaleX = from.scaleX + eased * (to.scaleX - from.scaleX);
-    const scaleY = from.scaleY + eased * (to.scaleY - from.scaleY);
-    const cos = Math.cos(rotation);
-    const sin = Math.sin(rotation);
-    /**
-     * Transforms a point or relative tangent by the interpolated group matrix.
-     * @param px Local x coordinate.
-     * @param py Local y coordinate.
-     * @param translate Whether to apply the anchor and position.
-     * @returns Transformed coordinate pair.
-     */
-    const point = (px: number, py: number, translate: boolean): [number, number] => [
-        (translate ? x : 0) +
-            cos * scaleX * (px - (translate ? anchor.x : 0)) -
-            sin * scaleY * (py - (translate ? anchor.y : 0)),
-        (translate ? y : 0) +
-            sin * scaleX * (px - (translate ? anchor.x : 0)) +
-            cos * scaleY * (py - (translate ? anchor.y : 0)),
-    ];
-    return {
-        ...shape,
-        vertices: shape.vertices.map(([px, py]) => point(px, py, true)),
-        inTangents: shape.inTangents.map(([px, py]) => point(px, py, false)),
-        outTangents: shape.outTangents.map(([px, py]) => point(px, py, false)),
-    };
-}
+const easeOut = (ease: number) => ({ x: 1 / 3, y: (1 + ease / 100) / 3 });
+
+/**
+ * Returns the incoming Bézier control point for a numeric Classic ease.
+ * @param ease Numeric ease from -100 to 100.
+ * @returns Lottie incoming control point.
+ */
+const easeIn = (ease: number) => ({ x: 2 / 3, y: (2 + ease / 100) / 3 });
 
 /**
  * Builds held keyframes plus the terminal key at the exclusive end frame.
@@ -247,32 +220,16 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
     const layers: LottieLayer[] = [];
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
         const sourceFrames: (ExportShape | undefined)[] = input.frames.map((frame) => frame[slot]);
-        const groupSpans = input.groupSpans.filter((span) => span.slot === slot);
-        // shortcut: group only when a single span covers the whole export range; partial/multiple spans bake; upgrade when partial spans are needed.
-        const groupSpan =
-            groupSpans.length === 1 && groupSpans[0].start === 0 && groupSpans[0].end === frameCount - 1
-                ? groupSpans[0]
-                : undefined;
-        const shapeFrames = [...sourceFrames];
-        if (groupSpans.length && !groupSpan) {
-            for (const span of groupSpans) {
-                const localShape = sourceFrames[span.start];
-                if (!localShape) {
-                    continue;
-                }
-                for (let frame = span.start; frame <= span.end; frame++) {
-                    shapeFrames[frame] = bakeGroupFrame(localShape, span, frame);
-                    if (frame < span.end) {
-                        input.diagnostics.push({
-                            frame: input.startFrameIndex + frame + 1,
-                            layer: localShape.layer,
-                            kind: "tween-baked",
-                            reason: "classic",
-                        });
-                    }
-                }
-            }
+        const groupSpans = input.groupSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
+        const easeSpans = input.easeSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
+        // One slot is one Lottie layer: either every G span merges into one transform or none does.
+        const grouped = groupSpans.length > 0;
+        // The JSFL writes E only for compacted spans and G only for group-eligible spans of one layer,
+        // so a slot carries one kind. Refuse a mixed row instead of silently dropping the ease.
+        if (grouped && easeSpans.length > 0) {
+            throw new Error(`Animate returned both ease and group spans for Lottie slot ${slot}.`);
         }
+        const shapeFrames = [...sourceFrames];
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
             let strokeStyle: string | undefined;
@@ -325,21 +282,16 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 t: frameCount,
                 s: [pathShape(lastFrame, vertexCount)],
             });
-            if (groupSpan) {
-                const startShape = shapeFrames[groupSpan.start];
-                if (!startShape) {
-                    continue;
-                }
+            if (grouped) {
                 pathKeys.splice(0, pathKeys.length, {
-                    t: groupSpan.start,
-                    s: [pathShape(startShape, startShape.vertices.length)],
+                    t: 0,
+                    s: [pathShape(firstSupported, firstSupported.vertices.length)],
                 });
             }
+            const groupShapeIndex = shapeFrames.indexOf(firstSupported);
             const removeKeys = new Set<number>();
             let priorEnd = -1;
-            for (const span of input.easeSpans
-                .filter((entry) => entry.slot === slot)
-                .sort((a, b) => a.start - b.start)) {
+            for (const span of easeSpans) {
                 if (span.start < priorEnd || !fitsEase(shapeFrames, span)) {
                     continue;
                 }
@@ -347,8 +299,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 const key = pathKeys[span.start];
                 delete key.h;
                 // With x=t, the control ordinates are the degree elevation of t + e*t*(1-t).
-                key.o = { x: 1 / 3, y: (1 + span.ease / 100) / 3 };
-                key.i = { x: 2 / 3, y: (2 + span.ease / 100) / 3 };
+                key.o = easeOut(span.ease);
+                key.i = easeIn(span.ease);
                 for (let frame = span.start + 1; frame < span.end; frame++) {
                     removeKeys.add(frame);
                 }
@@ -405,7 +357,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             const shapeItems: LottieItem[] = [
                 {
                     ty: "sh" as const,
-                    ks: groupSpan
+                    ks: grouped
                         ? { a: 0, k: pathKeys[0].s[0] }
                         : { a: 1, k: pathKeys.filter(({ t }) => !removeKeys.has(t)) },
                     nm: "Contour",
@@ -417,14 +369,14 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     ? [
                           {
                               ty: "st" as const,
-                              c: groupSpan
-                                  ? { a: 0 as const, k: strokeColors[groupSpan.start].s }
+                              c: grouped
+                                  ? { a: 0 as const, k: strokeColors[groupShapeIndex].s }
                                   : { a: 1 as const, k: strokeColors },
-                              o: groupSpan
-                                  ? { a: 0 as const, k: strokeOpacities[groupSpan.start].s[0] }
+                              o: grouped
+                                  ? { a: 0 as const, k: strokeOpacities[groupShapeIndex].s[0] }
                                   : { a: 1 as const, k: strokeOpacities },
-                              w: groupSpan
-                                  ? { a: 0 as const, k: strokeWidths[groupSpan.start].s[0] }
+                              w: grouped
+                                  ? { a: 0 as const, k: strokeWidths[groupShapeIndex].s[0] }
                                   : { a: 1 as const, k: strokeWidths },
                               lc: firstStroke.cap,
                               lj: firstStroke.join,
@@ -439,11 +391,11 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     ? [
                           {
                               ty: "fl" as const,
-                              c: groupSpan
-                                  ? { a: 0 as const, k: colorKeys[groupSpan.start].s }
+                              c: grouped
+                                  ? { a: 0 as const, k: colorKeys[groupShapeIndex].s }
                                   : { a: 1 as const, k: colorKeys.filter(({ t }) => !removeKeys.has(t)) },
-                              o: groupSpan
-                                  ? { a: 0 as const, k: opacityKeys[groupSpan.start].s[0] }
+                              o: grouped
+                                  ? { a: 0 as const, k: opacityKeys[groupShapeIndex].s[0] }
                                   : { a: 1 as const, k: opacityKeys.filter(({ t }) => !removeKeys.has(t)) },
                               r: 1,
                               nm: "Fill",
@@ -454,37 +406,119 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     : []),
             ];
             /**
-             * Creates eased transform keyframes between two endpoint values.
-             * @param span Group tween span.
-             * @param from Start values.
-             * @param to End values.
-             * @returns Two Lottie transform keyframes.
+             * Builds one transform property's keys across every G span of the slot.
+             * Adjacent spans share their endpoint key; a gap holds the previous pose until the next
+             * span's key. The JSFL rejected layers whose pose does not hold outside their spans.
+             * @param channel Endpoint values of one transform channel, by span and span index.
+             * @returns Lottie keyframes.
              */
-            const transformKeys = (span: NonNullable<typeof groupSpan>, from: number[], to: number[]) => [
-                {
-                    t: span.start,
-                    s: from,
-                    e: to,
-                    o: { x: 1 / 3, y: (1 + span.ease / 100) / 3 },
-                    i: { x: 2 / 3, y: (2 + span.ease / 100) / 3 },
-                },
-                { t: span.end, s: to },
-            ];
-            if (groupSpan) {
-                const { startTransform: from, endTransform: to } = groupSpan;
+            const transformKeys = (channel: (span: GroupSpan, index: number) => { from: number[]; to: number[] }) => {
+                const keys: LottieKey<number[]>[] = [];
+                for (const [index, span] of groupSpans.entries()) {
+                    const { from, to } = channel(span, index);
+                    const previous = keys.at(-1);
+                    if (previous && previous.e === undefined) {
+                        if (previous.t === span.start) {
+                            // Both spans key the same frame, so the layer has one pose there. The
+                            // adjacency check accepted this span's start pose as its value.
+                            previous.s = from;
+                            previous.e = to;
+                            previous.o = easeOut(span.ease);
+                            previous.i = easeIn(span.ease);
+                            keys.push({ t: span.end, s: to });
+                            continue;
+                        }
+                        // A held gap needs an explicit hold key: lottie-web takes a segment's end value
+                        // from the next keyframe's `s` (its `e` is only a fallback), so only `h` holds.
+                        previous.h = 1;
+                    }
+                    keys.push({ t: span.start, s: from, e: to, o: easeOut(span.ease), i: easeIn(span.ease) });
+                    keys.push({ t: span.end, s: to });
+                }
+                const first = keys[0];
+                if (first && first.t > 0) {
+                    // The JSFL verified the lead hold; an explicit key avoids relying on pre-first-key hold.
+                    keys.unshift({ t: 0, s: first.s, e: first.s, o: easeOut(0), i: easeIn(0) });
+                }
+                return keys;
+            };
+            if (grouped) {
+                // One group carries one pivot; the JSFL writes the same layer-wide fit to every span.
+                const anchor = groupSpans[0].anchor;
+                for (const span of groupSpans) {
+                    // shortcut: pivot equality within 1e-6 px covers the G row's decimal round-trip;
+                    // upgrade if the protocol ever rounds these numbers further.
+                    if (Math.abs(span.anchor.x - anchor.x) > 1e-6 || Math.abs(span.anchor.y - anchor.y) > 1e-6) {
+                        throw new Error(`Animate returned group spans with different pivots for Lottie slot ${slot}.`);
+                    }
+                }
+                // Unwrap once per span in frame order: each span continues the previous span's rotation
+                // rather than jumping to the same pose 360 degrees away. An exact half-turn join has two
+                // equally short representatives; both map to the same value here, and a whole turn shift
+                // renders the same angles, so the choice cannot add a turn.
+                const rotationBounds: { from: number[]; to: number[] }[] = [];
+                let previousRotation: number | undefined;
+                for (const span of groupSpans) {
+                    const total = span.endTransform.rotation - span.startTransform.rotation;
+                    const start =
+                        previousRotation === undefined
+                            ? span.startTransform.rotation
+                            : span.startTransform.rotation +
+                              360 * Math.round((previousRotation - span.startTransform.rotation) / 360);
+                    previousRotation = start + total;
+                    rotationBounds.push({ from: [start], to: [start + total] });
+                }
+                /**
+                 * Returns the allowed scale difference for one endpoint scale.
+                 * @param value Scale ratio at the shared frame.
+                 * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
+                 */
+                const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
+                for (let index = 1; index < groupSpans.length; index++) {
+                    const previous = groupSpans[index - 1];
+                    const next = groupSpans[index];
+                    if (previous.end !== next.start) {
+                        continue;
+                    }
+                    // Adjacent spans share one keyframe, so the layer has exactly one pose there. Collapse
+                    // the endpoint key only when both source poses agree within the group tolerances;
+                    // otherwise one transform cannot represent both and the row set is inconsistent.
+                    // The JSFL normally rejects this with group=adjacent; this check guards malformed
+                    // or stale rows.
+                    const rotationEnd = rotationBounds[index - 1].to[0];
+                    const rotationStart = rotationBounds[index].from[0];
+                    const agrees =
+                        Math.abs(previous.endTransform.x - next.startTransform.x) <= TWEEN_POSITION_TOLERANCE &&
+                        Math.abs(previous.endTransform.y - next.startTransform.y) <= TWEEN_POSITION_TOLERANCE &&
+                        Math.abs(previous.endTransform.scaleX - next.startTransform.scaleX) <=
+                            scaleTolerance(next.startTransform.scaleX) &&
+                        Math.abs(previous.endTransform.scaleY - next.startTransform.scaleY) <=
+                            scaleTolerance(next.startTransform.scaleY) &&
+                        Math.abs(rotationEnd - rotationStart) <= TWEEN_ROTATION_TOLERANCE;
+                    if (!agrees) {
+                        throw new Error(
+                            `Animate returned group spans that disagree at shared frame ${next.start} of Lottie slot ${slot}.`,
+                        );
+                    }
+                }
                 const transform: LottieAnimatedTransform = {
                     ty: "tr" as const,
-                    p: { a: 1, k: transformKeys(groupSpan, [from.x, from.y], [to.x, to.y]) },
-                    a: { a: 0, k: [groupSpan.anchor.x, groupSpan.anchor.y] },
+                    p: {
+                        a: 1,
+                        k: transformKeys((span) => ({
+                            from: [span.startTransform.x, span.startTransform.y],
+                            to: [span.endTransform.x, span.endTransform.y],
+                        })),
+                    },
+                    a: { a: 0, k: [anchor.x, anchor.y] },
                     s: {
                         a: 1,
-                        k: transformKeys(
-                            groupSpan,
-                            [from.scaleX * 100, from.scaleY * 100],
-                            [to.scaleX * 100, to.scaleY * 100],
-                        ),
+                        k: transformKeys((span) => ({
+                            from: [span.startTransform.scaleX * 100, span.startTransform.scaleY * 100],
+                            to: [span.endTransform.scaleX * 100, span.endTransform.scaleY * 100],
+                        })),
                     },
-                    r: { a: 1, k: transformKeys(groupSpan, [from.rotation], [to.rotation]) },
+                    r: { a: 1, k: transformKeys((_span, index) => rotationBounds[index]) },
                     o: { a: 0, k: 100 },
                     sk: { a: 0, k: 0 },
                     sa: { a: 0, k: 0 },
@@ -506,7 +540,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                     s: { a: 0, k: [100, 100, 100] },
                 },
                 ao: 0,
-                shapes: groupSpan
+                shapes: grouped
                     ? [
                           {
                               ty: "gr",

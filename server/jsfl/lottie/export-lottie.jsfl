@@ -46,8 +46,14 @@
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
-    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, groupSlotCounts = {}, stageSlots = {};
+    var easeSpans = [], groupSpans = [], groupStarts = {}, groupSuppress = {}, groupSlots = {}, stageSlots = {};
     var GROUP_POSITION_TOLERANCE = 0.5, GROUP_SCALE_TOLERANCE = 0.01, GROUP_ROTATION_TOLERANCE = 1;
+    // Group channels with their documented tolerances: position px, scale percent, rotation degrees.
+    var GROUP_CHANNELS = [
+        ["position", GROUP_POSITION_TOLERANCE],
+        ["scale", GROUP_SCALE_TOLERANCE * 100],
+        ["rotation", GROUP_ROTATION_TOLERANCE]
+    ];
     /**
      * Reads the transform of a sole, static symbol on an axis-aligned Classic span.
      * @param frame Converted or endpoint frame.
@@ -107,7 +113,22 @@
         return ((value % 360) + 360) % 360;
     }
     /**
-     * Checks group interpolation against converted per-frame matrices.
+     * Measures a transform against an expected transform on the group channels.
+     * @param actual Decomposed frame transform.
+     * @param expected Decomposed expected transform; its `tx`/`ty` are ignored.
+     * @param positionError Position error in pixels (matrix translation or pivot world position).
+     * @returns Position error, scale error in percent, and rotation error in degrees.
+     */
+    function groupChannelErrors(actual, expected, positionError) {
+        return {
+            position: positionError,
+            scale: Math.max(Math.abs(actual.sx - expected.sx) / Math.abs(actual.sx) * 100,
+                Math.abs(actual.sy - expected.sy) / Math.abs(actual.sy) * 100),
+            rotation: Math.abs(positiveModulo(actual.rotation - expected.rotation + 180) - 180)
+        };
+    }
+    /**
+     * Reads a rotating span's endpoint transforms and unwrapped rotation.
      * @param frames Converted layer frames.
      * @param start First span frame.
      * @param end Terminal keyframe.
@@ -115,10 +136,10 @@
      * @param customEase Whether the span uses unsupported ease settings.
      * @param total Unwrapped endpoint rotation delta from the span's rotate mode and turn count;
      *     the caller only passes it when its magnitude exceeds 0.001, so a non-rotating span
-     *     never reaches this function (the old `classic` early return now lives in the caller).
-     * @returns Fallback reason or the endpoint transforms.
+     *     never reaches this function.
+     * @returns Fallback reason or the start and end transforms.
      */
-    function groupFallback(frames, start, end, ease, customEase, total) {
+    function groupSpanEndpoints(frames, start, end, ease, customEase, total) {
         if (customEase || !isFinite(ease) || Math.abs(ease) > 100) return "unsupported-ease";
         var endpoints = [];
         for (var endpointFrame = start; endpointFrame <= end; endpointFrame += end - start) {
@@ -128,31 +149,39 @@
         }
         if (!endpoints[0] || !endpoints[1]) return "skew";
         endpoints[1].rotation = endpoints[0].rotation + total;
-        var fallback = null;
-        var maxima = { position: { error: 0 }, scale: { error: 0 }, rotation: { error: 0 } };
-        var matrices = [];
+        return endpoints;
+    }
+    /**
+     * Solves the pivot shared by every group candidate of one stage layer.
+     * Each span fitted alone absorbs its own residuals into a different pivot (2026-11-20 run:
+     * two halves of one rotation differed by 0.86 px), so one layer-wide fit is required.
+     * @param frames Converted layer frames.
+     * @param candidates Group spans with validated endpoints.
+     * @returns Shared anchor, or a fallback with detail.
+     */
+    function groupJointAnchor(frames, candidates) {
         var xx = 0, xy = 0, yy = 0, xv = 0, yv = 0;
-        for (var fitFrame = start + 1; fitFrame < end; fitFrame++) {
-            var fitElement = frames[fitFrame] && frames[fitFrame].elements.length === 1 && frames[fitFrame].elements[0];
-            var fit = fitElement && groupTransform(fitElement.matrix);
-            if (!fit) return "skew";
-            var fitT = (fitFrame - start) / (end - start), fitEased = fitT + ease / 100 * fitT * (1 - fitT);
-            var fitFirst = endpoints[0], fitLast = endpoints[1];
-            var ax = fitElement.matrix.a - (1 - fitEased) * frames[start].elements[0].matrix.a -
-                fitEased * frames[end].elements[0].matrix.a;
-            var ac = fitElement.matrix.c - (1 - fitEased) * frames[start].elements[0].matrix.c -
-                fitEased * frames[end].elements[0].matrix.c;
-            var ab = fitElement.matrix.b - (1 - fitEased) * frames[start].elements[0].matrix.b -
-                fitEased * frames[end].elements[0].matrix.b;
-            var ad = fitElement.matrix.d - (1 - fitEased) * frames[start].elements[0].matrix.d -
-                fitEased * frames[end].elements[0].matrix.d;
-            var bx = (1 - fitEased) * fitFirst.tx + fitEased * fitLast.tx - fit.tx;
-            var by = (1 - fitEased) * fitFirst.ty + fitEased * fitLast.ty - fit.ty;
-            xx += ax * ax + ab * ab;
-            xy += ax * ac + ab * ad;
-            yy += ac * ac + ad * ad;
-            xv += ax * bx + ab * by;
-            yv += ac * bx + ad * by;
+        for (var index = 0; index < candidates.length; index++) {
+            var candidate = candidates[index];
+            var start = candidate.start, end = candidate.end, ease = candidate.ease;
+            var firstMatrix = frames[start].elements[0].matrix, lastMatrix = frames[end].elements[0].matrix;
+            for (var fitFrame = start + 1; fitFrame < end; fitFrame++) {
+                var fitElement = frames[fitFrame] && frames[fitFrame].elements.length === 1 && frames[fitFrame].elements[0];
+                var fit = fitElement && groupTransform(fitElement.matrix);
+                if (!fit) return { reason: "skew" };
+                var fitT = (fitFrame - start) / (end - start), fitEased = fitT + ease / 100 * fitT * (1 - fitT);
+                var ax = fitElement.matrix.a - (1 - fitEased) * firstMatrix.a - fitEased * lastMatrix.a;
+                var ac = fitElement.matrix.c - (1 - fitEased) * firstMatrix.c - fitEased * lastMatrix.c;
+                var ab = fitElement.matrix.b - (1 - fitEased) * firstMatrix.b - fitEased * lastMatrix.b;
+                var ad = fitElement.matrix.d - (1 - fitEased) * firstMatrix.d - fitEased * lastMatrix.d;
+                var bx = (1 - fitEased) * candidate.first.tx + fitEased * candidate.last.tx - fit.tx;
+                var by = (1 - fitEased) * candidate.first.ty + fitEased * candidate.last.ty - fit.ty;
+                xx += ax * ax + ab * ab;
+                xy += ax * ac + ab * ad;
+                yy += ac * ac + ad * ad;
+                xv += ax * bx + ab * by;
+                yv += ac * bx + ad * by;
+            }
         }
         var determinant = xx * yy - xy * xy;
         if (!isFinite(determinant) || Math.abs(determinant) < 0.000000000001 * Math.max(1, xx * yy)) {
@@ -163,6 +192,22 @@
         if (!isFinite(anchorX) || !isFinite(anchorY)) {
             return { reason: "group-out-of-tolerance", detail: "channels=position:degenerate-pivot" };
         }
+        return { x: anchorX, y: anchorY };
+    }
+    /**
+     * Verifies one span against the layer's shared pivot and stores its endpoint world positions.
+     * @param frames Converted layer frames.
+     * @param candidate Group span with validated endpoints.
+     * @param anchorX Shared pivot x.
+     * @param anchorY Shared pivot y.
+     * @returns Fallback with detail, or null when the span fits.
+     */
+    function groupVerifySpan(frames, candidate, anchorX, anchorY) {
+        var start = candidate.start, end = candidate.end, ease = candidate.ease;
+        var first = candidate.first, last = candidate.last, total = last.rotation - first.rotation;
+        var fallback = null;
+        var maxima = { position: { error: 0 }, scale: { error: 0 }, rotation: { error: 0 } };
+        var matrices = [];
         var firstMatrix = frames[start].elements[0].matrix, lastMatrix = frames[end].elements[0].matrix;
         var firstWorld = { x: firstMatrix.tx + firstMatrix.a * anchorX + firstMatrix.c * anchorY,
             y: firstMatrix.ty + firstMatrix.b * anchorX + firstMatrix.d * anchorY };
@@ -177,28 +222,19 @@
             var t = (sample - start) / (end - start), eased = t + ease / 100 * t * (1 - t);
             var tx = firstWorld.x + eased * (lastWorld.x - firstWorld.x);
             var ty = firstWorld.y + eased * (lastWorld.y - firstWorld.y);
-            var rotation = endpoints[0].rotation + eased * total;
-            var sx = endpoints[0].sx + eased * (endpoints[1].sx - endpoints[0].sx);
-            var sy = endpoints[0].sy + eased * (endpoints[1].sy - endpoints[0].sy);
+            var rotation = first.rotation + eased * total;
+            var sx = first.sx + eased * (last.sx - first.sx);
+            var sy = first.sy + eased * (last.sy - first.sy);
             var positionActual = { tx: element.matrix.tx + element.matrix.a * anchorX + element.matrix.c * anchorY,
                 ty: element.matrix.ty + element.matrix.b * anchorX + element.matrix.d * anchorY };
-            var errors = {
-                position: Math.sqrt(Math.pow(tx - positionActual.tx, 2) + Math.pow(ty - positionActual.ty, 2)),
-                scale: Math.max(Math.abs(actual.sx - sx) / Math.abs(actual.sx) * 100,
-                    Math.abs(actual.sy - sy) / Math.abs(actual.sy) * 100),
-                // Compared mod 360, so a >180-degree change between frames, or a span with no mid
-                // frames, cannot confirm direction or turn count; those rest on the probed formulas
-                // in docs/animate-quirks.md.
-                rotation: Math.abs(positiveModulo(actual.rotation - rotation + 180) - 180)
-            };
+            // Rotation is compared mod 360, so a >180-degree change between frames, or a span with
+            // no mid frames, cannot confirm direction or turn count; those rest on the probed
+            // formulas in docs/animate-quirks.md.
+            var errors = groupChannelErrors(actual, { rotation: rotation, sx: sx, sy: sy },
+                Math.sqrt(Math.pow(tx - positionActual.tx, 2) + Math.pow(ty - positionActual.ty, 2)));
             var candidates = { tx: tx, ty: ty, rotation: rotation, sx: sx, sy: sy };
-            var channels = [
-                ["position", GROUP_POSITION_TOLERANCE],
-                ["scale", GROUP_SCALE_TOLERANCE * 100],
-                ["rotation", GROUP_ROTATION_TOLERANCE]
-            ];
-            for (var channelIndex = 0; channelIndex < channels.length; channelIndex++) {
-                var channel = channels[channelIndex][0], tolerance = channels[channelIndex][1];
+            for (var channelIndex = 0; channelIndex < GROUP_CHANNELS.length; channelIndex++) {
+                var channel = GROUP_CHANNELS[channelIndex][0], tolerance = GROUP_CHANNELS[channelIndex][1];
                 if (errors[channel] > maxima[channel].error) {
                     maxima[channel] = { error: errors[channel], frame: sample, candidate: candidates,
                         actual: channel === "position" ? positionActual : actual };
@@ -212,8 +248,8 @@
             var detailFrames = {};
             for (var name in maxima) {
                 var tolerance;
-                for (var channelIndex = 0; channelIndex < channels.length; channelIndex++) {
-                    if (channels[channelIndex][0] === name) tolerance = channels[channelIndex][1];
+                for (var channelIndex = 0; channelIndex < GROUP_CHANNELS.length; channelIndex++) {
+                    if (GROUP_CHANNELS[channelIndex][0] === name) tolerance = GROUP_CHANNELS[channelIndex][1];
                 }
                 if (maxima[name].error > tolerance) {
                     var peak = maxima[name];
@@ -234,18 +270,148 @@
                 if (detailFrames[matrices[matrixIndex].frame]) frameDetails.push(matrices[matrixIndex].value);
             }
             return { reason: "group-out-of-tolerance", detail: detail + ";ease=" + ease +
-                ";start=" + endpoints[0].tx + "," + endpoints[0].ty + "," + endpoints[0].rotation + "," +
-                endpoints[0].sx + "," + endpoints[0].sy + ";end=" + endpoints[1].tx + "," +
-                endpoints[1].ty + "," + endpoints[1].rotation + "," + endpoints[1].sx + "," +
-                endpoints[1].sy + ";frames=" + frameDetails.join(";") };
+                ";start=" + first.tx + "," + first.ty + "," + first.rotation + "," +
+                first.sx + "," + first.sy + ";end=" + last.tx + "," +
+                last.ty + "," + last.rotation + "," + last.sx + "," +
+                last.sy + ";frames=" + frameDetails.join(";") };
         }
-        endpoints[0].anchorX = anchorX;
-        endpoints[0].anchorY = anchorY;
-        endpoints[0].worldX = firstWorld.x;
-        endpoints[0].worldY = firstWorld.y;
-        endpoints[1].worldX = lastWorld.x;
-        endpoints[1].worldY = lastWorld.y;
-        return endpoints;
+        first.worldX = firstWorld.x;
+        first.worldY = firstWorld.y;
+        last.worldX = lastWorld.x;
+        last.worldY = lastWorld.y;
+        return null;
+    }
+    /**
+     * Checks that two adjacent spans share one endpoint pose.
+     * The converter collapses their shared key only when both G-row endpoints agree within the group
+     * tolerances; position is the endpoint translation, scale is 1 % of at least 1, and rotation is
+     * the shortest unwrapped difference (a whole-turn shift is the same pose). The check runs before
+     * the pivot fit so a changed shared-frame read cannot hide inside a fit failure.
+     * @param previous Earlier span.
+     * @param next Following span starting at previous.end.
+     * @returns True when the shared frame agrees.
+     */
+    function adjacentSpansAgree(previous, next) {
+        if (Math.abs(previous.last.tx - next.first.tx) > GROUP_POSITION_TOLERANCE ||
+            Math.abs(previous.last.ty - next.first.ty) > GROUP_POSITION_TOLERANCE) return false;
+        if (Math.abs(previous.last.sx - next.first.sx) > GROUP_SCALE_TOLERANCE * Math.max(1, Math.abs(next.first.sx)) ||
+            Math.abs(previous.last.sy - next.first.sy) > GROUP_SCALE_TOLERANCE * Math.max(1, Math.abs(next.first.sy))) return false;
+        return Math.abs(positiveModulo(previous.last.rotation - next.first.rotation + 180) - 180) <= GROUP_ROTATION_TOLERANCE;
+    }
+    /**
+     * Tells whether a frame range holds one single-symbol pose.
+     * Held frames repeat one keyframe, so a difference beyond the group tolerances means the pose
+     * changed; a color effect is rejected because extraction would flatten it.
+     * @param frames Converted stage-layer frames.
+     * @param first First frame index (inclusive).
+     * @param last Last frame index (inclusive).
+     * @param expected Decomposed transform the frames must keep.
+     * @param itemName Library item name the frames must keep.
+     * @returns -1 when the pose holds, else the first frame that differs.
+     */
+    function holdsPose(frames, first, last, expected, itemName) {
+        for (var frameIndex = first; frameIndex <= last; frameIndex++) {
+            var frame = frames[frameIndex];
+            var element = frame && frame.elements.length === 1 && frame.elements[0];
+            var item = element && element.libraryItem;
+            if (!item || item.name !== itemName || !item.timeline || item.timeline.frameCount !== 1) return frameIndex;
+            if (element.colorMode && element.colorMode !== "none") return frameIndex;
+            var actual = groupTransform(element.matrix);
+            if (!actual) return frameIndex;
+            // A held frame differing within the group tolerances is still rendered within tolerance.
+            var errors = groupChannelErrors(actual, expected,
+                Math.sqrt(Math.pow(actual.tx - expected.tx, 2) + Math.pow(actual.ty - expected.ty, 2)));
+            for (var channelIndex = 0; channelIndex < GROUP_CHANNELS.length; channelIndex++) {
+                if (errors[GROUP_CHANNELS[channelIndex][0]] > GROUP_CHANNELS[channelIndex][1]) return frameIndex;
+            }
+        }
+        return -1;
+    }
+    /**
+     * Commits one stage layer's candidate group spans when they can share one Lottie group.
+     * A group holds one static symbol and one pivot, so every tween on the layer must be a
+     * candidate, the pivot is fitted across the whole layer, and the pose must hold on every
+     * exported frame outside the spans. Frames outside the spans are suppressed so the layer
+     * emits one local shape row.
+     * @param layerFrames Converted stage-layer frames.
+     * @param layerIndex Zero-based stage layer index.
+     * @param candidates Group spans that passed the per-span check, in frame order.
+     * @param tweenCount Tween spans intersecting the export range on this layer.
+     * @param from First exported frame index.
+     * @param to Last exported frame index.
+     * @returns Null when committed, else the bake reason (with a detail when it is a fit failure).
+     */
+    function commitGroupSpans(layerFrames, layerIndex, candidates, tweenCount, from, to) {
+        // One Lottie layer carries either a group transform or baked path keys, never both.
+        if (candidates.length !== tweenCount) return "classic;group=span-count:" + candidates.length + "/" + tweenCount;
+        var itemName = candidates[0].item;
+        for (var index = 0; index < candidates.length; index++) {
+            var candidate = candidates[index];
+            if (candidate.item !== itemName) return "classic;group=item";
+            var holdFrom = index === 0 ? from : candidates[index - 1].end;
+            if (holdFrom <= candidate.start - 1) {
+                var holdFrame = holdsPose(layerFrames, holdFrom, candidate.start - 1,
+                    index === 0 ? candidate.first : candidates[index - 1].last, itemName);
+                if (holdFrame >= 0) {
+                    return "classic;group=hold:" + (index === 0 ? "lead" : "gap") + "@" + (holdFrame + 1);
+                }
+            }
+        }
+        var lastSpan = candidates[candidates.length - 1];
+        if (lastSpan.end <= to) {
+            var tailFrame = holdsPose(layerFrames, lastSpan.end, to, lastSpan.last, itemName);
+            if (tailFrame >= 0) return "classic;group=hold:tail@" + (tailFrame + 1);
+        }
+        // Adjacent spans share one keyframe; the converter collapses that key only when both
+        // endpoint poses agree. Reject the layer before the pivot fit so the wire rows cannot disagree.
+        for (var adjacentIndex = 1; adjacentIndex < candidates.length; adjacentIndex++) {
+            var previousSpan = candidates[adjacentIndex - 1], nextSpan = candidates[adjacentIndex];
+            if (previousSpan.end === nextSpan.start && !adjacentSpansAgree(previousSpan, nextSpan)) {
+                return "classic;group=adjacent";
+            }
+        }
+        var anchor = groupJointAnchor(layerFrames, candidates);
+        if (anchor.reason) return anchor;
+        for (var verifyIndex = 0; verifyIndex < candidates.length; verifyIndex++) {
+            var failure = groupVerifySpan(layerFrames, candidates[verifyIndex], anchor.x, anchor.y);
+            if (failure) return failure;
+        }
+        for (var commitIndex = 0; commitIndex < candidates.length; commitIndex++) {
+            var span = candidates[commitIndex];
+            span.anchorX = anchor.x;
+            span.anchorY = anchor.y;
+            span.readFrame = from;
+            groupSpans.push(span);
+        }
+        groupStarts[bakeKey("", layerIndex, from)] = true;
+        for (var suppressFrame = from + 1; suppressFrame <= to; suppressFrame++) {
+            groupSuppress[bakeKey("", layerIndex, suppressFrame)] = true;
+        }
+        return null;
+    }
+    /**
+     * Turns a committed group layer back into baked output after extraction proved it unsafe.
+     * The caller re-runs extraction so the layer reads world coordinates at every frame.
+     * @param layerIndex Zero-based stage layer index.
+     * @param detail Detail token for the classic diagnostic (`slot-drift` or `slot-geometry`).
+     * @returns Nothing.
+     */
+    function cancelGroupLayer(layerIndex, detail) {
+        var reason = "classic;group=" + detail;
+        for (var groupIndex = groupSpans.length - 1; groupIndex >= 0; groupIndex--) {
+            var span = groupSpans[groupIndex];
+            if (span.layer !== layerIndex) continue;
+            for (var spanFrame = span.start; spanFrame < span.end; spanFrame++) {
+                bakeResults[bakeKey("", layerIndex, spanFrame)] = reason;
+            }
+            groupSpans.splice(groupIndex, 1);
+        }
+        for (var frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++) {
+            delete groupStarts[bakeKey("", layerIndex, frameIndex)];
+            delete groupSuppress[bakeKey("", layerIndex, frameIndex)];
+        }
+        // A canceled layer's slot record is rebuilt by the re-run.
+        delete groupSlots[layerIndex];
     }
     /**
      * Builds the lookup key for one baked frame.
@@ -407,6 +573,7 @@
             var spanLayerInfo = spanTimeline.layers[spanLayer];
             if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
             var spanIndex = 0;
+            var layerGroups = [], layerTweens = 0;
             while (spanIndex < spanLayerInfo.frames.length) {
                 var spanFrame = spanLayerInfo.frames[spanIndex];
                 var readLength = Number(spanFrame && spanFrame.duration);
@@ -416,6 +583,8 @@
                 spanIndex += spanLength;
                 var type = spanFrame && spanFrame.tweenType;
                 var kind = type === "motion" ? "classic" : type === "shape" ? "shape" : null;
+                // Any tween intersecting the range blocks grouping this layer unless it is a candidate.
+                if (type && type !== "none" && spanStart <= to && spanIndex > from) layerTweens++;
                 // An unreadable duration leaves the span's extent unknown, so it is not baked.
                 if (!kind || !validLength || spanFrame.startFrame !== spanStart ||
                     spanStart > to || spanIndex - 1 < from ||
@@ -437,7 +606,7 @@
                     }
                 }
                 if (result === "classic" && !scope && (customEase || typeof ease === "number") &&
-                    spanStart >= from && spanIndex <= to && spanIndex - spanStart > 1) {
+                    spanStart >= from && spanIndex - spanStart > 1) {
                     var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
                     var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
                     var endpoints = startEl && endEl;
@@ -459,6 +628,8 @@
                     var knownMode = rotateMode === "auto" || rotateMode === "clockwise" || rotateMode === "counter-clockwise";
                     var eligible = knownMode && turnsValid && (rotateMode !== "auto" || turns === 0);
                     var total = null;
+                    // shortcut: a whole turn count large enough to lose float precision in the fit
+                    // (probed: 65535 turns) exceeds tolerance and bakes; an exact modular fit needs a probe.
                     if (eligible && endpoints) {
                         total = rotateMode === "auto" ? positiveModulo(rawDelta + 180) - 180
                             : rotateMode === "clockwise" ? positiveModulo(rawDelta) + 360 * turns
@@ -468,18 +639,14 @@
                     // endpoints actually rotate; a translate/scale-only span keeps it.
                     if (endpoints && !eligible && Math.abs(rawDelta) > 0.001) result = "rotation-mode";
                     else if (total !== null && Math.abs(total) > 0.001) {
-                        var groupResult = groupFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase, total);
+                        var groupResult = groupSpanEndpoints(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase, total);
                         if (groupResult instanceof Array) {
                             result = "group";
-                            groupSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex,
+                            layerGroups.push({ layer: spanLayer, start: spanStart, end: spanIndex,
                                 ease: ease, first: groupResult[0], last: groupResult[1],
-                                anchorX: groupResult[0].anchorX, anchorY: groupResult[0].anchorY });
-                            groupStarts[bakeKey("", spanLayer, spanStart)] = true;
-                            for (var suppressFrame = spanStart; suppressFrame <= spanIndex; suppressFrame++) {
-                                groupSuppress[bakeKey("", spanLayer, suppressFrame)] = true;
-                            }
+                                item: startEl.libraryItem.name });
                         } else result = groupResult;
-                    } else {
+                    } else if (spanIndex <= to) {
                         var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
                         if (fallback) result = fallback;
                         else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
@@ -487,6 +654,19 @@
                 }
                 for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
                     bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
+                }
+            }
+            if (layerGroups.length) {
+                var groupFailure = commitGroupSpans(spanLayerInfo.frames, spanLayer, layerGroups,
+                    layerTweens, from, to);
+                // Candidate spans bake if they cannot share one group transform.
+                if (groupFailure) {
+                    for (var groupIndex = 0; groupIndex < layerGroups.length; groupIndex++) {
+                        for (var groupFrame = layerGroups[groupIndex].start;
+                            groupFrame < layerGroups[groupIndex].end; groupFrame++) {
+                            bakeResults[bakeKey(scope, spanLayer, groupFrame)] = groupFailure;
+                        }
+                    }
                 }
             }
         }
@@ -633,13 +813,15 @@
     function skipTweenFrame(frame, key, frameIndex, layerName) {
         var result = bakeResults[key];
         if (result && typeof result === "object") {
-            diag(frameIndex, layerName, "tween-baked", result.reason + ";" + result.detail);
+            diag(frameIndex, layerName, "tween-baked", result.detail ? result.reason + ";" + result.detail : result.reason);
             return false;
         }
         if (result === "group") return false;
-        if (result === "classic" || result === "shape" || result === "unsupported-ease" ||
-            result === "ease-out-of-tolerance" || result === "rotation-mode" ||
-            result === "skew" || result === "group-out-of-tolerance") {
+        // Some reasons carry a layer-scoped ";detail" suffix (e.g. classic;group=hold:gap@6, one-based).
+        var token = typeof result === "string" ? result.split(";")[0] : result;
+        if (token === "classic" || token === "shape" || token === "unsupported-ease" ||
+            token === "ease-out-of-tolerance" || token === "rotation-mode" ||
+            token === "skew" || token === "group-out-of-tolerance") {
             diag(frameIndex, layerName, "tween-baked", result);
         } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
             // Motion conversion left property keys and a stale matrix in the Animate probe.
@@ -755,6 +937,9 @@
                     if (isMask) {
                         diag(parentFrame, layerName, "mask");
                     } else if (child.elementType === "instance" && child.instanceType === "symbol") {
+                        // A group holds one local shape; a nested instance would be composed to world
+                        // coordinates. Reject the local read so the group candidate bakes instead.
+                        if (localOnly) return [];
                         var childElapsed = innerFrame - Number(frame.startFrame || 0);
                         var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix);
                         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
@@ -813,112 +998,145 @@
             return [];
         }
     }
+    var metaRowCount = output.length;
+    var groupRetries = 0;
+    var framesExtracted = false;
     try {
-        for (var frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++) {
-            if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
-                throw new Error("The active document changed during Lottie export.");
-            }
-            timeline.currentFrame = frameIndex;
-            var shapes = [];
-            for (layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-                var layer = timeline.layers[layerIndex];
-                var layerName = String(layer.name || "Layer " + layerIndex);
-                var layerFrame = layer.frames[frameIndex];
-                var elements = layerFrame ? layerFrame.elements : null;
-                if (layerFrame && layerFrame.startFrame === frameIndex && /\S/.test(String(layerFrame.actionScript || ""))) {
-                    diag(frameIndex, layerName, "frame-script");
-                }
-                if (!elements) {
-                    continue;
-                }
-                var isMask = layer.layerType === "mask" || layer.layerType === "masked";
-                var bakeResult = bakeResults[bakeKey("", layerIndex, frameIndex)];
-                if (groupSuppress[bakeKey("", layerIndex, frameIndex)] &&
-                    !groupStarts[bakeKey("", layerIndex, frameIndex)]) {
-                    // Keep later layers' shape slots stable: placeholders replace the span's start-frame shapes.
-                    // Relies on ascending frameIndex so the span's start frame already recorded groupSlotCounts.
-                    // bakeSpans only groups stage spans (!scope) lying wholly inside the export range, so the
-                    // start frame is always visited first and the per-stage-layer count always exists.
-                    if (groupSlotCounts[layerIndex] === undefined) {
-                        throw new Error("A grouped span's start frame was not read before its later frames.");
+        // A grouped layer suppresses its frames, so a moved or unusable slot re-runs extraction
+        // with that layer baked instead of silently dropping its shapes.
+        while (!framesExtracted) {
+            output.length = metaRowCount;
+            stageSlots = {};
+            groupSlots = {};
+            try {
+                for (var frameIndex = firstFrame; frameIndex <= lastFrame; frameIndex++) {
+                    if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
+                        throw new Error("The active document changed during Lottie export.");
                     }
-                    for (var holdIndex = 0; holdIndex < groupSlotCounts[layerIndex]; holdIndex++) {
-                        shapes.push({ shape: null, layerName: layerName, rectangle: { skip: true } });
-                    }
-                    continue;
-                }
-                var shapesBefore = shapes.length;
-                if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
-                for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
-                    var element = elements[elementIndex];
-                    if (isMask) {
-                        diag(frameIndex, layerName, "mask");
-                    } else if (element.elementType === "instance" && element.instanceType === "symbol") {
-                        var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-                        var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null,
-                            !!groupStarts[bakeKey("", layerIndex, frameIndex)]);
-                        if (elements.length === 1 && expanded.length === 1 && !expanded[0].rectangle.paths &&
-                            !expanded[0].rectangle.stroke) {
-                            stageSlots[bakeKey("", layerIndex, frameIndex)] = shapes.length;
+                    timeline.currentFrame = frameIndex;
+                    var shapes = [];
+                    for (layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+                        var layer = timeline.layers[layerIndex];
+                        var layerName = String(layer.name || "Layer " + layerIndex);
+                        var layerFrame = layer.frames[frameIndex];
+                        var elements = layerFrame ? layerFrame.elements : null;
+                        if (layerFrame && layerFrame.startFrame === frameIndex && /\S/.test(String(layerFrame.actionScript || ""))) {
+                            diag(frameIndex, layerName, "frame-script");
                         }
-                        for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
-                            shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
-                                rectangle: expanded[expandedIndex].rectangle });
+                        if (!elements) {
+                            continue;
                         }
-                    } else if (isRawShape(element)) {
-                        shapes.push({
-                            shape: element.contours ? element : element.shape,
-                            layerName: layerName
-                        });
-                    } else {
-                        diag(frameIndex, layerName, elementKind(element));
+                        var isMask = layer.layerType === "mask" || layer.layerType === "masked";
+                        var bakeResult = bakeResults[bakeKey("", layerIndex, frameIndex)];
+                        if (groupSuppress[bakeKey("", layerIndex, frameIndex)] &&
+                            !groupStarts[bakeKey("", layerIndex, frameIndex)]) {
+                            // Keep later layers' shape slots stable: placeholders replace a grouped layer's shapes.
+                            // groupSlots is set while reading the group's first exported frame, which always
+                            // precedes the suppressed frames; an unusable slot cancels the group there.
+                            // A preceding layer's shape count changed: placeholders would land on another
+                            // layer's slot, so cancel the group and bake this layer instead.
+                            if (shapes.length !== groupSlots[layerIndex]) {
+                                throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-drift" };
+                            }
+                            // The grouped layer contributes exactly one shape at every frame.
+                            shapes.push({ shape: null, layerName: layerName, rectangle: { skip: true } });
+                            continue;
+                        }
+                        if (!isMask && skipTweenFrame(layerFrame, bakeKey("", layerIndex, frameIndex), frameIndex, layerName)) continue;
+                        for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                            var element = elements[elementIndex];
+                            if (isMask) {
+                                diag(frameIndex, layerName, "mask");
+                            } else if (element.elementType === "instance" && element.instanceType === "symbol") {
+                                var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
+                                var expanded = readSymbol(element, frameIndex, elapsedFrame, layerName, null,
+                                    !!groupStarts[bakeKey("", layerIndex, frameIndex)]);
+                                if (elements.length === 1 && expanded.length === 1 && !expanded[0].rectangle.paths &&
+                                    !expanded[0].rectangle.stroke) {
+                                    stageSlots[bakeKey("", layerIndex, frameIndex)] = shapes.length;
+                                }
+                                for (var expandedIndex = 0; expandedIndex < expanded.length; expandedIndex++) {
+                                    shapes.push({ shape: null, layerName: expanded[expandedIndex].layerName,
+                                        rectangle: expanded[expandedIndex].rectangle });
+                                }
+                            } else if (isRawShape(element)) {
+                                shapes.push({
+                                    shape: element.contours ? element : element.shape,
+                                    layerName: layerName
+                                });
+                            } else {
+                                diag(frameIndex, layerName, elementKind(element));
+                            }
+                        }
+                        if (groupStarts[bakeKey("", layerIndex, frameIndex)]) {
+                            var groupSlot = stageSlots[bakeKey("", layerIndex, frameIndex)];
+                            // Stroked, open or multiple-path symbols have no group slot; suppressing their
+                            // frames would emit no G row and drop the whole layer.
+                            if (groupSlot === undefined) {
+                                throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+                            }
+                            // The slot gate above admits exactly one element with one shape, so the
+                            // suppressed frames need exactly one placeholder.
+                            groupSlots[layerIndex] = groupSlot;
+                        }
+                    }
+                    for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
+                        var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);
+                        if (rectangle.kind) {
+                            diag(frameIndex, shapes[shapeIndex].layerName, rectangle.kind);
+                        } else if (rectangle.skip) {
+                            continue;
+                        } else {
+                            var outputPaths = rectangle.paths || [rectangle];
+                            for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
+                                var outputPath = outputPaths[outputPathIndex];
+                                var pointValues = [];
+                                for (var vertexIndex = 0; vertexIndex < outputPath.points.length; vertexIndex++) {
+                                    pointValues.push(outputPath.points[vertexIndex].join(","));
+                                }
+                                // Field order is defined by server/src/tools/lottie/protocol.ts.
+                                output.push(
+                                    "S|" +
+                                        frameIndex +
+                                        "|" +
+                                        shapeIndex +
+                                        "|" +
+                                        encodeURIComponent(shapes[shapeIndex].layerName) +
+                                        "|" +
+                                        (outputPath.fill || "") +
+                                        "|" +
+                                        (outputPath.closed ? outputPath.orientation : "open") +
+                                        "|" +
+                                        pointValues.join(";") +
+                                        "|" +
+                                        (outputPath.stroke ? outputPath.stroke.color : "") +
+                                        "|" +
+                                        (outputPath.stroke ? outputPath.stroke.thickness : "") +
+                                        "|" +
+                                        (outputPath.stroke ? outputPath.stroke.capType : "") +
+                                        "|" +
+                                        (outputPath.stroke ? outputPath.stroke.joinType : "") +
+                                        "|" +
+                                        (outputPath.stroke ? outputPath.stroke.miterLimit : "") +
+                                        "|" +
+                                        outputPathIndex
+                                );
+                            }
+                        }
                     }
                 }
-                if (groupStarts[bakeKey("", layerIndex, frameIndex)]) groupSlotCounts[layerIndex] = shapes.length - shapesBefore;
-            }
-            for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
-                var rectangle = shapes[shapeIndex].rectangle || readRectangle(shapes[shapeIndex].shape);
-                if (rectangle.kind) {
-                    diag(frameIndex, shapes[shapeIndex].layerName, rectangle.kind);
-                } else if (rectangle.skip) {
-                    continue;
-                } else {
-                    var outputPaths = rectangle.paths || [rectangle];
-                    for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
-                        var outputPath = outputPaths[outputPathIndex];
-                        var pointValues = [];
-                        for (var vertexIndex = 0; vertexIndex < outputPath.points.length; vertexIndex++) {
-                            pointValues.push(outputPath.points[vertexIndex].join(","));
-                        }
-                        // Field order is defined by server/src/tools/lottie/protocol.ts.
-                        output.push(
-                            "S|" +
-                                frameIndex +
-                                "|" +
-                                shapeIndex +
-                                "|" +
-                                encodeURIComponent(shapes[shapeIndex].layerName) +
-                                "|" +
-                                (outputPath.fill || "") +
-                                "|" +
-                                (outputPath.closed ? outputPath.orientation : "open") +
-                                "|" +
-                                pointValues.join(";") +
-                                "|" +
-                                (outputPath.stroke ? outputPath.stroke.color : "") +
-                                "|" +
-                                (outputPath.stroke ? outputPath.stroke.thickness : "") +
-                                "|" +
-                                (outputPath.stroke ? outputPath.stroke.capType : "") +
-                                "|" +
-                                (outputPath.stroke ? outputPath.stroke.joinType : "") +
-                                "|" +
-                                (outputPath.stroke ? outputPath.stroke.miterLimit : "") +
-                                "|" +
-                                outputPathIndex
-                        );
-                    }
+                framesExtracted = true;
+            } catch (slotError) {
+                if (!slotError || slotError.exportKind !== "group-slot") {
+                    throw slotError;
                 }
+                groupRetries++;
+                if (groupRetries > timeline.layers.length) {
+                    throw new Error("Lottie export could not bake a grouped layer after " + groupRetries +
+                        " slot retries (layer " + (slotError.layer + 1) + ", " + slotError.detail +
+                        "); the slot did not stabilize.");
+                }
+                cancelGroupLayer(slotError.layer, slotError.detail);
             }
         }
         for (var easeIndex = 0; easeIndex < easeSpans.length; easeIndex++) {
@@ -931,8 +1149,8 @@
             if (stable) output.push("E|" + span.start + "|" + span.end + "|" + slot + "|" + span.ease);
         }
         for (var groupIndex = 0; groupIndex < groupSpans.length; groupIndex++) {
-            var group = groupSpans[groupIndex], groupSlot = stageSlots[bakeKey("", group.layer, group.start)];
-            if (groupSlot === undefined) continue;
+            // commitGroupSpans recorded this slot at readFrame and extraction did not cancel the group.
+            var group = groupSpans[groupIndex], groupSlot = stageSlots[bakeKey("", group.layer, group.readFrame)];
             var a = group.first, b = group.last;
             output.push("G|" + group.start + "|" + group.end + "|" + groupSlot + "|" + group.ease + "|" +
                 [group.anchorX, group.anchorY, a.worldX, a.worldY, a.rotation, a.sx, a.sy,

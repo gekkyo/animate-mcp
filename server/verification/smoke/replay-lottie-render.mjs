@@ -32,6 +32,32 @@ async function exists(path) {
     }
 }
 
+/** Reads the layer names present in recorded tween-readback rows.
+ * @param readback Recorded tab-delimited readback text.
+ * @returns Layer names the recording contains.
+ */
+function recordedReadbackLayers(readback) {
+    return new Set(
+        readback
+            .trim()
+            .split("\n")
+            .map((line) => line.split("\t")[1]),
+    );
+}
+
+/** Restricts a fixture to the layers the recording contains.
+ * @param fixture Current tween fixture.
+ * @param layers Layer names present in the recording.
+ * @returns Fixture view without layers that have no recorded evidence.
+ */
+function recordedFixtureView(fixture, layers) {
+    return {
+        ...fixture,
+        specs: fixture.specs.filter((spec) => layers.has(spec.layer)),
+        regions: fixture.regions.filter((region) => layers.has(region.layer)),
+    };
+}
+
 /** Picks the requested run directory, or the newest recorded lottie-render run.
  * @param argument Optional run directory from the command line.
  * @returns Absolute run directory path.
@@ -132,15 +158,29 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         skipped.push(`${name}: no tween/${name} evidence`);
         continue;
     }
+    // A fixture may gain a layer after a run was recorded. The recording then has no row, animation
+    // or diagnostic for it, so assert only the layers its readback rows name; an unknown recorded
+    // layer still fails the row count and unknown-fixture checks.
+    let view = fixture;
     if (await exists(readbackPath)) {
-        assertTweenReadback(await readFile(readbackPath, "utf8"), fixture);
+        const readback = await readFile(readbackPath, "utf8");
+        const layers = recordedReadbackLayers(readback);
+        view = recordedFixtureView(fixture, layers);
+        for (const { layer } of fixture.regions) {
+            if (!layers.has(layer)) {
+                skipped.push(`${name}: ${layer} readback missing evidence`);
+            }
+        }
+        assertTweenReadback(readback, view);
     } else {
         skipped.push(`${name}: readback (tween-readback.tsv)`);
     }
     if (await exists(animationPath)) {
         const animation = JSON.parse(await readFile(animationPath, "utf8"));
-        assertGroupRotations(animation, fixture.groupRotations);
-        const compactRegion = fixture.regions.find(({ compactPath }) => compactPath);
+        // groupRotations has no layer association, so a partial view cannot attribute it; keep the
+        // fixture's full expectation rather than guessing.
+        assertGroupRotations(animation, view.groupRotations);
+        const compactRegion = view.regions.find(({ compactPath }) => compactPath);
         if (compactRegion) {
             assertCompactPath(animation, compactRegion);
         }
@@ -151,14 +191,16 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         String(call.args?.outputDir).replaceAll("\\", "/").endsWith(`tween/${name}/lottie`),
     );
     if (recordedExport?.result?.structuredContent) {
-        assertTweenDiagnostics(recordedExport.result.structuredContent, fixture.regions);
+        assertTweenDiagnostics(recordedExport.result.structuredContent, view.regions);
     } else {
         skipped.push(`${name}: export diagnostics (mcp-calls.jsonl)`);
     }
-    const records =
-        (await compareRecordedFrames(tweenDir, fixture)) ?? (await readRecordedComparison(tweenDir, fixture));
+    // A newly added layer has no recorded frames, so compare only the recorded layers' bands; this
+    // is the same partial view used for readback. It is needed here because an empty new band would
+    // otherwise assert "Animate frame N shows <layer>" against evidence the run never captured.
+    const records = (await compareRecordedFrames(tweenDir, view)) ?? (await readRecordedComparison(tweenDir, view));
     if (records) {
-        assertTweenComparison(records, fixture.regions, fixture.clippedRotation);
+        assertTweenComparison(records, view.regions, view.clippedRotation);
     } else {
         skipped.push(`${name}: frame comparison (animate-png/lottie-png or tween-comparison.json)`);
     }

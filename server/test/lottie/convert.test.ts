@@ -315,126 +315,241 @@ test("convert emits a G span as a local path inside an animated transform group"
     }
 });
 
-test("convert bakes partial G spans without dropping outside-frame shapes", () => {
+test("convert merges multiple and partial G spans into one animated transform", () => {
     /**
      * Converts test wire rows with a chosen timeline length.
      * @param frameCount Number of zero-based timeline frames.
      * @param rows Extraction records.
+     * @param end Last exported frame (defaults to the timeline end).
      * @returns Converted animation.
      */
-    const run = (frameCount: number, rows: string[]) =>
-        checkedConvert(
-            [`META|/tmp/movie.fla|movie.fla|24|550|400|${frameCount}|0|${frameCount - 1}`, ...rows].join("\n"),
-        );
-    const cases = [
-        {
-            name: "late-start and early-end",
-            frameCount: 5,
-            rows: [
-                "S|0|0|Layer|16711680|1|100,100;110,100;110,110;100,110",
-                "S|1|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "S|4|0|Layer|16711680|1|300,300;310,300;310,310;300,310",
-                "G|1|3|0|0|0|0|10|20|0|1|1|20|20|0|2|2",
-            ],
-            expectedFrames: [
-                [
-                    [100, 100],
-                    [110, 100],
-                    [110, 110],
-                    [100, 110],
-                ],
-                [
-                    [10, 20],
-                    [20, 20],
-                    [20, 30],
-                    [10, 30],
-                ],
-                [
-                    [15, 20],
-                    [30, 20],
-                    [30, 35],
-                    [15, 35],
-                ],
-                [
-                    [20, 20],
-                    [40, 20],
-                    [40, 40],
-                    [20, 40],
-                ],
-                [
-                    [300, 300],
-                    [310, 300],
-                    [310, 310],
-                    [300, 310],
-                ],
-            ],
-            diagnosticFrames: [2, 3],
-        },
-        {
-            name: "two spans in one slot",
-            frameCount: 6,
-            rows: [
+    const run = (frameCount: number, rows: string[], end = frameCount - 1) =>
+        checkedConvert([`META|/tmp/movie.fla|movie.fla|24|550|400|${frameCount}|0|${end}`, ...rows].join("\n"));
+    /**
+     * Reads the first layer's animated group transform and its static path.
+     * @param result Converted animation.
+     * @returns Position, scale, and rotation keys.
+     */
+    const keysOf = (result: ReturnType<typeof convert>) => {
+        const group = result.animation.layers[0].shapes.find((item): item is LottieGroup => item.ty === "gr");
+        assert.ok(group);
+        const path = group.it.find((item): item is LottieContour => item.ty === "sh");
+        assert.equal(path?.ks.a, 0, "a grouped slot holds one local path");
+        const transform = group.it.find((item): item is LottieAnimatedTransform => item.ty === "tr" && item.p.a === 1);
+        assert.ok(transform);
+        return { position: transform.p.k, scale: transform.s.k, rotation: transform.r.k };
+    };
+    /**
+     * Reports each key's time and values.
+     * @param keys Transform keyframes.
+     * @returns Key summaries without absent values or keys.
+     */
+    const summary = (keys: { t: number; s: number[]; e?: number[]; h?: number }[]) =>
+        keys.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) }));
+
+    // Adjacent spans share their endpoint key: N spans produce N+1 keys for one layer.
+    const adjacent = run(6, [
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1",
+    ]);
+    const shared = keysOf(adjacent);
+    assert.deepEqual(summary(shared.position), [
+        { t: 0, s: [0, 0], e: [10, 0] },
+        { t: 2, s: [10, 0], e: [30, 0] },
+        { t: 5, s: [30, 0] },
+    ]);
+    assert.deepEqual(shared.position[0].o, { x: 1 / 3, y: 1 / 3 });
+    assert.deepEqual(shared.position[1].e, shared.position[2].s);
+    assert.deepEqual(adjacent.diagnostics, []);
+
+    // A partial range holds the start pose before the first span and the end pose in a gap.
+    // The gap key is a hold (`h`): lottie-web ends each segment at the next keyframe's `s`, so
+    // `e === s` would still ramp toward the next span's pose.
+    const partial = run(8, [
+        "S|2|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|2|4|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+        "G|5|7|0|0|0|0|20|0|0|1|1|30|0|0|1|1",
+    ]);
+    assert.deepEqual(summary(keysOf(partial).position), [
+        { t: 0, s: [0, 0], e: [0, 0] },
+        { t: 2, s: [0, 0], e: [10, 0] },
+        { t: 4, s: [10, 0], h: 1 },
+        { t: 5, s: [20, 0], e: [30, 0] },
+        { t: 7, s: [30, 0] },
+    ]);
+    assert.deepEqual(partial.diagnostics, []);
+
+    // Each span continues the previous unwrapped rotation so the shared key cannot spin backwards.
+    const wrapped = run(6, [
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|0|2|0|0|0|0|0|0|350|1|1|10|0|370|1|1",
+        "G|2|5|0|0|0|0|10|0|10|1|1|30|0|30|1|1",
+    ]);
+    assert.deepEqual(summary(keysOf(wrapped).rotation), [
+        { t: 0, s: [350], e: [370] },
+        { t: 2, s: [370], e: [390] },
+        { t: 5, s: [390] },
+    ]);
+
+    // A span may end past the exported range; its terminal key still drives the visible frames.
+    const clipped = run(8, ["S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10", "G|0|5|0|0|0|0|0|0|0|1|1|50|90|0|1|1"], 3);
+    assert.deepEqual(summary(keysOf(clipped).position), [
+        { t: 0, s: [0, 0], e: [50, 90] },
+        { t: 5, s: [50, 90] },
+    ]);
+});
+
+/**
+ * Reads the first layer's animated group transform channels, requiring a grouped slot.
+ * @param result Lottie conversion result.
+ * @returns Position, scale, and rotation keys.
+ */
+function groupedTransformKeys(result: ReturnType<typeof convert>) {
+    const group = result.animation.layers[0].shapes.find((item): item is LottieGroup => item.ty === "gr");
+    assert.ok(group);
+    const transform = group.it.find((item): item is LottieAnimatedTransform => item.ty === "tr" && item.p.a === 1);
+    assert.ok(transform);
+    return { position: transform.p.k, scale: transform.s.k, rotation: transform.r.k };
+}
+
+/**
+ * Converts records over a ten-frame timeline.
+ * @param rows Extraction records after the metadata row.
+ * @returns Converted animation.
+ */
+const spanAnimation = (rows: string[]) =>
+    checkedConvert([`META|/tmp/movie.fla|movie.fla|24|550|400|10|0|9`, ...rows].join("\n"));
+
+test("convert prefers the next span's source pose on a shared adjacent key", () => {
+    const result = spanAnimation([
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        // The spans disagree by 0.4 px at the shared frame, inside the 0.5 px group tolerance.
+        "G|0|2|0|0|0|0|0|0|0|1|1|10.4|0|0|1|1",
+        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1",
+    ]);
+    const position = groupedTransformKeys(result).position;
+    assert.deepEqual(
+        position.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [0, 0], e: [10.4, 0] },
+            { t: 2, s: [10, 0], e: [30, 0] },
+            { t: 5, s: [30, 0] },
+        ],
+    );
+});
+
+test("convert refuses adjacent spans whose shared frame disagrees beyond group tolerances", () => {
+    /**
+     * Converts a first span plus a caller-supplied adjacent span.
+     * @param second Second G row.
+     * @returns Converted animation, or throws for an inconsistent row set.
+     */
+    const disagreeing = (second: string) =>
+        spanAnimation(["S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10", "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1", second]);
+    // 2 px breaks the 0.5 px position tolerance; 2 degrees breaks the 1 degree rotation one.
+    assert.throws(() => disagreeing("G|2|5|0|0|0|0|12|0|0|1|1|30|0|0|1|1"), /disagree at shared frame 2/);
+    assert.throws(() => disagreeing("G|2|5|0|0|0|0|10|0|2|1|1|30|0|2|1|1"), /disagree at shared frame 2/);
+    // Anchors differ by 1 px, so the spans cannot share the layer-wide pivot fit.
+    assert.throws(
+        () =>
+            spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "S|3|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
                 "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-                "G|3|5|0|0|0|0|20|0|0|1|1|30|0|0|1|1",
-            ],
-            expectedFrames: [
-                [
-                    [0, 0],
-                    [10, 0],
-                    [10, 10],
-                    [0, 10],
-                ],
-                [
-                    [5, 0],
-                    [15, 0],
-                    [15, 10],
-                    [5, 10],
-                ],
-                [
-                    [10, 0],
-                    [20, 0],
-                    [20, 10],
-                    [10, 10],
-                ],
-                [
-                    [20, 0],
-                    [30, 0],
-                    [30, 10],
-                    [20, 10],
-                ],
-                [
-                    [25, 0],
-                    [35, 0],
-                    [35, 10],
-                    [25, 10],
-                ],
-                [
-                    [30, 0],
-                    [40, 0],
-                    [40, 10],
-                    [30, 10],
-                ],
-            ],
-            diagnosticFrames: [1, 2, 4, 5],
-        },
-    ];
-    for (const { name, frameCount, rows, expectedFrames, diagnosticFrames } of cases) {
-        const result = run(frameCount, rows);
-        assert.ok(!result.animation.layers[0].shapes.some((item) => item.ty === "gr"), name);
-        const keys = contourKeys(result);
-        for (const [frame, expected] of expectedFrames.entries()) {
-            assert.deepEqual(keys[frame].s[0].v, expected, `${name}: frame ${frame}`);
-        }
-        assert.deepEqual(
-            result.diagnostics
-                .filter((diagnostic) => diagnostic.kind === "tween-baked")
-                .map(({ frame, reason }) => [frame, reason]),
-            diagnosticFrames.map((frame) => [frame, "classic"]),
-            name,
-        );
+                "G|2|5|0|0|1|0|10|0|0|1|1|30|0|0|1|1",
+            ]),
+        /different pivots/,
+    );
+});
+
+test("convert rejects a slot that carries both compact and group spans", () => {
+    assert.throws(
+        () =>
+            spanAnimation([
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+                "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1",
+                "E|0|5|0|0",
+            ]),
+        /both ease and group spans/,
+    );
+});
+
+test("convert unwraps a span start to the shortest local join across the 180-degree boundary", () => {
+    // The first span ends at 170; the second starts at the same pose written as -170, so it joins at 190.
+    const wrapped = spanAnimation([
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|0|3|0|0|0|0|0|0|170|1|1|10|0|170|1|1",
+        "G|6|9|0|0|0|0|-170|0|-170|1|1|20|0|-150|1|1",
+    ]);
+    const rotation = groupedTransformKeys(wrapped).rotation;
+    assert.deepEqual(
+        rotation.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [170], e: [170] },
+            { t: 3, s: [170], h: 1 },
+            { t: 6, s: [190], e: [210] },
+            { t: 9, s: [210] },
+        ],
+    );
+    // An exact half-turn join has two equal-length representatives; both written forms settle on 180.
+    for (const start of [180, -180]) {
+        const result = spanAnimation([
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+            "G|0|3|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+            `G|6|9|0|0|0|0|${start}|0|${start}|1|1|20|0|${start}|1|1`,
+        ]);
+        const key = groupedTransformKeys(result).rotation[2];
+        assert.deepEqual([key.t, key.s, key.e], [6, [180], [180]]);
     }
+});
+
+/**
+ * Samples transform keys like lottie-web 5.13: a segment ends at the next keyframe's `s` (its `e`
+ * is only a fallback), `h: 1` holds `s`, and these test spans use ease 0, so progress is linear.
+ * @param keys Transform keyframes.
+ * @param frame Frame to sample.
+ * @returns Channel values at the frame.
+ */
+function sampleTransform(keys: { t: number; s: number[]; h?: number }[], frame: number) {
+    let index = 0;
+    while (index < keys.length - 1 && keys[index + 1].t <= frame) {
+        index += 1;
+    }
+    const key = keys[index];
+    if (key.h === 1 || index === keys.length - 1) {
+        return key.s;
+    }
+    const next = keys[index + 1];
+    const progress = (frame - key.t) / (next.t - key.t);
+    return key.s.map((value, channel) => value + (next.s[channel] - value) * progress);
+}
+
+test("convert holds a gap pose until the next span's key", () => {
+    const result = checkedConvert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|11|0|10",
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+            // Two half turns with a gap: 0->40, held, then 100->130.
+            "G|0|4|0|0|0|0|0|0|0|1|1|40|0|40|1|1",
+            "G|7|10|0|0|0|0|20|0|100|1|1|30|0|130|1|1",
+        ].join("\n"),
+    );
+    const group = result.animation.layers[0].shapes.find((item): item is LottieGroup => item.ty === "gr");
+    assert.ok(group);
+    const transform = group.it.find((item): item is LottieAnimatedTransform => item.ty === "tr" && item.p.a === 1);
+    assert.ok(transform);
+    for (const property of [transform.p, transform.r, transform.s]) {
+        assert.equal(property.k[1].h, 1, "the gap key is a hold");
+        assert.equal(property.k[1].e, undefined, "a hold key carries no end value");
+    }
+    // lottie-web would ramp 40 -> 100 across the gap without `h`; the hold keeps 40 on frames 5-6.
+    assert.deepEqual(
+        [4, 5, 6, 7, 8, 9, 10].map((frame) => sampleTransform(transform.r.k, frame)[0]),
+        [40, 40, 40, 100, 110, 120, 130],
+    );
+    // Position holds too, even though the next span starts at another position.
+    assert.deepEqual(sampleTransform(transform.p.k, 5), [40, 0]);
+    assert.deepEqual(sampleTransform(transform.p.k, 6), [40, 0]);
 });
 
 test("convert pads changing path vertex counts and preserves hold keys", () => {

@@ -91,4 +91,14 @@ test("protocol parses and validates group transform rows", () => {
     ]) {
         assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /invalid Lottie group span/);
     }
+    // A span may end after the exported range but must stay inside the timeline.
+    const clippedMeta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|0|3";
+    const clipped = parseExtraction(`${clippedMeta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    assert.equal(clipped.groupSpans[0].end, 5);
+    // E is asymmetric on purpose: a compact path is two keys, so its terminal must be exported.
+    assert.throws(() => parseExtraction(`${clippedMeta}\nE|0|5|2|25`, false), /invalid Lottie ease span/);
+    assert.throws(
+        () => parseExtraction(`${clippedMeta}\nG|0|8|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false),
+        /invalid Lottie group span/,
+    );
 });

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
 import { createJsflRunner } from "../../src/tools/core/shared.js";
 import { registerExportLottie } from "../../src/tools/lottie/export-lottie.js";
-import { runExportLottieJsfl } from "./harness.js";
+import { runExportLottieJsfl, type StageMatrix } from "./harness.js";
 
 /**
  * Creates a canned delimited extraction for a moving rectangle across the requested frames.
@@ -1009,6 +1009,21 @@ function groupRotations(rows: string[]): { start: number; end: number } | undefi
     return { start: fields[9], end: fields[14] };
 }
 
+/**
+ * Lists a layer's `tween-baked` diagnostic frames and reasons.
+ * @param payload Raw JSFL result.
+ * @param layer Layer name.
+ * @returns Zero-based frame and reason pairs in row order.
+ */
+function bakedDiagnostics(payload: unknown, layer: string) {
+    return String(payload)
+        .split("\n")
+        .filter((row) => row.startsWith("D|"))
+        .map((row) => row.split("|"))
+        .filter(([, , name, kind]) => decodeURIComponent(name) === layer && kind === "tween-baked")
+        .map(([, frame, , , reason]) => ({ frame: Number(frame), reason }));
+}
+
 test("Lottie export emits a rotating Classic tween as a group with one local shape row", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
     const run = await runExportLottieJsfl({
@@ -1065,6 +1080,73 @@ test("Lottie export keeps a later layer's shape slot stable across a grouped spa
     assert.deepEqual(otherSlots, [["1"], ["1"], ["1"], ["1"]], rows.join(";"));
 });
 
+/**
+ * Builds per-frame matrices whose pivot moves along a straight line while rotation advances.
+ * @param count Number of frames.
+ * @param stepDegrees Rotation step per frame (default 30).
+ * @returns Animate-style matrices with a fixed local pivot at (10, 20).
+ */
+const pivotFrames = (count: number, stepDegrees = 30) => {
+    const pivot = { x: 10, y: 20 };
+    return Array.from({ length: count }, (_, frame) => {
+        const radians = (frame * stepDegrees * Math.PI) / 180;
+        const cos = Math.cos(radians);
+        const sin = Math.sin(radians);
+        const worldX = 40 + frame * 10;
+        return {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            tx: worldX - (cos * pivot.x - sin * pivot.y),
+            ty: 60 - (sin * pivot.x + cos * pivot.y),
+        };
+    });
+};
+
+test("Lottie VM emits one G row per adjacent span of one stage symbol", async () => {
+    const frames = pivotFrames(5);
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: frames.slice(0, 3) },
+            { start: 2, end: 4, ease: 0, matrices: frames.slice(2) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|2|0|0", "G|2|4|0|0"],
+        rows.join(";"),
+    );
+    assert.equal(rows.filter((row) => row.startsWith("S|")).length, 1, rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+    assert.deepEqual(run.convertCalls, [
+        [0, 0, 2],
+        [0, 2, 4],
+    ]);
+});
+
+test("Lottie VM keeps a layer baked when the pose does not hold between its spans", async () => {
+    const frames = pivotFrames(7);
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 7,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: frames.slice(0, 3) },
+            { start: 4, end: 6, ease: 0, matrices: frames.slice(4) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    for (const frame of [0, 1, 4, 5]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|classic;group=hold:gap@4`), rows.join(";"));
+    }
+});
+
 test("Lottie group pivot fits the logged Animate tween matrices", async () => {
     const samples = [
         [40, 10, 0, 1, 1],
@@ -1103,6 +1185,447 @@ test("Lottie group pivot fits the logged Animate tween matrices", async () => {
     const fields = group.split("|").map(Number);
     assert.ok(Math.abs(fields[5] - 19.2593) < 0.01 && Math.abs(fields[6] - 9.9559) < 0.01, group);
     assert.ok(!String(run.result).includes("group-out-of-tolerance"));
+});
+
+test("Lottie VM groups two spans of one rotation with a layer-wide pivot", async () => {
+    // Matrices recovered from the 2026-11-20 spans smoke run (adjacent layer, 0-5 and 5-10).
+    // Fitting each span alone gives pivots 0.86 px apart, which the old layer-wide anchor check
+    // rejected; one joint fit keeps every sampled frame within the 0.5 px tolerance.
+    const matrices = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 40, ty: 35 },
+        { a: 0.978134155, b: 0.207901001, c: -0.207901001, d: 0.978134155, tx: 42.5, ty: 31.1 },
+        { a: 0.913543701, b: 0.406723022, c: -0.406723022, d: 0.913543701, tx: 45.8, ty: 27.7 },
+        { a: 0.809005737, b: 0.587783813, c: -0.587783813, d: 0.809005737, tx: 49.7, ty: 25.15 },
+        { a: 0.669113159, b: 0.743133545, c: -0.743133545, d: 0.669113159, tx: 54.05, ty: 23.45 },
+        { a: 0.5, b: 0.866027832, c: -0.866027832, d: 0.5, tx: 58.65, ty: 22.65 },
+        { a: 0.309005737, b: 0.95098877, c: -0.95098877, d: 0.309005737, tx: 63.4, ty: 22.9 },
+        { a: 0.104537964, b: 0.994445801, c: -0.994445801, d: 0.104537964, tx: 67.95, ty: 24.1 },
+        { a: -0.104492188, b: 0.994430542, c: -0.994430542, d: -0.104492187, tx: 72.1, ty: 26.15 },
+        { a: -0.30897522, b: 0.95098877, c: -0.95098877, d: -0.30897522, tx: 75.75, ty: 29.05 },
+        { a: -0.499984741, b: 0.865997314, c: -0.865997314, d: -0.499984741, tx: 78.65, ty: 32.65 },
+    ];
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { start: 0, end: 5, ease: 0, matrices: matrices.slice(0, 6) },
+            { start: 5, end: 10, ease: 0, matrices: matrices.slice(5) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|5|0|0", "G|5|10|0|0"],
+        rows.join(";"),
+    );
+    assert.equal(rows.filter((row) => row.startsWith("S|")).length, 1, rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+    const anchors = rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(5, 7).map(Number));
+    for (const [x, y] of anchors) {
+        assert.ok(Math.abs(x - 19.7933) < 0.05 && Math.abs(y - 10.3352) < 0.05, `${x},${y}`);
+    }
+});
+
+test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => {
+    const frames = pivotFrames(11, 15);
+    const spans = [
+        { start: 0, end: 5, ease: 0, matrices: frames.slice(0, 6) },
+        { start: 5, end: 10, ease: 0, matrices: frames.slice(5) },
+    ];
+    const shared = frames[5];
+    /**
+     * Applies a uniform scale or extra rotation about the fixture pivot without moving it.
+     * @param matrix Source matrix.
+     * @param factor Uniform scale factor.
+     * @param degrees Extra rotation in degrees.
+     * @returns Transformed matrix.
+     */
+    const aboutPivot = (matrix: StageMatrix, factor: number, degrees: number): StageMatrix => {
+        const pivot = { x: 10, y: 20 };
+        const radians = Math.atan2(matrix.b, matrix.a) + (degrees * Math.PI) / 180;
+        const a = Math.cos(radians) * factor;
+        const b = Math.sin(radians) * factor;
+        const c = -Math.sin(radians) * factor;
+        const d = Math.cos(radians) * factor;
+        const worldX = matrix.tx + matrix.a * pivot.x + matrix.c * pivot.y;
+        const worldY = matrix.ty + matrix.b * pivot.x + matrix.d * pivot.y;
+        return { a, b, c, d, tx: worldX - (a * pivot.x + c * pivot.y), ty: worldY - (b * pivot.x + d * pivot.y) };
+    };
+    const cases = [
+        { name: "position", matrix: { ...shared, tx: shared.tx + 2 } },
+        { name: "scale", matrix: aboutPivot(shared, 1.05, 0) },
+        { name: "rotation", matrix: aboutPivot(shared, 1, 2) },
+    ];
+    for (const { name, matrix } of cases) {
+        const run = await runExportLottieJsfl({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 11,
+            tweenSpans: spans,
+            convertedFrameMatrices: { 5: matrix },
+        });
+        assert.equal(run.error, undefined, name);
+        const rows = String(run.result).split("\n");
+        assert.ok(!rows.some((row) => row.startsWith("G|")), `${name}: ${rows.join(";")}`);
+        assert.deepEqual(
+            bakedDiagnostics(run.result, "Move"),
+            Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=adjacent" })),
+            `${name}: ${rows.join(";")}`,
+        );
+        const moveFrames = rows
+            .filter((row) => row.startsWith("S|") && row.split("|")[3] === "Move")
+            .map((row) => Number(row.split("|")[1]));
+        assert.deepEqual(moveFrames, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], `${name}: ${rows.join(";")}`);
+    }
+    const within = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: spans,
+        convertedFrameMatrices: { 5: { ...shared, tx: shared.tx + 0.3 } },
+    });
+    assert.equal(within.error, undefined);
+    const withinRows = String(within.result).split("\n");
+    assert.deepEqual(
+        withinRows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|5|0|0", "G|5|10|0|0"],
+        withinRows.join(";"),
+    );
+    assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
+});
+
+test("Lottie VM bakes a grouped layer when a preceding layer moves its shape slot", async () => {
+    const frames = pivotFrames(11, 15);
+    const run = await runExportLottieJsfl({
+        // The Cover layer starts at frame 3, so the rotating layer's shape slot moves by one.
+        symbols: [{ name: "Cover", stageStartFrame: 3 }, { name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpan: { layer: 1, start: 0, end: 10, ease: 0, matrices: frames },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=slot-drift" })),
+        rows.join(";"),
+    );
+    const moveFrames = rows
+        .filter((row) => row.startsWith("S|") && row.split("|")[3] === "Move")
+        .map((row) => Number(row.split("|")[1]));
+    assert.deepEqual(moveFrames, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], rows.join(";"));
+});
+
+test("Lottie VM bakes a group candidate whose symbol has no single group slot", async () => {
+    const frames = pivotFrames(11, 15);
+    const fixtures = [
+        { name: "Move", contents: [["shape", "shape"]] },
+        {
+            name: "Move",
+            edgeOverrides: Array.from({ length: 4 }, () => ({
+                stroke: {
+                    style: "solid",
+                    color: "#ff0000",
+                    thickness: 4,
+                    capType: "round",
+                    joinType: "miter",
+                    miterLimit: 3,
+                },
+            })),
+        },
+    ];
+    for (const symbol of fixtures) {
+        const run = await runExportLottieJsfl({
+            symbols: [symbol],
+            parentFrameCount: 11,
+            tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
+        });
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+        assert.deepEqual(
+            bakedDiagnostics(run.result, "Move"),
+            Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=slot-geometry" })),
+            rows.join(";"),
+        );
+        const shapeFrames = new Set(rows.filter((row) => row.startsWith("S|")).map((row) => Number(row.split("|")[1])));
+        assert.deepEqual(
+            [...shapeFrames].sort((a, b) => a - b),
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            rows.join(";"),
+        );
+    }
+});
+
+test("Lottie VM bakes a group whose symbol contains a nested instance", async () => {
+    const frames = pivotFrames(11, 15);
+    const run = await runExportLottieJsfl({
+        // A group's local shape cannot represent a nested instance (it would be world-composed).
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 11,
+        tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Outer"),
+        Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=slot-geometry" })),
+        rows.join(";"),
+    );
+    // The baked frames keep the nested shape in world coordinates for every frame.
+    const localPoints = [
+        [10, 20],
+        [70, 20],
+        [70, 80],
+        [10, 80],
+    ];
+    for (let frame = 0; frame <= 10; frame++) {
+        const row = rows.find((line) => line.startsWith(`S|${frame}|`) && line.split("|")[3] === "Outer");
+        assert.ok(row, `frame ${frame}: ${rows.join(";")}`);
+        const vertices = (row.split("|")[6] ?? "").split(";").map((point) => point.split(",").map(Number));
+        const matrix = frames[frame];
+        assert.deepEqual(
+            vertices,
+            localPoints.map(([x, y]) => [
+                matrix.a * x + matrix.c * y + matrix.tx,
+                matrix.b * x + matrix.d * y + matrix.ty,
+            ]),
+            `frame ${frame}: ${rows.join(";")}`,
+        );
+    }
+});
+
+test("Lottie VM bakes a group whose held frames carry a color effect", async () => {
+    const frames = pivotFrames(11);
+    const cases: {
+        name: string;
+        spans: NonNullable<Parameters<typeof runExportLottieJsfl>[0]["tweenSpans"]>;
+        stageMatrices: Record<number, StageMatrix>;
+        colorFrame: number;
+        detail: string;
+        bakedFrames: number[];
+    }[] = [
+        {
+            name: "lead",
+            spans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+            stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3] },
+            colorFrame: 1,
+            detail: "classic;group=hold:lead@2",
+            bakedFrames: [3, 4, 5, 6, 7],
+        },
+        {
+            name: "gap",
+            spans: [
+                { start: 0, end: 4, ease: 0, matrices: frames.slice(0, 5) },
+                { start: 7, end: 10, ease: 0, matrices: frames.slice(7) },
+            ],
+            stageMatrices: { 4: frames[4], 5: frames[4], 6: frames[4] },
+            colorFrame: 5,
+            detail: "classic;group=hold:gap@6",
+            bakedFrames: [0, 1, 2, 3, 7, 8, 9],
+        },
+        {
+            name: "tail",
+            spans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+            stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3], 9: frames[8], 10: frames[8] },
+            colorFrame: 9,
+            detail: "classic;group=hold:tail@10",
+            bakedFrames: [3, 4, 5, 6, 7],
+        },
+    ];
+    for (const { name, spans, stageMatrices, colorFrame, detail, bakedFrames } of cases) {
+        const run = await runExportLottieJsfl({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 11,
+            tweenSpans: spans,
+            stageMatrices,
+            stageColorModes: { [colorFrame]: "alpha" },
+        });
+        assert.equal(run.error, undefined, name);
+        const rows = String(run.result).split("\n");
+        assert.ok(!rows.some((row) => row.startsWith("G|")), `${name}: ${rows.join(";")}`);
+        assert.deepEqual(
+            bakedDiagnostics(run.result, "Move"),
+            bakedFrames.map((frame) => ({ frame, reason: detail })),
+            `${name}: ${rows.join(";")}`,
+        );
+        const colorFrames = rows
+            .filter((row) => row.startsWith("D|") && row.split("|")[3] === "color-effect")
+            .map((row) => Number(row.split("|")[1]));
+        assert.deepEqual(colorFrames, [colorFrame], `${name}: ${rows.join(";")}`);
+    }
+});
+
+test("Lottie VM accepts held poses within group tolerance and bakes beyond it", async () => {
+    const frames = pivotFrames(11);
+    /**
+     * Shifts a stage matrix along x.
+     * @param matrix Source matrix.
+     * @param dx Horizontal offset.
+     * @returns Shifted matrix.
+     */
+    const shifted = (matrix: StageMatrix, dx: number) => ({
+        ...matrix,
+        tx: matrix.tx + dx,
+    });
+    const spans = [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }];
+    const leadWithin: Record<number, StageMatrix> = {
+        0: shifted(frames[3], 0.3),
+        1: shifted(frames[3], 0.3),
+        2: shifted(frames[3], 0.3),
+        9: shifted(frames[8], 0.2),
+        10: shifted(frames[8], 0.2),
+    };
+    const within = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: spans,
+        stageMatrices: leadWithin,
+    });
+    assert.equal(within.error, undefined);
+    const withinRows = String(within.result).split("\n");
+    assert.ok(
+        withinRows.some((row) => row.startsWith("G|3|8|0|0")),
+        withinRows.join(";"),
+    );
+    assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
+    const beyondLead = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: spans,
+        stageMatrices: {
+            0: shifted(frames[3], 1),
+            1: shifted(frames[3], 1),
+            2: shifted(frames[3], 1),
+            9: shifted(frames[8], 0.2),
+            10: shifted(frames[8], 0.2),
+        },
+    });
+    const leadRows = String(beyondLead.result).split("\n");
+    assert.ok(!leadRows.some((row) => row.startsWith("G|")), leadRows.join(";"));
+    assert.ok(
+        leadRows.some((row) => row.includes("classic;group=hold:lead@1")),
+        leadRows.join(";"),
+    );
+    const beyondTail = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: spans,
+        stageMatrices: {
+            0: shifted(frames[3], 0.3),
+            1: shifted(frames[3], 0.3),
+            2: shifted(frames[3], 0.3),
+            9: shifted(frames[8], 1),
+            10: shifted(frames[8], 1),
+        },
+    });
+    const tailRows = String(beyondTail.result).split("\n");
+    assert.ok(!tailRows.some((row) => row.startsWith("G|")), tailRows.join(";"));
+    assert.ok(
+        tailRows.some((row) => row.includes("classic;group=hold:tail@10")),
+        tailRows.join(";"),
+    );
+});
+
+test("Lottie VM bakes a rotation span mixed with another tween kind", async () => {
+    const frames = pivotFrames(11);
+    const translate = [0, 50, 100, 150, 200, 250].map((tx) => rotation(0, tx, 0));
+    const mixed = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { start: 0, end: 4, ease: 0, matrices: frames.slice(0, 5) },
+            { start: 5, end: 10, ease: 0, matrices: translate },
+        ],
+    });
+    const mixedRows = String(mixed.result).split("\n");
+    assert.ok(!mixedRows.some((row) => row.startsWith("G|")), mixedRows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(mixed.result, "Move"),
+        [
+            ...Array.from({ length: 4 }, (_, frame) => ({ frame, reason: "classic;group=span-count:1/2" })),
+            ...Array.from({ length: 5 }, (_, index) => ({ frame: index + 5, reason: "classic" })),
+        ],
+        mixedRows.join(";"),
+    );
+    const mode = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { start: 0, end: 4, ease: 0, matrices: frames.slice(0, 5) },
+            { start: 5, end: 10, ease: 0, matrices: frames.slice(5), motionTweenRotate: "none" },
+        ],
+    });
+    const modeRows = String(mode.result).split("\n");
+    assert.ok(!modeRows.some((row) => row.startsWith("G|")), modeRows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(mode.result, "Move"),
+        [
+            ...Array.from({ length: 4 }, (_, frame) => ({ frame, reason: "classic;group=span-count:1/2" })),
+            ...Array.from({ length: 5 }, (_, index) => ({ frame: index + 5, reason: "rotation-mode" })),
+        ],
+        modeRows.join(";"),
+    );
+});
+
+test("Lottie VM bakes a group whose spans use different symbols", async () => {
+    const frames = pivotFrames(11);
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }, { name: "Other", onStage: false }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { start: 0, end: 5, ease: 0, matrices: frames.slice(0, 6) },
+            { start: 5, end: 10, ease: 0, matrices: frames.slice(5), libraryItem: "Other" },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=item" })),
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM groups a span that ends after the exported range", async () => {
+    const frames = pivotFrames(11, 15);
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
+        startFrame: 1,
+        endFrame: 7,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|10|0|0")),
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM bakes a span that starts before the exported range", async () => {
+    const frames = pivotFrames(11, 15);
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
+        startFrame: 5,
+        endFrame: 11,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        Array.from({ length: 6 }, (_, index) => ({ frame: index + 4, reason: "classic" })),
+        rows.join(";"),
+    );
 });
 
 test("Lottie export converts the entire Classic span even for a range clipped to an interior frame", async () => {

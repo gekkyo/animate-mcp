@@ -6,10 +6,14 @@ import {
     assertTweenComparison,
     assertTweenDiagnostics,
     assertTweenReadback,
+    buildTweenFixtureCode,
     buildTweenRecord,
     type InkMeasurement,
     TWEEN_FIXTURES,
+    TWEEN_FRAME_COUNT,
+    type TweenFixture,
     type TweenRegion,
+    tweenKeysForExport,
 } from "../../verification/smoke/lib/lottie-tween-render.mjs";
 
 /** Builds a synthetic ink measurement inside a 100-150 band.
@@ -61,6 +65,33 @@ function animation(rotations: Array<{ start: number; end: number }>) {
     };
 }
 
+/** Builds a Lottie animation whose one group carries the given rotation keys.
+ * @param rotations Rotation key values in degrees.
+ * @returns Minimal Lottie document.
+ */
+function rotationAxis(rotations: number[]) {
+    const keys = rotations.map((value, index) => ({ t: index, s: [value] }));
+    return {
+        layers: [
+            {
+                shapes: [
+                    {
+                        ty: "gr",
+                        it: [
+                            {
+                                ty: "tr",
+                                p: { k: keys.map(({ t }) => ({ t, s: [0, 0] })) },
+                                r: { k: keys },
+                                s: { k: keys.map(({ t }) => ({ t, s: [100, 100] })) },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+}
+
 test("group rotation matcher tolerates the decomposed endpoint and rejects duplicates", () => {
     const expected = { start: 170, end: 190 };
     assertGroupRotations(animation([{ start: 170, end: 189.772 }]), [expected]);
@@ -77,6 +108,67 @@ test("group rotation matcher tolerates the decomposed endpoint and rejects dupli
     );
     assert.throws(() => assertGroupRotations(animation([{ start: 170, end: 190 + 360 }]), [expected]), /exactly one/);
     assert.throws(() => assertGroupRotations(animation([{ start: 170, end: 190 }]), []), /exports a vector group/);
+});
+
+test("group rotation matcher accepts merged multi-span keys", () => {
+    assertGroupRotations(rotationAxis([0, 40, 100, 130]), [{ rotations: [0, 40, 100, 130] }]);
+    assert.throws(
+        () => assertGroupRotations(rotationAxis([0, 40, 100, 130]), [{ rotations: [0, 40, 100] }]),
+        /exactly one group carries rotation/,
+    );
+    // A four-key merged group must not satisfy a two-endpoint expectation.
+    assert.throws(
+        () => assertGroupRotations(rotationAxis([0, 40, 100, 130]), [{ start: 0, end: 130 }]),
+        /exactly one group carries unwrapped rotation 0 -> 130/,
+    );
+});
+
+test("multi-span readback and span-only diagnostics use the region overrides", () => {
+    const fixture: TweenFixture = {
+        stageHeight: 400,
+        specs: [{ layer: "smoke_spans", startRotation: 0 }],
+        regions: [
+            region({
+                layer: "smoke_spans",
+                reason: "classic",
+                detail: "group=hold:gap@5",
+                checkRotation: false,
+                diagnosticFrames: [0, 1, 7],
+                readback: { startType: "motion", duration: 4, middleStart: 5, endType: "none" },
+            }),
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    };
+    assertTweenReadback("tween\tsmoke_spans\tmotion\t4\tnone\t5\t40\t1\tnone\t\t\t0\n", fixture);
+    assert.throws(
+        () => assertTweenReadback("tween\tsmoke_spans\tmotion\t5\tnone\t5\t40\t1\tnone\t\t\t0\n", fixture),
+        /smoke_spans duration/,
+    );
+    const diagnostics = [1, 2, 8].map((frame) => ({
+        frame,
+        layer: "smoke_spans",
+        kind: "tween-baked",
+        // The layer-scoped group detail is part of the expected reason, not a suffix to drop.
+        reason: "classic;group=hold:gap@5",
+    }));
+    assertTweenDiagnostics({ frameCount: 11, diagnostics }, fixture.regions);
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: 11, diagnostics: diagnostics.slice(0, 2) }, fixture.regions),
+        /missing smoke_spans:8:tween-baked/,
+    );
+    // A different held frame is a different diagnostic, even when the base reason matches.
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: 11,
+                    diagnostics: diagnostics.map((entry) => ({ ...entry, reason: "classic;group=hold:gap@4" })),
+                },
+                fixture.regions,
+            ),
+        /missing smoke_spans:1:tween-baked:classic;group=hold:gap@5/,
+    );
 });
 
 test("comparison accepts matching inks and fails on position outside tolerance", () => {
@@ -146,9 +238,94 @@ test("diagnostics accept the recorded export and reject a changed reason", () =>
                 { frameCount: 11, diagnostics: [{ ...motionFrames[0], reason: "group" }, ...motionFrames.slice(1)] },
                 regions,
             ),
-        /strictly deep-equal/,
+        /must match the fixture reasons/,
     );
     assert.throws(() => assertTweenDiagnostics({ frameCount: 12, diagnostics: motionFrames }, regions));
+});
+
+test("diagnostics assert the full detail and the numeric group-fit pattern", () => {
+    // A negative group fallback: the detail names the fallback cause exactly.
+    const itemRegions = [
+        region({ reason: "classic", detail: "group=item", checkRotation: false, diagnosticFrames: [0] }),
+    ];
+    const itemFrames = [{ frame: 1, layer: "smoke_tween", kind: "tween-baked", reason: "classic;group=item" }];
+    assertTweenDiagnostics({ frameCount: 11, diagnostics: itemFrames }, itemRegions);
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                { frameCount: 11, diagnostics: [{ ...itemFrames[0], reason: "classic;group=span-count:1/2" }] },
+                itemRegions,
+            ),
+        /missing smoke_tween:1:tween-baked:classic;group=item/,
+    );
+    // Rotation-mode is a plain reason: a new detail must not be silently ignored.
+    const rotationRegions = [region({ reason: "rotation-mode", checkRotation: false, diagnosticFrames: [1] })];
+    assertTweenDiagnostics(
+        {
+            frameCount: 11,
+            diagnostics: [{ frame: 2, layer: "smoke_tween", kind: "tween-baked", reason: "rotation-mode" }],
+        },
+        rotationRegions,
+    );
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: 11,
+                    diagnostics: [
+                        { frame: 2, layer: "smoke_tween", kind: "tween-baked", reason: "rotation-mode;group=item" },
+                    ],
+                },
+                rotationRegions,
+            ),
+        /unexpected smoke_tween:2:tween-baked:rotation-mode;group=item/,
+    );
+    // A group-out-of-tolerance detail carries fitted values, so the fixture pins the failing channel.
+    const fitRegions = [
+        region({
+            reason: "group-out-of-tolerance",
+            detail: /^channels=rotation:[^>]+>1@frame\d+:/,
+            checkRotation: false,
+            diagnosticFrames: [2],
+        }),
+    ];
+    const fitFrame = {
+        frame: 3,
+        layer: "smoke_tween",
+        kind: "tween-baked",
+        reason: "group-out-of-tolerance;channels=rotation:143.9>1@frame2:candidate=1,2:ease=0",
+    };
+    assertTweenDiagnostics({ frameCount: 11, diagnostics: [fitFrame] }, fitRegions);
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: 11,
+                    diagnostics: [
+                        {
+                            ...fitFrame,
+                            reason: "group-out-of-tolerance;channels=position:0.2>0.5@frame2:candidate=1,2",
+                        },
+                    ],
+                },
+                fitRegions,
+            ),
+        /missing smoke_tween:3:tween-baked:group-out-of-tolerance/,
+    );
+    // The compact Classic path exports no diagnostic, so its region expects none.
+    const compactRegions = [region({ reason: "bezier", checkRotation: false })];
+    assertTweenDiagnostics({ frameCount: 11, diagnostics: [] }, compactRegions);
+    assert.throws(
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: 11,
+                    diagnostics: [{ frame: 1, layer: "smoke_tween", kind: "tween-baked", reason: "classic" }],
+                },
+                compactRegions,
+            ),
+        /unexpected smoke_tween:1:tween-baked:classic/,
+    );
 });
 
 test("compact path assertion requires two keys with the authored intermediate ease", () => {
@@ -193,4 +370,264 @@ test("readbackTimes replaces the authored turn count in the readback assertion",
         () => assertTweenReadback("tween\tsmoke_tween\tmotion\t10\tmotion\t0\t0\t1\tnone\tclockwise\t1.5\t\n", fixture),
         /reads back/,
     );
+});
+
+test("multi-span keyframes always reach the last exported frame", () => {
+    // A span spec that stops early gets a closing keyframe so the layer exposes frames[10].
+    assert.deepEqual(
+        tweenKeysForExport({
+            layer: "short",
+            spans: [{ start: 3, end: 8, ease: 0 }],
+            keys: [{ frame: 3 }, { frame: 8, rotation: 100 }],
+        }).map(({ frame }) => frame),
+        [3, 8, 10],
+    );
+    // A spec that already ends at the last frame keeps its authored keys.
+    assert.deepEqual(
+        tweenKeysForExport({
+            layer: "full",
+            spans: [{ start: 0, end: 10, ease: 0 }],
+            keys: [{ frame: 10, rotation: 20 }],
+        }).map(({ frame }) => frame),
+        [10],
+    );
+    // The legacy single-span path inserts frame 10 itself, so it keeps no key list.
+    assert.deepEqual(tweenKeysForExport({ layer: "legacy" }), []);
+    for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
+        for (const spec of fixture.specs) {
+            if (!spec.spans) {
+                continue;
+            }
+            assert.equal(
+                tweenKeysForExport(spec).at(-1)?.frame,
+                TWEEN_FRAME_COUNT - 1,
+                `${name}/${spec.layer} authors the last exported frame`,
+            );
+        }
+    }
+});
+
+test("generated fixture JSFL parses for every tween fixture", () => {
+    for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
+        const code = buildTweenFixtureCode(
+            "file:///fixture.fla",
+            { width: 550, height: fixture.stageHeight, frameRate: 24 },
+            fixture,
+        );
+        assert.doesNotThrow(() => new Function(code), `${name} fixture JSFL parses`);
+    }
+});
+
+/**
+ * Synthesizes the export diagnostics a fixture's explicit expectations describe.
+ * @param fixture Fixture with explicit per-frame diagnostics.
+ * @returns Protocol-shaped diagnostics (one-based frames, omitted color-effect reason).
+ */
+function synthesizedDiagnostics(fixture: TweenFixture) {
+    return fixture.regions.flatMap((region) =>
+        (region.expectedDiagnostics ?? []).map(({ frame, kind = "tween-baked", reason, detail }) => ({
+            frame: frame + 1,
+            layer: region.layer,
+            kind,
+            ...(reason ? { reason: detail === undefined ? reason : `${reason};${detail}` } : {}),
+        })),
+    );
+}
+
+test("group fallback fixtures assert exact reasons, content and readback", () => {
+    const fixture = TWEEN_FIXTURES["group-fallbacks"];
+    assert.deepEqual(
+        fixture.regions.map(({ layer }) => layer),
+        [
+            "smoke_tween_drift",
+            "smoke_tween_geometry",
+            "smoke_tween_item",
+            "smoke_tween_span_count",
+            "smoke_tween_nested_static",
+        ],
+    );
+    assert.equal(fixture.specs[0].layer, "smoke_tween_drift", "the grouped layer is the base layer");
+    // The cover must follow the grouped layer: later specs are added above it, and the exporter
+    // processes top layers first, so only an above cover moves the grouped layer's shape slot.
+    const cover = fixture.specs.find(({ layer }) => layer === "smoke_drift_cover");
+    assert.ok(cover?.static && cover.noReadback, "the late cover adds no readback row");
+    assert.equal(cover.startFrame, 2);
+    assert.ok(fixture.specs.indexOf(cover) > 0, "the cover is authored above the grouped layer");
+    assert.equal(
+        fixture.regions.length,
+        fixture.specs.filter((spec) => !spec.noReadback).length,
+        "every exported tween layer states one readback row",
+    );
+    assert.ok(
+        fixture.regions.every(
+            (region) =>
+                region.readback ||
+                region.layer === "smoke_tween_drift" ||
+                region.layer === "smoke_tween_geometry" ||
+                region.layer === "smoke_tween_nested_static",
+        ),
+        "partial and mixed layers state their readback overrides",
+    );
+    // The pair symbol must expose two symbol layers, not one shape with two interior contours.
+    assert.ok(
+        fixture.regions
+            .find(({ layer }) => layer === "smoke_tween_geometry")
+            ?.expectedDiagnostics?.every(({ kind }) => kind === undefined || kind === "tween-baked"),
+        "the geometry layer has no multiple-contours diagnostic",
+    );
+    assert.deepEqual(fixture.groupRotations, []);
+    const diagnostics = synthesizedDiagnostics(fixture);
+    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics }, fixture.regions);
+    // The mixed span-count layer states both causes: candidate shortfall and the rotation-mode span.
+    const spanCount = fixture.regions.find(({ layer }) => layer === "smoke_tween_span_count");
+    assert.ok(spanCount?.expectedDiagnostics);
+    assert.deepEqual(
+        [...new Set(spanCount.expectedDiagnostics.map(({ reason }) => reason))],
+        ["classic", "rotation-mode"],
+    );
+    // Dropping the exact fallback detail is a failure, not a normalized match.
+    const wrongDetail = diagnostics.map((entry) =>
+        entry.layer === "smoke_tween_drift" ? { ...entry, reason: "classic;group=slot-geometry" } : entry,
+    );
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: wrongDetail }, fixture.regions),
+        /missing smoke_tween_drift:1:tween-baked:classic;group=slot-drift/,
+    );
+    const missingItem = diagnostics.filter((entry) => !(entry.layer === "smoke_tween_item" && entry.frame === 5));
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: missingItem }, fixture.regions),
+        /missing smoke_tween_item:5:tween-baked:classic;group=item/,
+    );
+});
+
+test("group hold fixtures keep content while color effects omit only their exposure", () => {
+    const fixture = TWEEN_FIXTURES["group-holds"];
+    assert.equal(fixture.regions.length, fixture.specs.length, "every hold layer states a readback row");
+    assert.ok(
+        fixture.regions.every((region) => region.readback),
+        "partial spans state their readback overrides",
+    );
+    assert.deepEqual(
+        fixture.regions.map(({ layer, omittedFrames }) => [layer, omittedFrames]),
+        [
+            ["smoke_hold_lead", [0, 1, 2]],
+            ["smoke_hold_gap", [5, 6]],
+            ["smoke_hold_tail", [10]],
+        ],
+    );
+    const diagnostics = synthesizedDiagnostics(fixture);
+    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics }, fixture.regions);
+    // The hold detail is exact, and a different held frame fails.
+    const wrongHold = diagnostics.map((entry) =>
+        entry.layer === "smoke_hold_tail" && entry.reason?.includes("hold")
+            ? { ...entry, reason: "classic;group=hold:tail@10" }
+            : entry,
+    );
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: wrongHold }, fixture.regions),
+        /missing smoke_hold_tail:4:tween-baked:classic;group=hold:tail@11/,
+    );
+    // A color-effect entry has no reason; the assertion expects exactly that shape.
+    const colorEntry = diagnostics.find((entry) => entry.kind === "color-effect");
+    assert.deepEqual(colorEntry, { frame: 1, layer: "smoke_hold_lead", kind: "color-effect" });
+    // Content stays in every frame except the omitted exposure, where Lottie drops the instance.
+    const records = [];
+    for (let frame = 0; frame < TWEEN_FRAME_COUNT; frame++) {
+        for (const region of fixture.regions) {
+            const omitted = region.omittedFrames?.includes(frame) ?? false;
+            const lottie = omitted ? ink({ area: 0, cx: 0, cy: 0, maxInk: 0 }) : ink();
+            records.push(buildTweenRecord(frame, region, ink(), lottie));
+        }
+    }
+    assertTweenComparison(records, fixture.regions, false);
+    const keptIndex = records.findIndex(({ layer, frame }) => layer === "smoke_hold_lead" && frame === 3);
+    const dropped = [...records];
+    dropped[keptIndex] = buildTweenRecord(3, fixture.regions[0], ink(), ink({ area: 0, maxInk: 0 }));
+    assert.throws(() => assertTweenComparison(dropped, fixture.regions, false), /shows smoke_hold_lead/);
+    const coloredIndex = records.findIndex(({ layer, frame }) => layer === "smoke_hold_gap" && frame === 5);
+    const restored = [...records];
+    restored[coloredIndex] = buildTweenRecord(5, fixture.regions[1], ink(), ink());
+    assert.throws(
+        () => assertTweenComparison(restored, fixture.regions, false),
+        /color-effect frame omits smoke_hold_gap from Lottie/,
+    );
+});
+
+test("nested static symbol bakes every rotated frame with slot-geometry", () => {
+    const fixture = TWEEN_FIXTURES["group-fallbacks"];
+    const spec = fixture.specs.find(({ layer }) => layer === "smoke_tween_nested_static");
+    assert.ok(spec?.container, "the nested layer names its Outer container");
+    assert.equal(spec.container, "tween_outer");
+    assert.equal(spec.item, undefined, "the Inner item defaults to the one-frame rectangle");
+    assert.deepEqual(spec.spans, [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }]);
+    assert.equal(spec.startRotation, 0);
+    const region = fixture.regions.find(({ layer }) => layer === "smoke_tween_nested_static");
+    assert.ok(region);
+    // Full-span defaults assert motion/duration 10, middle frame 0 and no end tween.
+    assert.equal(region.readback, undefined);
+    assert.deepEqual(
+        region.expectedDiagnostics?.map(({ frame }) => frame),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    );
+    assert.ok(
+        region.expectedDiagnostics?.every(
+            ({ reason, detail }) => reason === "classic" && detail === "group=slot-geometry",
+        ),
+    );
+    assert.deepEqual(fixture.groupRotations, [], "the nested span exports no group");
+    // The safety bake must keep the nested shape on every rotated frame.
+    const records = Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) =>
+        buildTweenRecord(frame, region, ink(), ink()),
+    );
+    assertTweenComparison(records, [region], false);
+    const missingFrame = [...records];
+    missingFrame[5] = buildTweenRecord(5, region, ink(), ink({ area: 0, maxInk: 0 }));
+    assert.throws(
+        () => assertTweenComparison(missingFrame, [region], false),
+        /Lottie frame 5 shows smoke_tween_nested_static/,
+    );
+    // The generator creates Outer, places Inner inside it, then tweens Outer on the stage.
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    assert.match(code, /"tween_outer"/);
+    assert.match(code, /doc\.library\.editItem\(spec\.container\)/);
+    assert.match(code, /addItemToDocument\(\{x: 0, y: 0\}, specItem\)/);
+});
+
+test("fixture generator authors only the new group fallbacks that need symbols", () => {
+    /**
+     * Builds one fixture's JSFL.
+     * @param name Fixture key.
+     * @returns Generated JSFL source.
+     */
+    const code = (name: keyof typeof TWEEN_FIXTURES) =>
+        buildTweenFixtureCode(
+            "file:///fixture.fla",
+            { width: 550, height: TWEEN_FIXTURES[name].stageHeight, frameRate: 24 },
+            TWEEN_FIXTURES[name],
+        );
+    const fallbacks = code("group-fallbacks");
+    assert.match(fallbacks, /"tween_box_pair"/);
+    assert.match(fallbacks, /"tween_box_alt"/);
+    assert.match(fallbacks, /doc\.swapElement\(/);
+    // The cover is authored late: extend the layer, split a blank keyframe, then place.
+    assert.match(fallbacks, /timeline\.insertFrames\(10, false, 0\)/);
+    assert.match(fallbacks, /timeline\.insertBlankKeyframe\(startFrame\)/);
+    assert.match(fallbacks, /timeline\.insertFrames\(10 - startFrame, false, startFrame\)/);
+    // A pair symbol gets a second symbol layer so each rectangle stays a single contour.
+    assert.match(fallbacks, /itemTimeline\.addNewLayer\(itemLayerName, "normal", true\)/);
+    // The nested layer builds a one-frame Outer graphic around the Inner rectangle.
+    assert.match(fallbacks, /"tween_outer"/);
+    assert.match(fallbacks, /doc\.library\.editItem\(spec\.container\)/);
+    assert.doesNotMatch(fallbacks, /colorMode/);
+    const holds = code("group-holds");
+    assert.match(holds, /colorMode = "alpha"/);
+    assert.match(holds, /colorAlphaPercent = 50/);
+    assert.doesNotMatch(holds, /tween_box_pair|swapElement|spec\.container/);
+    // A fixture that names no extra symbol must not pay for creating one.
+    const plain = code("classic-mix");
+    assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement|colorMode|spec\.container/);
 });

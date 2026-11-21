@@ -91,10 +91,10 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 
 **Easing approximation**: two cubic Bézier path keys for an eligible Classic translate/scale span, checked against Animate's per-frame values; otherwise the span stays a Baked tween (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
-**Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for an eligible rotating Classic tween instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale.
+**Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for eligible rotating Classic tween spans instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale. One group can carry several or partial spans on a layer: adjacent spans share an endpoint key and a gap holds with `h: 1`.
 
 **Pivot**: the local point `c` that a rotating Classic tween moves along an eased straight world-space path. The group transform uses `c` as its anchor and its world position as the animated position; the exporter solves `c` from converted frame matrices.
 
-**`G` row**: the JSFL-to-Server wire record for an eligible group transform. It carries the span, shape slot, numeric ease, local pivot `c`, and both endpoint world positions, rotations, and scales.
+**`G` row**: the JSFL-to-Server wire record for an eligible group transform, one row per span. It carries the span, shape slot, numeric ease, local pivot `c`, and both endpoint world positions, rotations, and scales.
 
 **Lottie diagnostic**: a report that a Lottie export left out or approximated something it cannot express (for example, an unsupported element, nested symbol, or unreadable symbol matrix). Each names the frame, layer, and kind of element. A diagnostic is a result, not a tool error.

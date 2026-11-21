@@ -1,6 +1,23 @@
 import { createContext, runInContext } from "node:vm";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
 
+/** One Animate tween matrix. */
+export type StageMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
+
+type TweenSpanFixture = {
+    layer?: number;
+    start: number;
+    end: number;
+    matrices: StageMatrix[];
+    startColorMode?: string;
+    ease?: number;
+    customEase?: boolean;
+    motionObject?: boolean;
+    motionTweenRotate?: string;
+    motionTweenRotateTimes?: number;
+    libraryItem?: string;
+};
+
 /**
  * Runs the production JSFL entry against minimal DOM stubs.
  * @param options Contour and timeline fixture settings.
@@ -42,6 +59,14 @@ import { bundle } from "../../src/runtime/jsfl-bundle.js";
  * @param options.tweenSpan.motionObject Whether to model a Motion span through the end of its layer.
  * @param options.tweenSpan.motionTweenRotate Animate Classic rotation mode.
  * @param options.tweenSpan.motionTweenRotateTimes Animate Classic rotation turn count.
+ * @param options.tweenSpan.libraryItem Library item name for this span's stage element.
+ * @param options.tweenSpans Several spans over the same stage layers; defaults to `[tweenSpan]`.
+ * @param options.stageMatrices Per-frame element matrices for non-span frames on the first
+ *   span's `layer` (default 0); the harness applies them to that one stage layer only.
+ * @param options.stageColorModes Per-frame color modes for the same layer and frames as
+ *   `stageMatrices` (same single-layer assumption).
+ * @param options.convertedFrameMatrices Per-frame matrix the copy's `convertToKeyframes` writes
+ *   instead of the span matrix; models a shared keyframe that reads differently per span.
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
  * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
  * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
@@ -91,18 +116,11 @@ export async function runExportLottieJsfl(options: {
     allowUnsaved?: boolean;
     startFrame?: number;
     endFrame?: number;
-    tweenSpan?: {
-        layer?: number;
-        start: number;
-        end: number;
-        matrices: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
-        startColorMode?: string;
-        ease?: number;
-        customEase?: boolean;
-        motionObject?: boolean;
-        motionTweenRotate?: string;
-        motionTweenRotateTimes?: number;
-    };
+    tweenSpan?: TweenSpanFixture;
+    tweenSpans?: TweenSpanFixture[];
+    stageMatrices?: Record<string, StageMatrix>;
+    stageColorModes?: Record<string, string>;
+    convertedFrameMatrices?: Record<string, StageMatrix>;
     convertFails?: "throw" | "noop";
     copyDir?: string;
     docClass?: string;
@@ -471,12 +489,16 @@ export async function runExportLottieJsfl(options: {
     } else {
         layers = [{ name: "Shapes", layerType: "normal", frames }];
     }
-    const span = options.tweenSpan;
-    if (span) {
+    const spans = options.tweenSpans ?? (options.tweenSpan ? [options.tweenSpan] : []);
+    // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.
+    for (const span of spans) {
         const tweenType = span.motionObject ? "motion object" : "motion";
-        // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.
         const spanLayer = span.layer ?? 0;
         const instance = symbolInstances[spanLayer];
+        const spanItem = span.libraryItem ? symbolTimelines.get(span.libraryItem) : undefined;
+        if (span.libraryItem && !spanItem) {
+            throw new Error(`fixture span names an unknown library item: ${span.libraryItem}`);
+        }
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
             const inSpan = frameIndex < span.end || span.motionObject;
             layers[spanLayer].frames[frameIndex] = {
@@ -490,12 +512,33 @@ export async function runExportLottieJsfl(options: {
                 elements: [
                     {
                         ...instance,
+                        ...(spanItem ? { libraryItem: spanItem } : {}),
                         matrix: span.matrices[inSpan ? 0 : span.end - span.start],
                         colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
                     },
                 ],
             };
         }
+    }
+    // Non-span stage frames normally repeat the placed instance; override them for held-pose fixtures.
+    // Both maps target the first span's stage layer (the harness models one tween layer).
+    const stageLayer = spans[0]?.layer ?? 0;
+    const stageOverrides: Array<{ frame: number; patch: { matrix?: StageMatrix; colorMode?: string } }> = [];
+    for (const [frameText, matrix] of Object.entries(options.stageMatrices ?? {})) {
+        stageOverrides.push({ frame: Number(frameText), patch: { matrix } });
+    }
+    for (const [frameText, colorMode] of Object.entries(options.stageColorModes ?? {})) {
+        stageOverrides.push({ frame: Number(frameText), patch: { colorMode } });
+    }
+    for (const { frame: frameIndex, patch } of stageOverrides) {
+        const frame = layers[stageLayer].frames[frameIndex];
+        if (!frame?.elements.length) {
+            throw new Error(`fixture stage override frame ${frameIndex} has no element`);
+        }
+        layers[stageLayer].frames[frameIndex] = {
+            ...frame,
+            elements: [{ ...frame.elements[0], ...patch }],
+        };
     }
     const timeline = {
         currentLayer: 0,
@@ -568,11 +611,20 @@ export async function runExportLottieJsfl(options: {
                 if (options.convertFails === "throw") {
                     throw new Error("fixture conversion failed");
                 }
-                if (!span || options.convertFails === "noop") {
+                if (options.convertFails === "noop") {
                     return;
                 }
                 const copyFrames = copyLayers[copyTimeline.currentLayer].frames;
                 for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                    const activeSpan = spans.find(
+                        (entry) =>
+                            (entry.layer ?? 0) === copyTimeline.currentLayer &&
+                            frameIndex >= entry.start &&
+                            frameIndex <= entry.end,
+                    );
+                    if (!activeSpan) {
+                        continue;
+                    }
                     copyFrames[frameIndex] = {
                         ...copyFrames[frameIndex],
                         startFrame: frameIndex,
@@ -581,9 +633,11 @@ export async function runExportLottieJsfl(options: {
                         elements: [
                             {
                                 ...copyFrames[frameIndex].elements[0],
-                                matrix: span.matrices[frameIndex - span.start],
+                                matrix:
+                                    options.convertedFrameMatrices?.[frameIndex] ??
+                                    activeSpan.matrices[frameIndex - activeSpan.start],
                                 ...(options.bakedFirstFrames
-                                    ? { firstFrame: options.bakedFirstFrames[frameIndex - span.start] }
+                                    ? { firstFrame: options.bakedFirstFrames[frameIndex - activeSpan.start] }
                                     : {}),
                             },
                         ],

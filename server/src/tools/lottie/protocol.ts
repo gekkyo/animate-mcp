@@ -165,6 +165,8 @@ export function parseExtraction(
         }
         if (rowType === "E") {
             // E: absolute start frame, absolute terminal frame, shape index (path 0), numeric Classic ease.
+            // Compact output replaces the shape with exactly two keys, so both endpoints must lie inside
+            // the exported range; its terminal frame is the last exported frame or earlier.
             const [, start, end, index, ease] = fields;
             const terminal = Number(end);
             const shape = Number(index);
@@ -192,6 +194,11 @@ export function parseExtraction(
                 ease: amount,
             });
         } else if (rowType === "G") {
+            // G: absolute start frame, absolute terminal frame, shape index (path 0), numeric ease,
+            // pivot x/y, then start and end x/y/rotation/scaleX/scaleY.
+            // Unlike E, a span may end after the exported range: its terminal transform still drives the
+            // visible frames and must extend past endFrameIndex. It must stay inside the timeline, so the
+            // largest allowed terminal is the last timeline frame, totalFrameCount - 1.
             const [, , end, shapeText, easeText, ...transformText] = fields;
             const terminal = Number(end);
             const shape = Number(shapeText);
@@ -204,7 +211,8 @@ export function parseExtraction(
                 !easeText ||
                 !Number.isInteger(terminal) ||
                 terminal <= absoluteFrame + 1 ||
-                terminal > endFrameIndex ||
+                // A span may end after the exported range: its keys still drive the visible part.
+                terminal >= totalFrameCount ||
                 !Number.isInteger(shape) ||
                 shape < 0 ||
                 !Number.isFinite(amount) ||
