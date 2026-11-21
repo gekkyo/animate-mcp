@@ -569,7 +569,11 @@ test("convert pads changing path vertex counts and preserves hold keys", () => {
 });
 
 test("JSFL and convert.ts share the same ease tolerance literals", () => {
-    const jsfl = readFileSync("server/jsfl/lottie/export-lottie.jsfl", "utf8");
+    // Group helpers live in tween-group.jsfl; read both so the literals' new home stays checked.
+    const jsfl = [
+        readFileSync("server/jsfl/lottie/export-lottie.jsfl", "utf8"),
+        readFileSync("server/jsfl/lottie/tween-group.jsfl", "utf8"),
+    ].join("\n");
     const ts = readFileSync("server/src/tools/lottie/convert.ts", "utf8");
     // The two sides cannot import each other; a mismatch would silently diverge the Bezier decision.
     assert.match(jsfl, /Math\.sqrt\(dx \* dx \+ dy \* dy\) > 0\.5/);

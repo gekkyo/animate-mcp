@@ -6,15 +6,17 @@ import {
     assertTweenComparison,
     assertTweenDiagnostics,
     assertTweenReadback,
-    buildTweenFixtureCode,
     buildTweenRecord,
     type InkMeasurement,
+} from "../../verification/smoke/lib/lottie-tween-render.mjs";
+import {
+    buildTweenFixtureCode,
     TWEEN_FIXTURES,
     TWEEN_FRAME_COUNT,
     type TweenFixture,
     type TweenRegion,
     tweenKeysForExport,
-} from "../../verification/smoke/lib/lottie-tween-render.mjs";
+} from "../../verification/smoke/lib/tween-fixtures.mjs";
 
 /** Builds a synthetic ink measurement inside a 100-150 band.
  * @param overrides Fields to replace.

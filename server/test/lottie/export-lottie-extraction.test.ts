@@ -1,0 +1,1179 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runExportLottieJsfl } from "./harness.js";
+import { callExportLottie, firstXs } from "./payload.js";
+
+test("export_lottie JSFL extracts without selection or shape-edit calls and restores the frame", async () => {
+    const called = await callExportLottie(join(tmpdir(), "movie.fla"));
+    try {
+        assert.doesNotMatch(called.generatedJsfl, /\.selection\s*=|\b(?:beginEdit|endEdit|selectNone)\s*\(/);
+        assert.match(called.generatedJsfl, /finally/);
+        assert.match(called.generatedJsfl, /uriToPlatformPath/);
+        assert.match(called.generatedJsfl, /pathURI/);
+        assert.match(called.generatedJsfl, /shapeIndex/);
+        assert.match(called.generatedJsfl, /non-finite-contour/);
+        assert.match(called.generatedJsfl, /non-solid-fill/);
+    } finally {
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("production export_lottie JSFL accepts the expected exterior noFill plus interior solid contours", async () => {
+    const { result, error, timeline } = await runExportLottieJsfl({});
+    assert.equal(error, undefined);
+    assert.match(String(result), /S\|0\|0\|Shapes\|#123456\|1\|/);
+    assert.doesNotMatch(String(result), /\|hole(?:\n|$)/);
+    assert.equal(timeline.currentFrame, 7);
+});
+
+test("production JSFL extraction rows round-trip through the Lottie parser", async () => {
+    const raw = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "round",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.equal(raw.error, undefined);
+    const root = await mkdtemp(join(tmpdir(), "lottie-roundtrip-"));
+    const outputDir = join(root, "out");
+    const flaPath = "/tmp/movie.fla";
+    const called = await callExportLottie(flaPath, { outputDir }, String(raw.result));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const stroke = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "st");
+        assert.deepEqual(stroke?.c.k[0].s, [1, 0, 0, 1]);
+        assert.equal(stroke?.w.k[0].s[0], 4);
+        assert.equal(stroke?.lc, 1);
+        assert.equal(stroke?.lj, 2);
+        assert.equal(stroke?.ml, 3);
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("production export_lottie JSFL emits one shape per layer in stacking order with layer diagnostics", async () => {
+    const rectangles = await runExportLottieJsfl({ multipleShapes: true });
+    assert.equal(rectangles.error, undefined);
+    assert.ok(
+        String(rectangles.result).indexOf("S|0|0|Front|#abcdef") <
+            String(rectangles.result).indexOf("S|0|1|Back|#123456"),
+    );
+
+    const diagnostic = await runExportLottieJsfl({
+        multipleShapes: true,
+        edgeOverrides: [{ isLine: 0, control: [40, 10] }],
+    });
+    assert.equal(diagnostic.error, undefined);
+    assert.match(String(diagnostic.result), /S\|0\|0\|Front\|#abcdef\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(diagnostic.result), /\|curve/);
+});
+
+test("production export_lottie JSFL extracts Oval and rounded-corner quadratic contours", async () => {
+    const fixtures = [
+        {
+            points: [
+                [50, 20],
+                [21.7, 27.3],
+                [10, 45],
+                [21.7, 62.65],
+                [50, 70],
+                [78.25, 62.65],
+                [90, 45],
+                [78.25, 27.3],
+            ],
+            controls: [
+                [66.55, 20],
+                [33.45, 20],
+                [10, 34.65],
+                [10, 55.35],
+                [33.45, 70],
+                [66.55, 70],
+                [90, 55.35],
+                [90, 34.65],
+            ],
+        },
+        {
+            points: [
+                [20, 10],
+                [80, 10],
+                [90, 20],
+                [90, 60],
+                [80, 70],
+                [20, 70],
+                [10, 60],
+                [10, 20],
+            ],
+            controls: [
+                [50, 10],
+                [80, 10],
+                [90, 15],
+                [90, 40],
+                [85, 70],
+                [50, 70],
+                [10, 65],
+                [10, 40],
+            ],
+        },
+    ] as const;
+    for (const fixture of fixtures) {
+        const { result, error } = await runExportLottieJsfl({
+            shapePoints: fixture.points.map(([x, y]) => [x, y]),
+            edgeOverrides: fixture.controls.map(([x, y]) => ({ isLine: 0, control: [x, y] })),
+        });
+        assert.equal(error, undefined);
+        const shape = String(result)
+            .split("\n")
+            .find((row) => row.startsWith("S|"));
+        assert.equal(shape?.split("|")[6].split(";").length, 8);
+        assert.doesNotMatch(String(result), /D\|0\|Shapes\|curve/);
+    }
+});
+
+test("production export_lottie JSFL applies Graphic loop, play-once and single-frame firstFrame rules", async () => {
+    const contents = Array.from({ length: 8 }, () => ["shape" as const]);
+
+    const loop = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Loop",
+                firstFrame: 2,
+                loop: "loop",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const playOnce = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "PlayOnce",
+                firstFrame: 2,
+                loop: "play once",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const singleFrame = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "SingleFrame",
+                firstFrame: 2,
+                loop: "single frame",
+                contents: contents.slice(0, 3),
+            },
+        ],
+    });
+    const longerThanParent = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Longer", firstFrame: 2, loop: "loop", contents }],
+    });
+    const afterExposureStart = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbolStartFrame: 2,
+        symbols: [{ name: "Delayed", firstFrame: 0, loop: "loop", contents: contents.slice(0, 3) }],
+    });
+    const reverse = await runExportLottieJsfl({
+        symbols: [{ name: "Reverse", loop: "reverse", contents: contents.slice(0, 3) }],
+    });
+    assert.equal(loop.error, undefined);
+    assert.equal(playOnce.error, undefined);
+    assert.equal(singleFrame.error, undefined);
+    assert.equal(longerThanParent.error, undefined);
+    assert.equal(afterExposureStart.error, undefined);
+    assert.equal(reverse.error, undefined);
+    assert.deepEqual(firstXs(loop.result), [30, 10, 20, 30, 10]);
+    assert.deepEqual(firstXs(playOnce.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(firstXs(singleFrame.result), [30, 30, 30, 30, 30]);
+    assert.deepEqual(firstXs(longerThanParent.result), [30, 40, 50, 60, 70]);
+    assert.deepEqual(firstXs(afterExposureStart.result), [10, 20, 30]);
+    assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
+    assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
+    assert.doesNotMatch(String(reverse.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL loops MovieClips from exposure start", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbolStartFrame: 1,
+        symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+});
+
+test("production export_lottie JSFL simulates MovieClip keyframe scripts and labels", async () => {
+    const contents = [["shape"], ["shape"], ["shape"]];
+    const stop = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Stop", itemType: "movie clip", contents, scripts: { 2: "stop();" } }],
+    });
+    const label = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Label",
+                itemType: "movie clip",
+                contents,
+                scripts: { 0: "this.gotoAndStop('end');" },
+                labels: { 2: "end" },
+            },
+        ],
+    });
+    const loopBack = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "LoopBack",
+                itemType: "movie clip",
+                contents,
+                scripts: { 0: "stop(); play();", 2: "gotoAndPlay(1);" },
+            },
+        ],
+    });
+    for (const run of [stop, label, loopBack]) {
+        assert.equal(run.error, undefined);
+    }
+    assert.deepEqual(firstXs(stop.result), [10, 20, 30, 30, 30]);
+    assert.deepEqual(firstXs(label.result), [30, 30, 30, 30]);
+    assert.deepEqual(firstXs(loopBack.result), [10, 20, 10, 20, 10]);
+});
+
+test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and falls back to its loop", async () => {
+    for (const script of [
+        "if (ready) { stop(); }",
+        "gotoAndPlay(current);",
+        'gotoAndStop("missing");',
+        "gotoAndPlay(1);",
+    ]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [
+                {
+                    name: "Movie",
+                    itemType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                    scripts: { 0: script },
+                },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+    }
+});
+
+test("production export_lottie JSFL rejects invalid call arguments before playback", async () => {
+    for (const script of ["stop(1);", "gotoAndStop();", "gotoAndStop(0);", "gotoAndStop(4);"]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 5,
+            symbols: [
+                {
+                    name: "Movie",
+                    itemType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                    scripts: { 0: script },
+                },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10, 20]);
+    }
+});
+
+test("production export_lottie JSFL rejects unreachable jump cycles for the whole MovieClip", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "gotoAndPlay(3);", 1: "gotoAndPlay(4);", 3: "gotoAndPlay(2);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Movie\|frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 30, 40, 10]);
+});
+
+test("production export_lottie JSFL chooses simple-loop fallback for the whole MovieClip", async () => {
+    const fixtures: Record<number, string>[] = [
+        { 0: "gotoAndPlay(2);", 2: "if (ready) stop();" },
+        { 0: "gotoAndPlay(2); unsupported();" },
+    ];
+    for (const scripts of fixtures) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]], scripts }],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), /D\|0\|Movie\|frame-script/);
+        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+    }
+});
+
+test("production export_lottie JSFL accepts newline-delimited calls without semicolons and comments", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 1: "// ignored\n/* also ignored */\nthis.stop()\n" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.doesNotMatch(String(result), /frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 20, 20]);
+});
+
+test("production export_lottie JSFL rejects frame comments as goto labels", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: 'gotoAndStop("note");' },
+                labels: { 2: "note" },
+                labelTypes: { 2: "comment" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Movie\|frame-script/);
+    assert.deepEqual(firstXs(result), [10, 20, 30]);
+});
+
+test("production export_lottie JSFL ignores Graphic scripts but diagnoses main-timeline keyframe scripts", async () => {
+    const graphic = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "Graphic", contents: [["shape"], ["shape"], ["shape"]], scripts: { 0: "stop();" } }],
+    });
+    const main = await runExportLottieJsfl({ mainScripts: { 1: "stop();" } });
+    const emptyMain = await runExportLottieJsfl({ mainScripts: { 1: " \n\t " } });
+    assert.equal(graphic.error, undefined);
+    assert.deepEqual(firstXs(graphic.result), [10, 20, 30]);
+    assert.doesNotMatch(String(graphic.result), /frame-script/);
+    assert.equal(main.error, undefined);
+    assert.match(String(main.result), /D\|1\|Shapes\|frame-script/);
+    assert.match(String(main.result), /S\|1\|0\|Shapes\|/);
+    assert.equal(emptyMain.error, undefined);
+    assert.doesNotMatch(String(emptyMain.result), /frame-script/);
+});
+
+test("production export_lottie JSFL ties nested MovieClip playback to the parent's inner frame", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Outer",
+                itemType: "movie clip",
+                contents: [["nested:Child"], ["nested:Child"], ["nested:Child"]],
+                scripts: { 2: "stop();" },
+            },
+            {
+                name: "Child",
+                itemType: "movie clip",
+                onStage: false,
+                contents: [["shape"], ["shape"]],
+                scripts: { 1: "stop();" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // Known limit: a stopped parent also freezes the child's elapsed inner-frame arithmetic.
+    assert.deepEqual(firstXs(result), [10, 20, 10, 10]);
+});
+
+test("production export_lottie JSFL uses instance symbolType for playback and unsupported types", async () => {
+    const contents = [["shape"], ["shape"], ["shape"]];
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "MovieAsGraphic",
+                itemType: "movie clip",
+                symbolType: "graphic",
+                loop: "single frame",
+                firstFrame: 1,
+                contents,
+            },
+            {
+                name: "ButtonAsGraphic",
+                itemType: "button",
+                symbolType: "graphic",
+                loop: "single frame",
+                firstFrame: 2,
+                contents,
+            },
+            { name: "Button", itemType: "button", contents },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.deepEqual(
+        rows
+            .filter((line) => line.startsWith("S|") && line.includes("|MovieAsGraphic|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
+        [20, 20, 20, 20],
+    );
+    assert.deepEqual(
+        rows
+            .filter((line) => line.startsWith("S|") && line.includes("|ButtonAsGraphic|"))
+            .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0])),
+        [30, 30, 30, 30],
+    );
+    assert.match(String(result), /D\|0\|Button\|nested-symbol/);
+    assert.doesNotMatch(String(result), /\|ButtonAsGraphic\|nested-symbol/);
+});
+
+test("production export_lottie JSFL bakes the complete instance affine matrix into rectangle vertices", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Affine",
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shape = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        shape
+            ?.split("|")[6]
+            .split(";")
+            .map((point) => point.split(",").map(Number)),
+        [
+            [79.88, 74.648],
+            [157.736, 119.27600000000001],
+            [133.898, 160.856],
+            [56.041999999999994, 116.22800000000001],
+        ],
+    );
+});
+
+test("production export_lottie JSFL transforms symbol quadratic controls with the instance matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "CurvedAffine",
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+                edgeOverrides: [{ isLine: 0, control: [20, 30] }],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shapeRow = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("S|"));
+    const transformedPoint = shapeRow?.split("|")[6].split(";")[0].split(",").map(Number);
+    assert.deepEqual(transformedPoint, [79.88, 74.648, 88.883, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
+});
+
+test("production export_lottie JSFL composes rotated parent and scaled child matrices for vertices, controls and strokes", async () => {
+    const stroke = Array.from({ length: 4 }, () => ({
+        stroke: { style: "solid", color: "#ff0000", thickness: 4, capType: "round", joinType: "miter", miterLimit: 3 },
+        isLine: 0,
+        control: [20, 30] as [number, number],
+    }));
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "Parent",
+                matrix: { a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 20 },
+                childMatrix: { a: 2, b: 0, c: 0, d: 2, tx: 5, ty: 7 },
+                contents: [["nested:Child"]],
+            },
+            { name: "Child", onStage: false, edgeOverrides: stroke },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].split("|")[6].split(";")[0].split(",").map(Number), [53, 45, 33, 65]);
+    assert.match(rows[0], /\|#ff0000\|8\|round\|miter\|3/);
+});
+
+test("production export_lottie JSFL composes three-level playback with child exposure in parent frame coordinates", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 6,
+        symbols: [
+            {
+                name: "Outer",
+                contents: [[], ["nested:Middle"], ["nested:Middle"], ["nested:Middle"]],
+                childStartFrame: 1,
+            },
+            {
+                name: "Middle",
+                onStage: false,
+                itemType: "movie clip",
+                contents: [["nested:Leaf"], ["nested:Leaf"], ["nested:Leaf"]],
+            },
+            { name: "Leaf", onStage: false, contents: [["shape"], ["shape"]] },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        rows.map((row) => [Number(row.split("|")[1]), Number(row.split("|")[6].split(";")[0].split(",")[0])]),
+        [
+            [1, 10],
+            [2, 20],
+            [3, 10],
+            [5, 10],
+        ],
+    );
+});
+
+test("production export_lottie JSFL diagnoses unsupported symbols and unreadable matrices", async () => {
+    const nested = await runExportLottieJsfl({ symbols: [{ name: "Outer", contents: [["button"]] }] });
+    const unreadableMatrix = await runExportLottieJsfl({
+        symbols: [{ name: "NoMatrix", matrix: null }],
+    });
+    assert.equal(nested.error, undefined);
+    assert.match(String(nested.result), /D\|0\|Outer\|nested-symbol/);
+    assert.equal(unreadableMatrix.error, undefined);
+    assert.match(String(unreadableMatrix.result), /D\|0\|NoMatrix\|matrix/);
+    assert.doesNotMatch(String(unreadableMatrix.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL diagnoses color effects and masked/tweened layers at nested depth", async () => {
+    for (const [attribute, expected] of [
+        [{ childColorMode: "tint" }, "color-effect"],
+        [{ innerLayerType: "mask" }, "mask"],
+        [{ innerTween: true }, "tween"],
+    ] as const) {
+        const { result, error } = await runExportLottieJsfl({
+            symbols: [
+                { name: "Outer", contents: [["nested:Child"]], ...attribute },
+                { name: "Child", onStage: false },
+            ],
+        });
+        assert.equal(error, undefined);
+        assert.match(String(result), new RegExp(`D\\|0\\|Outer\\|${expected}`));
+        assert.doesNotMatch(String(result), /\nS\|/);
+    }
+});
+
+test("production export_lottie JSFL diagnoses degenerate symbol matrices", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Degenerate", matrix: { a: 0.000091552734375, b: 0, c: 0, d: 1, tx: 0, ty: 0 } }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Degenerate\|matrix/);
+    assert.doesNotMatch(String(result), /\nS\|/);
+});
+
+test("production export_lottie JSFL scales symbol strokes only for similarity matrices", async () => {
+    const strokeEdges = Array.from({ length: 4 }, () => ({
+        stroke: { style: "solid", color: "#FF0000", thickness: 4, capType: "none", joinType: "bevel", miterLimit: 2 },
+    }));
+    const uniform = await runExportLottieJsfl({
+        symbols: [{ name: "Uniform", matrix: { a: 0, b: 2, c: -2, d: 0, tx: 10, ty: 20 }, edgeOverrides: strokeEdges }],
+    });
+    const skewed = await runExportLottieJsfl({
+        symbols: [{ name: "Skewed", matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 }, edgeOverrides: strokeEdges }],
+    });
+    assert.equal(uniform.error, undefined);
+    assert.match(String(uniform.result), /\|#ff0000\|8\|none\|bevel\|2/);
+    assert.match(String(skewed.result), /D\|0\|Skewed\|matrix/);
+});
+
+test("production export_lottie JSFL diagnoses color effects on the symbol instance itself", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Tinted", colorMode: "tint" }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|Tinted\|color-effect/);
+    assert.doesNotMatch(String(result), /\nS\|/);
+});
+
+test("production export_lottie JSFL exports symbol curves and diagnoses strokes and text", async () => {
+    const curve = await runExportLottieJsfl({
+        symbols: [{ name: "Curve", edgeOverrides: [{ isLine: 0, control: [40, 10] }] }],
+    });
+    const stroke = await runExportLottieJsfl({
+        symbols: [{ name: "Stroke", edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "solid" } })) }],
+    });
+    const contents = await runExportLottieJsfl({
+        symbols: [{ name: "Contents", contents: [["text"]] }],
+    });
+    assert.match(String(curve.result), /S\|0\|0\|Curve\|#123456\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(curve.result), /\|Curve\|curve/);
+    assert.match(String(stroke.result), /D\|0\|Stroke\|non-solid-stroke/);
+    assert.match(String(contents.result), /D\|0\|Contents\|text/);
+});
+
+test("production export_lottie JSFL diagnoses bitmap instances inside symbols as images", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "BitmapHolder", contents: [["bitmap"]] }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /D\|0\|BitmapHolder\|image/);
+});
+
+test("production export_lottie JSFL keeps multiple symbol instances in parent layer order", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            { name: "Front", matrix: { a: 1, b: 0, c: 0, d: 1, tx: 30, ty: 0 } },
+            { name: "Back", matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shapeRows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.match(shapeRows[0], /\|Front\|/);
+    assert.match(shapeRows[1], /\|Back\|/);
+    assert.equal(shapeRows[0].split("|")[6].split(";")[0], "40,20");
+    assert.equal(shapeRows[1].split("|")[6].split(";")[0], "10,20");
+});
+
+test("production export_lottie JSFL reverses back-to-front elements within stage and symbol layers", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        sameLayerSymbolShape: true,
+        symbols: [{ name: "FrontSymbol", contents: [["shape", "shape"]] }],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("S|"));
+    assert.deepEqual(
+        rows.map((row) => row.split("|")[4]),
+        ["#abcdef", "#123456", "#123456"],
+        "Animate element 0 is the rear element in both symbol and stage layer contents",
+    );
+    assert.deepEqual(
+        rows.map((row) => Number(row.split("|")[2])),
+        [0, 1, 2],
+    );
+});
+
+test("production export_lottie JSFL exports matching strokes and diagnoses unsupported stroke records", async () => {
+    const stroke = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.equal(stroke.error, undefined);
+    assert.match(String(stroke.result), /S\|0\|0\|Shapes\|#123456\|1\|.*\|#ff0000\|4\|round\|miter\|3/);
+
+    const caseOnlyColorDifference = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: "solid",
+                color: index === 1 ? "#ff0000" : "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(caseOnlyColorDifference.result), /\|#ff0000\|4\|round\|miter\|3/);
+    assert.doesNotMatch(String(caseOnlyColorDifference.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const mixed = await runExportLottieJsfl({
+        edgeOverrides: [
+            {
+                stroke: {
+                    style: "solid",
+                    color: "#FF0000",
+                    thickness: 4,
+                    capType: "round",
+                    joinType: "miter",
+                    miterLimit: 3,
+                },
+            },
+        ],
+    });
+    assert.match(String(mixed.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const differing = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: index === 2 ? 5 : 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(differing.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const capNone = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(capNone.result), /\|none\|miter\|3/);
+
+    const invalidCap = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "unknown",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(invalidCap.result), /D\|0\|Shapes\|non-solid-stroke/);
+    assert.doesNotMatch(String(invalidCap.result), /\nS\|/);
+
+    const invalidJoin = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "unknown",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(invalidJoin.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const invalidMiter = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "none",
+                joinType: "miter",
+                miterLimit: 0,
+            },
+        })),
+    });
+    assert.match(String(invalidMiter.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const invalidCapRoot = await mkdtemp(join(tmpdir(), "lottie-invalid-cap-"));
+    const invalidCapPath = join(invalidCapRoot, "movie.fla");
+    const exportedInvalidCap = await callExportLottie(
+        invalidCapPath,
+        { outputDir: join(invalidCapRoot, "out") },
+        String(invalidCap.result),
+    );
+    try {
+        assert.equal(exportedInvalidCap.result.isError, undefined);
+    } finally {
+        await rm(invalidCapRoot, { recursive: true, force: true });
+        await rm(exportedInvalidCap.directory, { recursive: true, force: true });
+    }
+
+    const nonSolid = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({ stroke: { style: "dash" } })),
+    });
+    assert.match(String(nonSolid.result), /D\|0\|Shapes\|non-solid-stroke/);
+
+    const mixedAndNonSolid = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, (_, index) => ({
+            stroke: {
+                style: index === 0 ? "dash" : "solid",
+                color: "#FF0000",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(mixedAndNonSolid.result), /D\|0\|Shapes\|mixed-stroke/);
+
+    const translucent = await runExportLottieJsfl({
+        edgeOverrides: Array.from({ length: 4 }, () => ({
+            stroke: {
+                style: "solid",
+                color: "#FF000080",
+                thickness: 4,
+                capType: "round",
+                joinType: "miter",
+                miterLimit: 3,
+            },
+        })),
+    });
+    assert.match(String(translucent.result), /S\|0\|0\|Shapes\|#123456\|1\|.*\|#ff000080\|4\|round\|miter\|3/);
+    assert.doesNotMatch(String(translucent.result), /D\|0\|Shapes\|non-opaque-stroke/);
+
+    const curve = await runExportLottieJsfl({ edgeOverrides: [{ isLine: 0, control: [40, 10] }] });
+    assert.equal(curve.error, undefined);
+    assert.match(String(curve.result), /S\|0\|0\|Shapes\|#123456\|1\|10,20,40,10/);
+    assert.doesNotMatch(String(curve.result), /D\|0\|Shapes\|curve/);
+
+    // Real Animate returns a Stroke object with style "noStroke" for stroke-less edges.
+    const noStroke = await runExportLottieJsfl({
+        edgeOverrides: [{ stroke: { style: "noStroke" } }, { stroke: { style: "noStroke" } }],
+    });
+    assert.equal(noStroke.error, undefined);
+    assert.match(String(noStroke.result), /S\|0\|0\|Shapes\|#123456\|1\|/);
+    assert.doesNotMatch(String(noStroke.result), /\|mixed-stroke/);
+});
+
+test("production export_lottie JSFL diagnoses one-edge curves and unreadable quadratic controls", async () => {
+    const oneEdge = await runExportLottieJsfl({
+        shapePoints: [[10, 20]],
+        edgeOverrides: [{ isLine: 0, control: [15, 10] }],
+    });
+    const thrownControl = await runExportLottieJsfl({
+        edgeOverrides: [{ isLine: 0, controlFailure: "throw" }],
+    });
+    const nonFiniteControl = await runExportLottieJsfl({
+        edgeOverrides: [{ isLine: 0, controlFailure: "non-finite" }],
+    });
+    for (const result of [oneEdge, thrownControl, nonFiniteControl]) {
+        assert.equal(result.error, undefined);
+        assert.match(String(result.result), /D\|0\|Shapes\|curve/);
+        assert.doesNotMatch(String(result.result), /\nS\|/);
+    }
+});
+
+test("production export_lottie JSFL splits open edge graphs into chains", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#ff0000",
+        thickness: 4,
+        capType: "round",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    /**
+     * Runs the extractor for open graph contours with the requested walk order.
+     * @param paths Open contours represented as edge lists.
+     * @param reverseOpenWalk Whether to reverse each contour's edge order.
+     * @param edgeOverrides Per-edge stroke and geometry overrides.
+     * @returns Raw JSFL extraction result.
+     */
+    const run = async (
+        paths: {
+            from: [number, number];
+            to: [number, number];
+            control?: [number, number];
+            controlStart?: [number, number];
+            controlEnd?: [number, number];
+        }[][],
+        reverseOpenWalk = false,
+        edgeOverrides = Array.from({ length: 8 }, () => ({ stroke })),
+    ) =>
+        runExportLottieJsfl({
+            noFill: true,
+            openPaths: paths,
+            reverseOpenWalk,
+            edgeOverrides,
+        });
+    const chain = [
+        { from: [0, 0] as [number, number], to: [10, 0] as [number, number] },
+        { from: [10, 0] as [number, number], to: [20, 0] as [number, number] },
+        { from: [20, 0] as [number, number], to: [30, 0] as [number, number] },
+    ];
+    for (const reverse of [false, true]) {
+        const lineChain = await run([chain], reverse);
+        assert.equal(lineChain.error, undefined);
+        assert.equal((String(lineChain.result).match(/\nS\|0\|/g) ?? []).length, 1);
+        assert.match(
+            String(lineChain.result),
+            /(?:0,0,0,0,0,0;10,0,10,0,10,0;20,0,20,0,20,0;30,0,30,0,30,0|30,0,30,0,30,0;20,0,20,0,20,0;10,0,10,0,10,0;0,0,0,0,0,0)/,
+        );
+        const curveChain = await run(
+            [[chain[0], { from: chain[1].from, to: chain[1].to, control: [15, 5] }, chain[2]]],
+            reverse,
+        );
+        assert.equal(curveChain.error, undefined);
+        assert.match(String(curveChain.result), /15,5/);
+        const branch = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                ],
+            ],
+            reverse,
+        );
+        assert.equal(branch.error, undefined);
+        assert.equal((String(branch.result).match(/\nS\|0\|/g) ?? []).length, 3);
+        const disjoint = await run([[{ from: [0, 0], to: [10, 0] }], [{ from: [20, 0], to: [30, 0] }]], reverse);
+        assert.equal(disjoint.error, undefined);
+        assert.equal((String(disjoint.result).match(/\nS\|0\|/g) ?? []).length, 2);
+        const cycle = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                    { from: [10, 10], to: [0, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.equal(cycle.error, undefined);
+        assert.match(String(cycle.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(cycle.result), /\nS\|/);
+        const tailedCycle = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [10, 10] },
+                    { from: [10, 10], to: [0, 0] },
+                    { from: [0, 0], to: [-10, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(tailedCycle.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(tailedCycle.result), /\nS\|/);
+        const straightCurveLoop = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [0, 0], control: [5, 5] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(straightCurveLoop.result), /D\|0\|Shapes\|open-contour/);
+        assert.doesNotMatch(String(straightCurveLoop.result), /\nS\|/);
+        const mixedStroke = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0] },
+                ],
+            ],
+            reverse,
+            [{ stroke }, { stroke: { ...stroke, color: "#0000ff" } }],
+        );
+        assert.match(String(mixedStroke.result), /D\|0\|Shapes\|mixed-stroke/);
+        const mismatchedCurve = await run(
+            [
+                [
+                    { from: [0, 0], to: [10, 0] },
+                    { from: [10, 0], to: [20, 0], control: [15, 5], controlStart: [11, 0] },
+                ],
+            ],
+            reverse,
+        );
+        assert.match(String(mismatchedCurve.result), /D\|0\|Shapes\|curve/);
+    }
+});
+
+test("production export_lottie JSFL diagnoses interior noFill and duplicate solids but exports translucent fill", async () => {
+    const hole = await runExportLottieJsfl({ interiorNoFill: true });
+    assert.equal(hole.error, undefined);
+    assert.match(String(hole.result), /D\|0\|Shapes\|hole/);
+
+    const multiple = await runExportLottieJsfl({ duplicateSolid: true });
+    assert.equal(multiple.error, undefined);
+    assert.match(String(multiple.result), /D\|0\|Shapes\|multiple-contours/);
+
+    const translucent = await runExportLottieJsfl({ fillColor: "#12345680" });
+    assert.equal(translucent.error, undefined);
+    assert.match(String(translucent.result), /S\|0\|0\|Shapes\|#12345680\|1\|/);
+    assert.doesNotMatch(String(translucent.result), /non-opaque-fill/);
+});
+
+test("production export_lottie JSFL exports stroked no-fill contours and open paths", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#FF0000",
+        thickness: 4,
+        capType: "square",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    const closedNoFill = await runExportLottieJsfl({
+        noFill: true,
+        edgeOverrides: Array.from({ length: 4 }, () => ({ stroke })),
+    });
+    assert.equal(closedNoFill.error, undefined);
+    assert.match(String(closedNoFill.result), /S\|0\|0\|Shapes\|\|1\|.*\|#ff0000\|4\|square\|miter\|3/);
+
+    const openLine = await runExportLottieJsfl({
+        noFill: true,
+        contourOpen: true,
+        shapePoints: [
+            [10, 20],
+            [70, 80],
+        ],
+        edgeOverrides: [{ stroke }, { stroke }],
+    });
+    assert.equal(openLine.error, undefined);
+    const openLinePayload = String(openLine.result);
+    assert.match(
+        openLinePayload,
+        /S\|0\|0\|Shapes\|\|open\|10,20,10,20,10,20;70,80,70,80,70,80\|#ff0000\|4\|square\|miter\|3\|0/,
+    );
+
+    const emptyNoFill = await runExportLottieJsfl({ noFill: true });
+    assert.equal(emptyNoFill.error, undefined);
+    assert.doesNotMatch(String(emptyNoFill.result), /(?:^|\n)[SD]\|/);
+
+    const openCurve = await runExportLottieJsfl({
+        noFill: true,
+        contourOpen: true,
+        shapePoints: [
+            [10, 20],
+            [70, 80],
+        ],
+        edgeOverrides: [{ isLine: 0, control: [25, 30], stroke }, { stroke }],
+    });
+    assert.equal(openCurve.error, undefined);
+    const openCurvePayload = String(openCurve.result);
+    assert.match(openCurvePayload, /S\|0\|0\|Shapes\|\|open\|10,20,10,20,25,30;70,80,25,30,70,80/);
+
+    const reverseCurveTraversal = await runExportLottieJsfl({
+        noFill: true,
+        contourOpen: true,
+        shapePoints: [
+            [70, 80],
+            [10, 20],
+        ],
+        edgeOverrides: [
+            {
+                isLine: 0,
+                control: [25, 30],
+                controlStart: [10, 20],
+                controlEnd: [70, 80],
+                stroke,
+            },
+            { stroke },
+        ],
+    });
+    assert.equal(reverseCurveTraversal.error, undefined);
+    assert.match(String(reverseCurveTraversal.result), /S\|0\|0\|Shapes\|\|open\|.*25,30,.*\|0/);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-open-line-"));
+    const outputDir = join(root, "out");
+    const called = await callExportLottie(join(root, "movie.fla"), { outputDir }, openLinePayload);
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const layer = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0];
+        const path = layer.shapes.find(({ ty }: { ty: string }) => ty === "sh");
+        assert.equal(path.ks.k[0].s[0].c, false);
+        const strokeItem = layer.shapes.find(({ ty }: { ty: string }) => ty === "st");
+        assert.equal(strokeItem?.lc, 3);
+        assert.ok(!layer.shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+
+    const curveRoot = await mkdtemp(join(tmpdir(), "lottie-open-curve-"));
+    const curveOutput = join(curveRoot, "out");
+    const curveExport = await callExportLottie(
+        join(curveRoot, "movie.fla"),
+        { outputDir: curveOutput },
+        openCurvePayload,
+    );
+    try {
+        assert.equal(curveExport.result.isError, undefined, JSON.stringify(curveExport.result));
+        const curveLayer = JSON.parse(await readFile(join(curveOutput, "movie.json"), "utf8")).layers[0];
+        const path = curveLayer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+        assert.equal(path.c, false);
+        assert.equal(path.v.length, 2);
+        assert.deepEqual(path.o, [
+            [10, 6.666666666666667],
+            [0, 0],
+        ]);
+        assert.deepEqual(path.i, [
+            [0, 0],
+            [-30, -33.333333333333336],
+        ]);
+        assert.ok(curveLayer.shapes.some(({ ty }: { ty: string }) => ty === "st"));
+        assert.ok(!curveLayer.shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+    } finally {
+        await rm(curveRoot, { recursive: true, force: true });
+        await rm(curveExport.directory, { recursive: true, force: true });
+    }
+
+    const reversedOpenCurve = await runExportLottieJsfl({
+        noFill: true,
+        contourOpen: true,
+        shapePoints: [
+            [10, 20],
+            [70, 80],
+        ],
+        edgeOverrides: [{ stroke }, { isLine: 0, control: [25, 30], stroke }],
+    });
+    assert.equal(reversedOpenCurve.error, undefined);
+    const reversedCurveExport = await callExportLottie(
+        join(curveRoot, "movie.fla"),
+        { outputDir: curveOutput },
+        String(reversedOpenCurve.result),
+    );
+    try {
+        assert.equal(reversedCurveExport.result.isError, undefined, JSON.stringify(reversedCurveExport.result));
+        const curveLayer = JSON.parse(await readFile(join(curveOutput, "movie.json"), "utf8")).layers[0];
+        const path = curveLayer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+        assert.deepEqual(path.o[0], [10, 6.666666666666667]);
+        assert.deepEqual(path.i[1], [-30, -33.333333333333336]);
+    } finally {
+        await rm(reversedCurveExport.directory, { recursive: true, force: true });
+    }
+
+    const multiEdgeOpen = await runExportLottieJsfl({
+        noFill: true,
+        contourOpen: true,
+        shapePoints: [
+            [10, 20],
+            [40, 50],
+            [70, 80],
+        ],
+        edgeOverrides: [{ stroke }, { stroke }, { stroke }],
+    });
+    assert.equal(multiEdgeOpen.error, undefined);
+    assert.match(String(multiEdgeOpen.result), /D\|0\|Shapes\|open-contour/);
+    assert.doesNotMatch(String(multiEdgeOpen.result), /\nS\|/);
+});
+
+test("production export_lottie JSFL restores currentFrame after an extraction exception", async () => {
+    const { error, timeline } = await runExportLottieJsfl({ throwAtFrame: 1 });
+    assert.match(String(error), /fixture frame access failed/);
+    assert.equal(timeline.currentFrame, 7);
+});

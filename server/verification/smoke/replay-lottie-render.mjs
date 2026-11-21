@@ -13,9 +13,8 @@ import {
     assertTweenReadback,
     buildTweenRecord,
     measureInk,
-    TWEEN_FIXTURES,
-    TWEEN_FRAME_COUNT,
 } from "./lib/lottie-tween-render.mjs";
+import { TWEEN_FIXTURES, TWEEN_FRAME_COUNT } from "./lib/tween-fixtures.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
 
