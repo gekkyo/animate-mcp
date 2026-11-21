@@ -13,12 +13,9 @@ In shared worktrees, preserve other lanes' changes: do not use `git restore`, `g
 
 Before implementing JSFL, AIR descriptor checks or driving real Animate, read `docs/animate-quirks.md` and any applicable feature ticket or prototype findings. `GLOSSARY.md` and `docs/adr/` are version-controlled.
 
-Real-Animate smoke prerequisites (e.g. `LOTTIE_BROWSER_PATH` for `smoke-lottie-render`) are in `SMOKE_TESTS.md`; read it before the first live run. `npm run smoke` only SKIPs `lottie-render` without that variable, so run it with the direct command listed there.
+Real-Animate smoke: prerequisites, the pre-run gates (lint, focused JSFL VM test, `smoke:replay`) and the run procedure are in `SMOKE_TESTS.md`; read it before the first live run.
 
 For an Animate API no doc names, follow "Probing an unknown Animate API" in `docs/animate-quirks.md` before implementing.
-
-Before each real-Animate run, pass `npm run lint` and the focused vm test of that JSFL first (e.g. `server/test/lottie/export-lottie-*.test.ts`); fix causes found offline before spending a live run, and stop at the approved run count. After each failed live run, state a cause hypothesis from the evidence before rerunning.
-Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
 
 For a local built-server MCP call, run `npm run build`, then call through an Entrance, e.g. `npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'`; check the result before trusting a separately registered server.
 

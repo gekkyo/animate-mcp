@@ -51,6 +51,7 @@ animate-mcp-isolated-publish-hXHKlo.js
 ## JSFL runtime and shape extraction (verified on Animate 2027, macOS, via the Lottie export work)
 
 - The runtime is ES3: `Object.keys` and similar ES5 library methods fail at run time even though ESLint's ES5 parser accepts them (now blocked by `no-restricted-properties`). A trailing comma in call arguments is a syntax error, and a script that fails to start surfaces only as `Run timed out after 30000 ms`.
+- When a JSFL Run does not return, suspect a modal dialog first (the auto-recovery dialog, or a Library item name already in use), close it, and rerun.
 - A JSFL entry must return a `serialize(...)` JSON string; a plain string breaks the Runner's `JSON.parse`.
 - Edges without a line still return a `Stroke` object; test `edge.stroke.style !== "noStroke"`, not truthiness.
 - `HalfEdge.id` is a number; walking `getHalfEdge()` / `getNext()` / `getVertex()` closed a 4-vertex rectangle contour. Vertex coordinates matched stage coordinates for raw rectangles and symbol-local vertices transformed by the instance matrix.

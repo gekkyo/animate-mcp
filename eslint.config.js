@@ -60,6 +60,16 @@ export default [
     rules: {
       ...jsdocRules,
       "no-restricted-globals": ["error", { name: "JSON", message: "JSFL does not provide the JSON global." }],
+      // Scope maps are plain objects: a Library name like "constructor" must not be a bare key.
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "MemberExpression[computed=true][object.name=/^(scope(Ease|Groups|Slots|Timelines|Bounds)|groupSlots)$/]:not([property.name='mapKey']):not([property.callee.name='scopeMapKey'])",
+          message:
+            "Index the scope maps only with scopeMapKey(scope) (or the prefixed local `mapKey`); a Library name can collide with Object.prototype.",
+        },
+      ],
       // ES3 runtime: ES5 library methods parse fine but are missing when Animate runs the script.
       "no-restricted-properties": [
         "error",

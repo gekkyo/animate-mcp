@@ -4,6 +4,8 @@
 
 Start Animate on a Mac. **Manually save and close open documents**, then run from the repository root. Also close existing Test Movie Players before prompt tests. Do not interact with Animate during a run. Real-Animate tests do not run in CI.
 
+Before each real-Animate run, pass `npm run lint` and the focused VM test of the JSFL you changed (e.g. `npx tsx --test server/test/lottie/export-lottie-*.test.ts`). Fix causes found offline instead of spending a run, and stop at the approved run count. After a failed run, state a cause hypothesis from the evidence before rerunning. Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
+
 | Scope | Command | Model billing |
 | --- | --- | --- |
 | Smoke | `npm run build && npm run smoke` | No |
@@ -17,6 +19,8 @@ Prompt tests give natural-language instructions to an AI and verify the resultin
 ## Results and safety
 
 - **Evidence:** `summary.json` and individual logs in `verification-runs/<run-ID>/`. Smoke also writes `smoke-report.json`. Review CLI output before sharing.
+- **`smoke:live` exit line:** its last line is `SMOKE_LIVE_EXIT: <code> evidence: verification-runs/<run-ID>` (`evidence` is omitted when no live run started). It is printed on success and failure, including when an earlier gate fails; treat the code as the verdict.
+- **Startup ping:** `smoke:live` sends one trivial JSFL Run before any fixture work. If Animate does not answer within 10 s it stops with `Animate is not responding: check for a modal dialog (auto-recovery, library name conflict) and close it`; close the dialog and rerun.
 - **Stopping:** Each scenario runs once, sequentially, without retries. Stop after three consecutive failures or an Animate exit, restart, unresponsive state, or document cleanup failure. Combined runs do not proceed to prompt tests after a smoke failure.
 - **Cleanup:** User documents are never closed automatically. Close any remaining Test Movie Player manually.
 - **`testmovie`:** Included in prompt tests. Cleanup closes all Players. The harness checks for an empty document session, but you must manually confirm that no existing Players are open.
