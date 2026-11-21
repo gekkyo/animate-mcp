@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runExportLottieJsfl } from "./harness.js";
-import { callExportLottie, firstXs } from "./payload.js";
+import { callExportLottie, extractionWithRows, firstXs } from "./payload.js";
 
 test("export_lottie JSFL extracts without selection or shape-edit calls and restores the frame", async () => {
     const called = await callExportLottie(join(tmpdir(), "movie.fla"));
@@ -60,6 +60,90 @@ test("production JSFL extraction rows round-trip through the Lottie parser", asy
     } finally {
         await rm(root, { recursive: true, force: true });
         await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie decodes nested A/I rows with a viewport offset through the tool", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-nested-roundtrip-"));
+    const outputDir = join(root, "out");
+    const path = join(root, "movie.fla");
+    const rows = [
+        "I|0|sym|Sym|loop|0|1|0|0|1|50|100",
+        "A|sym|Sym|1|20|10",
+        "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
+    ];
+    const called = await callExportLottie(path, { outputDir }, extractionWithRows(path, rows, 0, 0, 1));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.equal(animation.assets.length, 1);
+        assert.equal(animation.assets[0].id, "comp_sym");
+        // The asset grows by the offset and its ungrouped shape layer wraps the shift in a group.
+        assert.equal(animation.assets[0].w, 570);
+        assert.equal(animation.assets[0].h, 410);
+        const group = animation.assets[0].layers[0].shapes[0];
+        assert.equal(group.ty, "gr");
+        assert.deepEqual(group.it.find((item: { ty: string }) => item.ty === "tr").p.k, [20, 10]);
+        // The root instance compensates the offset in its anchor.
+        assert.equal(animation.layers[0].refId, "comp_sym");
+        assert.deepEqual(animation.layers[0].ks.a.k, [20, 10, 0]);
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("later ranges start instance rows and the flattened fallback at the same symbol frame", async () => {
+    /**
+     * Reads the first x of the first shape row at a stage frame.
+     * @param payload Raw JSFL result.
+     * @param frame Zero-based stage frame.
+     * @returns First vertex x, or undefined without a row.
+     */
+    const firstXAt = (payload: unknown, frame: number) =>
+        Number(
+            String(payload)
+                .split("\n")
+                .find((line) => line.startsWith(`S|${frame}|`))
+                ?.split("|")[6]
+                .split(";")[0]
+                .split(",")[0],
+        );
+    const modes = [
+        { name: "Loop", loop: "loop", firstFrame: 1, count: 3, expected: 0 },
+        { name: "Once", loop: "play once", firstFrame: 1, count: 8, expected: 3 },
+        { name: "Single", loop: "single frame", firstFrame: 1, count: 3, expected: 1 },
+    ];
+    for (const mode of modes) {
+        const contents = Array.from({ length: mode.count }, () => ["shape" as const]);
+        const options = {
+            parentFrameCount: 6,
+            startFrame: 3,
+            endFrame: 5,
+            symbols: [{ name: mode.name, firstFrame: mode.firstFrame, loop: mode.loop, contents }],
+        };
+        const instance = await runExportLottieJsfl(options);
+        // A shear matrix makes the instance ineligible, so the same range uses the flattened fallback.
+        const flattened = await runExportLottieJsfl({
+            ...options,
+            symbols: [
+                {
+                    name: mode.name,
+                    firstFrame: mode.firstFrame,
+                    loop: mode.loop,
+                    contents,
+                    matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 },
+                },
+            ],
+        });
+        assert.equal(instance.error, undefined);
+        assert.equal(flattened.error, undefined);
+        const wireFirstFrame = Number(String(instance.result).match(/^I\|0\|[^|]+\|[^|]+\|[^|]+\|(\d+)\|/m)?.[1]);
+        assert.equal(wireFirstFrame, mode.expected, `${mode.loop}: instance row first frame`);
+        // The flattened local x is 10 + 10 * frame; the shear adds 0.5 * 20.
+        const flattenedFrame = (firstXAt(flattened.result, 2) - 20) / 10;
+        assert.equal(flattenedFrame, mode.expected, `${mode.loop}: flattened frame at the range start`);
     }
 });
 
@@ -189,12 +273,39 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
     const reverse = await runExportLottieJsfl({
         symbols: [{ name: "Reverse", loop: "reverse", contents: contents.slice(0, 3) }],
     });
+    // A later range starts playback where the stage playhead would be, not at the instance firstFrame.
+    const laterLoop = await runExportLottieJsfl({
+        parentFrameCount: 6,
+        startFrame: 3,
+        endFrame: 5,
+        symbols: [{ name: "LaterLoop", firstFrame: 1, loop: "loop", contents: contents.slice(0, 3) }],
+    });
+    const laterOnce = await runExportLottieJsfl({
+        parentFrameCount: 6,
+        startFrame: 3,
+        endFrame: 5,
+        symbols: [{ name: "LaterOnce", firstFrame: 1, loop: "play once", contents }],
+    });
+    const laterSingle = await runExportLottieJsfl({
+        parentFrameCount: 6,
+        startFrame: 3,
+        endFrame: 5,
+        symbols: [{ name: "LaterSingle", firstFrame: 1, loop: "single frame", contents: contents.slice(0, 3) }],
+    });
     assert.equal(loop.error, undefined);
     assert.equal(playOnce.error, undefined);
     assert.equal(singleFrame.error, undefined);
     assert.equal(longerThanParent.error, undefined);
     assert.equal(afterExposureStart.error, undefined);
     assert.equal(reverse.error, undefined);
+    assert.equal(laterLoop.error, undefined);
+    assert.equal(laterOnce.error, undefined);
+    assert.equal(laterSingle.error, undefined);
+    // The exported animation starts at the range start: local frame (1 + 2) % 3 = 0 for the loop.
+    assert.match(String(laterLoop.result), /^I\|0\|LaterLoop\|LaterLoop\|loop\|0\|/m);
+    // Play once advances to 1 + 2 = 3, single frame ignores elapsed.
+    assert.match(String(laterOnce.result), /^I\|0\|LaterOnce\|LaterOnce\|once\|3\|/m);
+    assert.match(String(laterSingle.result), /^I\|0\|LaterSingle\|LaterSingle\|single\|1\|/m);
     // Playback and firstFrame travel on the instance row; the symbol keeps its whole local timeline.
     assert.match(String(loop.result), /^I\|0\|Loop\|Loop\|loop\|2\|/m);
     assert.match(String(loop.result), /^A\|Loop\|Loop\|3\|0\|0$/m);

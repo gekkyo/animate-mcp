@@ -344,6 +344,33 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
     assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
 });
 
+test("Lottie VM retries two grouped layers that lose their slots", async () => {
+    const frames = pivotFrames(11, 15);
+    const run = await runExportLottieJsfl({
+        // The Cover layer starts at frame 3, so both rotating layers' shape slots move.
+        symbols: [{ name: "Cover", stageStartFrame: 3 }, { name: "MoveA" }, { name: "MoveB" }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { layer: 1, start: 0, end: 10, ease: 0, matrices: frames },
+            { layer: 2, start: 0, end: 10, ease: 0, matrices: frames },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    for (const layer of ["MoveA", "MoveB"]) {
+        assert.deepEqual(
+            bakedDiagnostics(run.result, layer),
+            Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=slot-drift" })),
+            rows.join(";"),
+        );
+        const shapeFrames = rows
+            .filter((row) => row.startsWith("S|") && row.split("|")[3] === layer)
+            .map((row) => Number(row.split("|")[1]));
+        assert.deepEqual(shapeFrames, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], rows.join(";"));
+    }
+});
+
 test("Lottie VM bakes a grouped layer when a preceding layer moves its shape slot", async () => {
     const frames = pivotFrames(11, 15);
     const run = await runExportLottieJsfl({

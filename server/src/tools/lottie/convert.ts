@@ -304,7 +304,7 @@ function playbackRemap(
     // lottie-web then samples as the previous frame.
     const frameBias = 0.001;
     if (frames.every((value) => value === frames[0])) {
-        return { a: 0, k: frames[0] / frameRate };
+        return { a: 0, k: (frames[0] + frameBias) / frameRate };
     }
     // One key per slope change keeps a 1:1 playhead in one segment; a loop wrap stays a one-frame
     // step between consecutive keys, so integer parent frames sample the exact Animate frame.

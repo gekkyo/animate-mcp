@@ -133,6 +133,37 @@ async function checkRenderPrerequisites() {
     return { playerBytes, playerPath: resolvedPlayerPath, browserPath: resolvedBrowserPath, sha256 };
 }
 
+/** Shortest wait for the first Run; a modal dialog blocks JSFL indefinitely. */
+const PING_TIMEOUT_MS = 10_000;
+
+/** Fails fast when Animate does not answer the first Run, usually because a modal dialog blocks it.
+ * @param runJsfl Wrapped run_jsfl handler.
+ * @returns The reachability preflight result.
+ */
+async function pingAnimate(runJsfl) {
+    const pending = runValue(
+        runJsfl,
+        "(function () { return typeof fl !== 'undefined' && !!fl.documents; })()",
+        "Animate reachability preflight",
+    );
+    let timer;
+    const unresponsive = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const error = new Error(
+                "Animate is not responding: check for a modal dialog (auto-recovery, library name conflict) and close it",
+            );
+            error.code = "ANIMATE_UNRESPONSIVE";
+            reject(error);
+        }, PING_TIMEOUT_MS);
+        timer.unref();
+    });
+    try {
+        return await Promise.race([pending, unresponsive]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Records instance playback and matrix values across parent keyframes.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
@@ -167,16 +198,23 @@ async function inspectSymbolPlayback(runJsfl, pathURI) {
 /** Captures each frame with Animate's PNG exporter into the evidence directory.
  * @param runJsfl Wrapped run_jsfl handler.
  * @param pathURI Exact disposable document URI.
- * @param frameCount Number of frames to capture from frame 0.
+ * @param frameCount Number of frames to capture from firstFrame.
  * @param directory Evidence directory for the PNG files.
+ * @param firstFrame Zero-based first timeline frame to capture.
  * @returns Paths to all captured PNG files.
  */
-async function captureAnimateFrames(runJsfl, pathURI, frameCount = FRAME_COUNT, directory = animatePngDir) {
+async function captureAnimateFrames(
+    runJsfl,
+    pathURI,
+    frameCount = FRAME_COUNT,
+    directory = animatePngDir,
+    firstFrame = 0,
+) {
     const framePaths = Array.from({ length: frameCount }, (_, frame) =>
         join(directory, `frame-${String(frame).padStart(2, "0")}.png`),
     );
     const uris = framePaths.map((path) => pathToFileURL(path).href);
-    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before Lottie PNG capture"); var timeline = doc.getTimeline(), oldFrame = timeline.currentFrame, uris = ${JSON.stringify(uris)}; try { for (var frame = 0; frame < uris.length; frame++) { timeline.currentFrame = frame; if (!doc.exportPNG(uris[frame], true, true) || !FLfile.exists(uris[frame])) throw new Error("Animate PNG export failed at frame " + frame); } return uris.join("\\n"); } finally { timeline.currentFrame = oldFrame; } })()`;
+    const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active document before Lottie PNG capture"); var timeline = doc.getTimeline(), oldFrame = timeline.currentFrame, uris = ${JSON.stringify(uris)}; try { for (var frame = 0; frame < uris.length; frame++) { timeline.currentFrame = ${firstFrame} + frame; if (!doc.exportPNG(uris[frame], true, true) || !FLfile.exists(uris[frame])) throw new Error("Animate PNG export failed at frame " + (${firstFrame} + frame)); } return uris.join("\\n"); } finally { timeline.currentFrame = oldFrame; } })()`;
     const result = String(await runValue(runJsfl, code, "capture Animate reference PNGs"));
     assert.deepEqual(result.split("\n"), uris, "Animate returned unexpected reference PNG paths");
     return framePaths;
@@ -470,11 +508,7 @@ try {
      */
     const runFixture = (code, operation) => runValue(runJsfl, code, operation);
     assert.equal(
-        await runValue(
-            runJsfl,
-            "(function () { return typeof fl !== 'undefined' && !!fl.documents; })()",
-            "Animate reachability preflight",
-        ),
+        await pingAnimate(runJsfl),
         true,
         "Animate is running but run_jsfl is unreachable; refusing to create the smoke fixture",
     );
@@ -606,6 +640,65 @@ try {
     );
     console.log(`Lottie player ${renderResult.playerVersion}; SHA-256 ${browserMetadata.sha256}`);
     console.log(`Evidence: ${outputDir}`);
+
+    // A later range starts mid-playback: both 15-frame Graphics hold firstFrame 2, so stage frame 10
+    // is their inner frame 11. A range-relative remap that ignored the offset would render frame 2.
+    const laterRangeStart = FRAME_COUNT - 2; // 1-based frame 10, zero-based 9
+    const laterRangeDir = join(outputDir, "later-range");
+    await Promise.all([
+        mkdir(join(laterRangeDir, "animate-png"), { recursive: true }),
+        mkdir(join(laterRangeDir, "lottie"), { recursive: true }),
+        mkdir(join(laterRangeDir, "lottie-png"), { recursive: true }),
+        mkdir(join(laterRangeDir, "difference-png"), { recursive: true }),
+    ]);
+    const laterExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(laterRangeDir, "lottie"),
+            startFrame: laterRangeStart,
+            endFrame: laterRangeStart + 2,
+        }),
+        "export_lottie later frame range via execute_write",
+    );
+    assert.deepEqual(laterExport.diagnostics, expectedPersistentSymbolDiagnostics(laterRangeStart, 3));
+    const laterAnimation = JSON.parse(await readFile(laterExport.path, "utf8"));
+    for (const [refId, innerFrame] of [
+        ["comp_lottie_long", 11],
+        ["comp_lottie_once", 11],
+    ]) {
+        const precomp = laterAnimation.layers.find((layer) => layer.refId === refId);
+        assert.ok(precomp, `later range exports the ${refId} precomp`);
+        const remap = precomp.tm?.k;
+        const start = Array.isArray(remap) ? remap[0]?.s?.[0] : remap;
+        assert.ok(
+            Math.abs(start * FRAME_RATE - innerFrame) < 0.01,
+            `${refId} must start at inner frame ${innerFrame}, got ${start * FRAME_RATE}`,
+        );
+    }
+    const laterFrames = await captureAnimateFrames(
+        runJsfl,
+        document.pathURI,
+        3,
+        join(laterRangeDir, "animate-png"),
+        laterRangeStart - 1,
+    );
+    const laterResult = await renderAndCompare(
+        laterAnimation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+        laterFrames,
+        {
+            outputDir: laterRangeDir,
+            renderedDir: join(laterRangeDir, "lottie-png"),
+            differenceDir: join(laterRangeDir, "difference-png"),
+            logPath,
+            frameCount: 3,
+        },
+    );
+    await writeFile(
+        join(laterRangeDir, "summary.json"),
+        `${JSON.stringify({ startFrame: laterRangeStart, frames: laterResult.frames }, null, 2)}\n`,
+    );
+    console.log(`Later frame range from ${laterRangeStart} compared at the range start.`);
 
     // Runs after the render comparison so its evidence is already kept; frame 13 is outside the compared range.
     const strokeFixtures = await addStrokeComparisonFixtures(runFixture, document.pathURI);
@@ -836,6 +929,11 @@ try {
 }
 
 if (failure || cleanupError) {
+    if (failure?.code === "ANIMATE_UNRESPONSIVE") {
+        // The unanswered Run keeps the MCP transport alive; the evidence is written, so stop now.
+        console.error(`Lottie render smoke failed; evidence: ${outputDir}\n${failure.message}`);
+        process.exit(1);
+    }
     throw new AggregateError(
         [failure, cleanupError].filter(Boolean),
         `Lottie render smoke failed; evidence: ${outputDir}`,

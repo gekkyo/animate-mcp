@@ -345,6 +345,15 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     return null;
 }
 /**
+ * Prefixes a scope name for a plain-object map, so a Library name like "constructor" cannot
+ * collide with Object.prototype.
+ * @param scope Library item name, or an empty string for the main timeline.
+ * @returns Map key for the scope.
+ */
+function scopeMapKey(scope) {
+    return "$" + scope;
+}
+/**
  * Turns a committed group layer back into baked output after extraction proved it unsafe.
  * The caller re-runs extraction so the layer reads world coordinates at every frame.
  * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`,
@@ -370,8 +379,8 @@ function cancelGroupLayer(state, scope, layerIndex, detail, from, to) {
         delete state.groupStarts[bakeKey(scope, layerIndex, frameIndex)];
         delete state.groupSuppress[bakeKey(scope, layerIndex, frameIndex)];
     }
-    // A canceled layer's slot record is rebuilt by the re-run.
-    if (state.groupSlots[scope]) delete state.groupSlots[scope][layerIndex];
+    // The canceled layer's slot record is rebuilt by the extraction re-run, which resets
+    // groupSlots[scopeMapKey(scope)] before re-reading the layer.
 }
 /**
  * Builds the lookup key for one baked frame.

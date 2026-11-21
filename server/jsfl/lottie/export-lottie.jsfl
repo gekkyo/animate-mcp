@@ -48,10 +48,10 @@
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
     var scopeEase = {}, scopeGroups = {};
-    var groupStarts = {}, groupSuppress = {}, groupSlots = {}, stageSlots = {};
+    var groupStarts = {}, groupSuppress = {}, groupSlots = {}, scopeSlots = {};
     // Per-scope transform spans mutated by the shared group helpers (lottie/tween-group.jsfl).
     var groupState = { groupSpans: [], groupStarts: groupStarts, groupSuppress: groupSuppress,
-        groupSlots: groupSlots, stageSlots: stageSlots, bakeResults: bakeResults,
+        groupSlots: groupSlots, bakeResults: bakeResults,
         firstFrame: firstFrame, lastFrame: lastFrame };
     // Symbol definitions the wire may reference, in discovery order.
     var plannedSymbols = {}, plannedOrder = [], plannedTween = false, tweenScanned = {};
@@ -268,7 +268,8 @@
      * @returns Bounds in symbol-local coordinates, or null when the item is unusable.
      */
     function symbolBounds(item, ancestors) {
-        if (!item || !item.timeline) return null;
+        var symbolTimeline = item && item.timeline;
+        if (!symbolTimeline) return null;
         var key = "$" + item.name;
         if (symbolBoundsCache[key] !== undefined) return symbolBoundsCache[key];
         if (ancestors[key]) return null;
@@ -291,18 +292,19 @@
                 if (y > bounds.maxY) bounds.maxY = y;
             }
         }
-        var symbolTimeline = item.timeline;
-        for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
-            var layer = symbolTimeline.layers[layerIndex];
+        var layers = symbolTimeline.layers, layerCount = layers.length, frameCount = symbolTimeline.frameCount;
+        for (var layerIndex = 0; layerIndex < layerCount; layerIndex++) {
+            var layer = layers[layerIndex];
             if (layer.layerType === "mask" || layer.layerType === "masked") continue;
-            for (var frameIndex = 0; frameIndex < symbolTimeline.frameCount; frameIndex++) {
+            for (var frameIndex = 0; frameIndex < frameCount; frameIndex++) {
                 var frame = layer.frames[frameIndex];
                 var elements = frame && frame.elements ? frame.elements : [];
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if (symbolElement(element)) {
                         var matrix = element.matrix;
-                        var childBounds = element.libraryItem ? symbolBounds(element.libraryItem, nextAncestors) : null;
+                        var childItem = element.libraryItem;
+                        var childBounds = childItem ? symbolBounds(childItem, nextAncestors) : null;
                         if (!childBounds || !matrix) continue;
                         // Transform the four child corners: an affine placement can rotate the bounds.
                         var corners = [
@@ -395,9 +397,10 @@
      * @param layerIndex Zero-based scope layer index.
      * @param elementIndex Zero-based element index on that layer.
      * @param slot Sibling slot the instance occupies.
+     * @param elapsed Frames between the scope range start and the instance's exposure start.
      * @returns Instance record, or null when the row cannot be written.
      */
-    function registerInstance(instance, scopeKey, layerIndex, elementIndex, slot) {
+    function registerInstance(instance, scopeKey, layerIndex, elementIndex, slot, elapsed) {
         var item = instance.libraryItem;
         var key = scopeKey + "|" + layerIndex + "|" + elementIndex;
         var existing = emittedInstances[key];
@@ -413,9 +416,15 @@
         if (!useSymbol(item)) return null;
         var name = String(instance.name || item.name);
         var matrix = instance.matrix;
+        // The exported animation starts at the range start, so the row carries the playback position
+        // reached by then; the converter remaps elapsed parent frames from there.
+        var length = item.timeline.frameCount || 1;
+        var first = Math.min(playback.firstFrame, length - 1);
+        var firstFrame = playback.playback === "single" ? first :
+            playback.playback === "once" ? Math.min(first + elapsed, length - 1) : (first + elapsed) % length;
         // Field order is defined by server/src/tools/lottie/protocol.ts.
         output.push("I|" + slot + "|" + wireName(item.name) + "|" + wireName(name) + "|" + playback.playback + "|" +
-            playback.firstFrame + "|" + matrix.a + "|" + matrix.b + "|" + matrix.c + "|" + matrix.d + "|" +
+            firstFrame + "|" + matrix.a + "|" + matrix.b + "|" + matrix.c + "|" + matrix.d + "|" +
             matrix.tx + "|" + matrix.ty);
         emittedInstances[key] = { slot: slot };
         return emittedInstances[key];
@@ -534,10 +543,11 @@
      * @param to Last zero-based frame that must be baked.
      */
     function bakeSpans(spanTimeline, scope, from, to) {
-        var easeSpans = scopeEase[scope] || (scopeEase[scope] = []);
-        var groupSpans = scopeGroups[scope] || (scopeGroups[scope] = []);
+        var mapKey = scopeMapKey(scope);
+        var easeSpans = scopeEase[mapKey] || (scopeEase[mapKey] = []);
+        var groupSpans = scopeGroups[mapKey] || (scopeGroups[mapKey] = []);
         groupState.groupSpans = groupSpans;
-        groupState.groupSlots = groupSlots[scope] || (groupSlots[scope] = {});
+        groupState.groupSlots = groupSlots[mapKey] || (groupSlots[mapKey] = {});
         for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
             var spanLayerInfo = spanTimeline.layers[spanLayer];
             if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
@@ -980,7 +990,7 @@
      * @param slots Sibling slots recorded during the scope's extraction.
      */
     function emitScopeSpans(scopeKey, slots) {
-        var easeSpans = scopeEase[scopeKey] || [];
+        var easeSpans = scopeEase[scopeMapKey(scopeKey)] || [];
         for (var easeIndex = 0; easeIndex < easeSpans.length; easeIndex++) {
             var span = easeSpans[easeIndex], slot = slots[bakeKey(scopeKey, span.layer, span.start)];
             if (slot === undefined) continue;
@@ -990,7 +1000,7 @@
             }
             if (stable) output.push("E|" + span.start + "|" + span.end + "|" + slot + "|" + span.ease);
         }
-        var groupSpans = scopeGroups[scopeKey] || [];
+        var groupSpans = scopeGroups[scopeMapKey(scopeKey)] || [];
         for (var groupIndex = 0; groupIndex < groupSpans.length; groupIndex++) {
             // commitGroupSpans recorded this slot at readFrame and extraction did not cancel the group.
             var group = groupSpans[groupIndex], groupSlot = slots[bakeKey(scopeKey, group.layer, group.readFrame)];
@@ -1013,7 +1023,7 @@
         var retries = 0;
         var extracted = false;
         var previousTimeline = null;
-        scopeTimelines[scopeKey] = scopeTimeline;
+        scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;
         if (!isStage) {
             previousTimeline = scopeTimeline.currentFrame;
         }
@@ -1023,8 +1033,8 @@
                 emittedInstances = {};
                 var usedCount = usedOrder.length;
                 var slots = {};
-                stageSlots[scopeKey] = slots;
-                groupSlots[scopeKey] = {};
+                scopeSlots[scopeMapKey(scopeKey)] = slots;
+                groupSlots[scopeMapKey(scopeKey)] = {};
                 try {
                     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
                         if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
@@ -1056,7 +1066,7 @@
                                 // precedes the suppressed frames; an unusable slot cancels the group there.
                                 // A preceding layer's shape count changed: placeholders would land on another
                                 // layer's slot, so cancel the group and bake this layer instead.
-                                if (shapes.length !== groupSlots[scopeKey][layerIndex]) {
+                                if (shapes.length !== groupSlots[scopeMapKey(scopeKey)][layerIndex]) {
                                     throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-drift" };
                                 }
                                 shapes.push({ skip: true });
@@ -1064,7 +1074,7 @@
                             }
                             if (skipTweenFrame(layerFrame, bakeKey(scopeKey, layerIndex, frameIndex), frameIndex, layerName)) continue;
                             if (groupStarts[groupStartKey]) {
-                                var grouped = groupInstanceSlot(elements, scopeKey, layerIndex, shapes.length);
+                                var grouped = groupInstanceSlot(elements, layer, from, scopeKey, layerIndex, shapes.length);
                                 if (grouped) {
                                     slots[groupStartKey] = shapes.length;
                                     shapes.push(grouped);
@@ -1087,7 +1097,7 @@
                                 if (slots[groupStartKey] === undefined) {
                                     throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
                                 }
-                                groupSlots[scopeKey][layerIndex] = slots[groupStartKey];
+                                groupSlots[scopeMapKey(scopeKey)][layerIndex] = slots[groupStartKey];
                                 continue;
                             }
                             for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
@@ -1189,7 +1199,8 @@
         if (!nestedInstanceEligible(instance)) return false;
         var held = staticInstance(instance, layer, from, to);
         if (!held) return false;
-        return !!registerInstance(held, scopeKey, layerIndex, elementIndex, slot);
+        return !!registerInstance(held, scopeKey, layerIndex, elementIndex, slot,
+            from - Number(layer.frames[from].startFrame || 0));
     }
     /**
      * Appends one element to the frame's sibling list, preferring an instance row.
@@ -1229,7 +1240,7 @@
         // One compacted symbol path keeps a stable E-row slot, like the stage-scope rules.
         if (descendants.length === 1 && descendants[0].rectangle && !descendants[0].rectangle.paths &&
             !descendants[0].rectangle.stroke) {
-            stageSlots[scopeKey][bakeKey(scopeKey, layerIndex, frameIndex)] = slot;
+            scopeSlots[scopeMapKey(scopeKey)][bakeKey(scopeKey, layerIndex, frameIndex)] = slot;
         }
     }
     /**
@@ -1239,7 +1250,7 @@
      * @returns Animate layer.
      */
     function layerFor(scopeKey, layerIndex) {
-        return (scopeTimelines[scopeKey] || timeline).layers[layerIndex];
+        return (scopeTimelines[scopeMapKey(scopeKey)] || timeline).layers[layerIndex];
     }
     /**
      * Returns the first exported frame of the scope being read.
@@ -1247,7 +1258,8 @@
      * @returns First zero-based frame.
      */
     function fromFor(scopeKey) {
-        return scopeBounds[scopeKey] ? scopeBounds[scopeKey].from : firstFrame;
+        var scope = scopeBounds[scopeMapKey(scopeKey)];
+        return scope ? scope.from : firstFrame;
     }
     /**
      * Returns the last exported frame of the scope being read.
@@ -1255,21 +1267,25 @@
      * @returns Last zero-based frame.
      */
     function toFor(scopeKey) {
-        return scopeBounds[scopeKey] ? scopeBounds[scopeKey].to : lastFrame;
+        var scope = scopeBounds[scopeMapKey(scopeKey)];
+        return scope ? scope.to : lastFrame;
     }
     /**
      * Reads a grouped layer's single instance as an instance row.
      * @param elements Layer elements.
+     * @param layer Layer that holds the instance.
+     * @param from First exported scope frame.
      * @param scopeKey Scope wire key.
      * @param layerIndex Zero-based scope layer index.
      * @param slot Sibling slot the instance occupies.
      * @returns Sibling marker, or null when the layer must use the shape-group path.
      */
-    function groupInstanceSlot(elements, scopeKey, layerIndex, slot) {
+    function groupInstanceSlot(elements, layer, from, scopeKey, layerIndex, slot) {
         if (elements.length !== 1 || !symbolElement(elements[0])) return null;
         if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
         if (!nestedInstanceEligible(elements[0])) return null;
-        var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot);
+        var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
+            from - Number(layer.frames[from].startFrame || 0));
         return info ? { instance: info } : null;
     }
     /**
@@ -1289,7 +1305,7 @@
     var scopeTimelines = {};
     try {
         // Stage rows first; the A sections follow once the stage pass finished.
-        scopeBounds[""] = { from: firstFrame, to: lastFrame };
+        scopeBounds[scopeMapKey("")] = { from: firstFrame, to: lastFrame };
         extractScope("", timeline, firstFrame, lastFrame, true, metaRowCount);
         for (var usedIndex = 0; usedIndex < usedOrder.length; usedIndex++) {
             var symbolEntry = usedOrder[usedIndex];
@@ -1302,7 +1318,7 @@
             var viewportOffset = symbolViewportOffset(currentItem);
             output.push("A|" + wireName(symbolEntry.name) + "|" + wireName(symbolEntry.name) + "|" +
                 symbolEntry.frames + "|" + viewportOffset.x + "|" + viewportOffset.y);
-            scopeBounds[symbolEntry.name] = { from: 0, to: symbolEntry.frames - 1 };
+            scopeBounds[scopeMapKey(symbolEntry.name)] = { from: 0, to: symbolEntry.frames - 1 };
             extractScope(symbolEntry.name, symbolTimeline, 0, symbolEntry.frames - 1, false, headerIndex + 1);
         }
         // The JSFL runner JSON-parses every result, so the line protocol travels as one JSON string.

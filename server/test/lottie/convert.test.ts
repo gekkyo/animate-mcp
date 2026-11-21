@@ -726,7 +726,7 @@ test("convert emits one shared precomp asset per symbol and a precomp layer per 
                 w: 550,
                 h: 400,
                 // A one-frame asset must freeze: otherwise the precomp renders only at frame 0.
-                tm: { a: 0, k: 0 },
+                tm: { a: 0, k: 0.001 / 24 },
                 ip: 0,
                 op: 3,
                 st: 0,
@@ -761,7 +761,7 @@ test("convert nests precomp references for symbols containing symbols", () => {
             ["Inner", 0, "comp_inner"],
         ],
     );
-    assert.deepEqual(result.animation.assets[0].layers[1].tm, { a: 0, k: 0 });
+    assert.deepEqual(result.animation.assets[0].layers[1].tm, { a: 0, k: 0.001 / 24 });
     assert.equal(result.animation.layers[0].refId, "comp_outer");
     // A two-frame asset loops inside a three-frame stage: 0, 1, 0.
     const rootTm = result.animation.layers[0].tm;
@@ -810,8 +810,8 @@ test("convert carries Graphic firstFrame and playback as a precomp time remap", 
         [1, [seconds(3)]],
         [5, [seconds(3)]],
     ]);
-    // Single frame 3.
-    assert.deepEqual(remap(2), { a: 0, k: 3 / 24 });
+    // Single frame 3, with the same sub-frame bias as an animated remap.
+    assert.deepEqual(remap(2), { a: 0, k: 3.001 / 24 });
     // The asset itself stays in symbol-local frames.
     assert.equal(result.animation.assets[0].layers[0].op, 4);
     // lottie-web clamps a remap value equal to the layer op, so op rises above the symbol frame.
@@ -821,6 +821,19 @@ test("convert carries Graphic firstFrame and playback as a precomp time remap", 
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
     ]);
     assert.equal(clamped.animation.layers[0].op, 4);
+});
+
+test("convert biases a constant time remap at a non-24 frame rate", () => {
+    const result = checkedConvert(
+        [
+            "META|/tmp/movie.fla|movie.fla|25|550|400|3|0|2",
+            "I|0|sym|Sym|single|3|1|0|0|1|0|0",
+            "A|sym|Sym|4|0|0",
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        ].join("\n"),
+    );
+    const layer = result.animation.layers[0];
+    assert.deepEqual(layer.tm, { a: 0, k: 3.001 / 25 });
 });
 
 test("convert converts a symbol's inner E and G spans in its own timeline", () => {
