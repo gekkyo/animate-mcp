@@ -207,4 +207,11 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
 for (const note of skipped) {
     console.log(`skipped: ${note}`);
 }
-console.log(`Lottie render replay passed against recorded evidence: ${runDir}`);
+if (skipped.length > 0 && process.argv.includes("--strict")) {
+    // A run with skipped assertions proves nothing about them; --strict turns that into a failure.
+    console.error(`Lottie render replay: ${skipped.length} assertion group(s) skipped, so ${runDir} is not evidence`);
+    process.exit(1);
+}
+console.log(
+    `Lottie render replay passed against recorded evidence: ${runDir}${skipped.length > 0 ? ` (${skipped.length} skipped, NOT verified)` : ""}`,
+);
