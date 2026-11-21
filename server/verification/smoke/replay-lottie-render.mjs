@@ -1,7 +1,7 @@
 // Re-runs the tween render assertions offline against a recorded run: `npm run smoke:replay [run-dir]`.
 // No Animate and no browser: measurements come from the recorded PNGs, and missing evidence is skipped.
 import assert from "node:assert/strict";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
@@ -14,9 +14,11 @@ import {
     buildTweenRecord,
     measureInk,
 } from "./lib/lottie-tween-render.mjs";
+import { resolveRunDir } from "./lib/run-selection.mjs";
 import { TWEEN_FIXTURES, TWEEN_FRAME_COUNT } from "./lib/tween-fixtures.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
+const RUNS_DIR = join(REPOSITORY, "verification-runs");
 
 /** Checks whether a path exists.
  * @param path File or directory path.
@@ -55,24 +57,6 @@ function recordedFixtureView(fixture, layers) {
         specs: fixture.specs.filter((spec) => layers.has(spec.layer)),
         regions: fixture.regions.filter((region) => layers.has(region.layer)),
     };
-}
-
-/** Picks the requested run directory, or the newest recorded lottie-render run.
- * @param argument Optional run directory from the command line.
- * @returns Absolute run directory path.
- */
-async function resolveRunDir(argument) {
-    if (argument) {
-        return argument;
-    }
-    const runsDir = join(REPOSITORY, "verification-runs");
-    const names = (await readdir(runsDir, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory() && entry.name.startsWith("lottie-render-"))
-        .map((entry) => entry.name)
-        .sort();
-    const newest = names.at(-1);
-    assert.ok(newest, `no lottie-render run under ${runsDir}`);
-    return join(runsDir, newest);
 }
 
 /** Reads the successful export_lottie calls recorded by the run.
@@ -147,7 +131,12 @@ async function readRecordedComparison(tweenDir, fixture) {
 }
 
 const skipped = [];
-const runDir = await resolveRunDir(process.argv[2]);
+const args = process.argv.slice(2);
+const strict = args.includes("--strict");
+const runDir = await resolveRunDir(
+    args.find((argument) => !argument.startsWith("--")),
+    RUNS_DIR,
+);
 const recordedExports = await readRecordedExports(runDir);
 for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
     const tweenDir = join(runDir, "tween", name);
@@ -207,7 +196,7 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
 for (const note of skipped) {
     console.log(`skipped: ${note}`);
 }
-if (skipped.length > 0 && process.argv.includes("--strict")) {
+if (skipped.length > 0 && strict) {
     // A run with skipped assertions proves nothing about them; --strict turns that into a failure.
     console.error(`Lottie render replay: ${skipped.length} assertion group(s) skipped, so ${runDir} is not evidence`);
     process.exit(1);

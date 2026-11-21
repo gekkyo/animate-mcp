@@ -40,7 +40,7 @@
     "call": "node server/scripts/call-tool.mjs",
     "smoke": "node server/verification/smoke/smoke-all.mjs",
     "smoke:bin": "node server/verification/smoke/smoke-bin.mjs",
-    "smoke:replay": "node server/verification/smoke/replay-lottie-render.mjs",
+    "smoke:replay": "node server/verification/smoke/replay-lottie-render.mjs --strict",
     "smoke:live": "node server/verification/smoke/smoke-live.mjs",
     "verify:prompt": "node server/verification/verify-batch.mjs prompt",
     "verify:all": "node server/verification/verify-batch.mjs all",
