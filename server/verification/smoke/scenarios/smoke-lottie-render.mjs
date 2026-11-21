@@ -1,4 +1,4 @@
-// Real-Animate smoke test (not in CI): `npm run build && LOTTIE_WEB_PATH=/path/to/lottie.min.js LOTTIE_BROWSER_PATH=/path/to/chrome node server/verification/smoke/scenarios/smoke-lottie-render.mjs`.
+// Real-Animate smoke test (not in CI). Read docs/animate-quirks.md and SMOKE_TESTS.md first; run via `npm run smoke:live` (lint + VM tests + replay gate). Raw: `npm run build && LOTTIE_WEB_PATH=/path/to/lottie.min.js LOTTIE_BROWSER_PATH=/path/to/chrome node server/verification/smoke/scenarios/smoke-lottie-render.mjs`.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
