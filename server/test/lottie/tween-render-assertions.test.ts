@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { WIDTH } from "../../verification/smoke/lib/lottie-fixtures.mjs";
 import {
     assertCompactPath,
     assertGroupRotations,
@@ -659,6 +660,92 @@ test("nested-wire fixture authors a static nested Graphic and an inner-tween Gra
     assert.match(code, /playbackElement\.firstFrame = spec\.firstFrame/);
     assert.match(code, /playbackElement\.loop = spec\.loop/);
     assert.match(code, /"tween_static_outer"/);
+});
+
+/** Resolves one spec's spans and the readback values its own span implies.
+ * @param spec Fixture layer spec.
+ * @returns Spans (empty for a static layer), the middle keyframe's start, the frame-0 duration
+ *     and the frame-0 span kind.
+ */
+function specSpanModel(spec: TweenFixture["specs"][number]) {
+    const spans: Array<{ start: number; end: number }> =
+        spec.spans ?? (spec.static || spec.inner ? [] : [{ start: 0, end: TWEEN_FRAME_COUNT - 1 }]);
+    const keyframes = [
+        ...new Set([
+            0,
+            ...(spec.keys ?? []).map(({ frame }) => frame),
+            ...spans.flatMap(({ start, end }) => [start, end]),
+        ]),
+    ].sort((left, right) => left - right);
+    /**
+     * Finds the tween span that covers one frame.
+     * @param frame Zero-based frame.
+     * @returns The covering span, or undefined outside every span.
+     */
+    const spanAt = (frame: number) => spans.find(({ start, end }) => frame >= start && frame < end);
+    const preceding = keyframes.filter((frame) => frame <= 5);
+    return {
+        spans,
+        // The span covering frame 5, else the keyframe frame 5 holds from.
+        middleStart: spanAt(5)?.start ?? preceding.at(-1) ?? 0,
+        // Animate's duration at frame 0: the span length, else the hold until the next keyframe.
+        duration: spanAt(0)?.end ?? keyframes.find((frame) => frame > 0) ?? 0,
+        startType: spanAt(0) ? "motion" : "none",
+    };
+}
+
+test("every fixture keeps its authored poses on-stage and its readback expectations in its own span", () => {
+    for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
+        // One region per recorded readback row: specs minus `noReadback`, plus the Shape/Motion rows.
+        const readbackRows =
+            fixture.specs.filter((spec) => !spec.noReadback).length + (fixture.includeShapeMotion ? 2 : 0);
+        assert.equal(fixture.regions.length, readbackRows, `${name} states one region per readback row`);
+        for (const spec of fixture.specs) {
+            // Authored stage poses. An item's own content can reach past its origin (the inner
+            // Graphics move up to `inner.endX`), and Animate can re-place a tweened multi-frame
+            // Graphic at runtime (the 2026-11-21 09:09 run started 130 px left of the placement),
+            // which no offline spec check can predict: the live comparison covers that.
+            const xs = [spec.x, spec.endX, ...(spec.keys ?? []).map(({ x }) => x)].filter(
+                (value): value is number => typeof value === "number",
+            );
+            const ys = [spec.y, spec.endY, ...(spec.keys ?? []).map(({ y }) => y)].filter(
+                (value): value is number => typeof value === "number",
+            );
+            const right = Math.max(...xs) + (spec.inner ? spec.inner.endX : 0);
+            assert.ok(
+                Math.min(...xs) >= 0 && right <= WIDTH,
+                `${name}/${spec.layer} keeps its poses inside the ${WIDTH} px stage (x ${Math.min(...xs)}..${right})`,
+            );
+            assert.ok(
+                Math.min(...ys) >= 0 && Math.max(...ys) <= fixture.stageHeight,
+                `${name}/${spec.layer} keeps its poses inside the ${fixture.stageHeight} px stage height (y ${Math.min(...ys)}..${Math.max(...ys)})`,
+            );
+            if (spec.noReadback) {
+                continue;
+            }
+            const region = fixture.regions.find((entry) => entry.layer === spec.layer);
+            assert.ok(region, `${name}/${spec.layer} has a region`);
+            const { spans, middleStart, duration, startType } = specSpanModel(spec);
+            if (!spans.length) {
+                // No stage tween: the row must state the held pose, never the generic tween rule.
+                assert.equal(region.readback?.startType, "none", `${name}/${spec.layer} states a static row`);
+            } else if (spans.length === 1 && spans[0].start === 0 && spans[0].end === TWEEN_FRAME_COUNT - 1) {
+                // The generic readback rule only fits a single full-range span.
+                assert.equal(region.readback, undefined, `${name}/${spec.layer} keeps the generic full-span rule`);
+            } else {
+                assert.ok(region.readback, `${name}/${spec.layer} states its partial-span row`);
+                if (region.readback.middleStart !== undefined) {
+                    assert.equal(region.readback.middleStart, middleStart, `${name}/${spec.layer} middleStart`);
+                }
+                if (region.readback.startType !== undefined) {
+                    assert.equal(region.readback.startType, startType, `${name}/${spec.layer} startType`);
+                }
+                if (region.readback.duration !== undefined) {
+                    assert.equal(region.readback.duration, duration, `${name}/${spec.layer} duration`);
+                }
+            }
+        }
+    }
 });
 
 test("non-rotating fixture covers a held lead and a multi-frame bake", () => {

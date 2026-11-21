@@ -42,6 +42,19 @@ export type TweenFixture = {
         readbackTimes?: number;
         /** Library item used for the placed instance (defaults to tween_box). */
         item?: string;
+        /** Stage pose of the placed instance (legacy single-span and span fixtures alike). */
+        x?: number;
+        y?: number;
+        /** Legacy full-span end pose (`rotation`/`scale`/`endX`/`endY`). */
+        endX?: number;
+        endY?: number;
+        rotation?: number;
+        scale?: number;
+        /** Multi-frame Graphic this layer places, authored with its own inner tween. */
+        inner?: { name: string; x: number; y: number; endX: number; endY: number; frames: number };
+        /** Graphic playback start, for a spec that places a Graphic without a stage tween. */
+        firstFrame?: number;
+        loop?: string;
         /**
          * Creates a one-frame graphic item of this name that contains the placed item, then places
          * that container on the stage (static nesting; the stage instance owns the tween).
