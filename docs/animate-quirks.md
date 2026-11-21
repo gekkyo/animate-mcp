@@ -118,6 +118,8 @@ animate-mcp-isolated-publish-hXHKlo.js
 
 ## Probing an unknown Animate API
 
+When documenting an Animate behaviour before a real-Animate probe, mark it `unverified:` and close it only with a passing run directory.
+
 When no doc or fixture names the API you need, probe instead of guessing: create an empty temporary AS3 document, draw the smallest shape that exercises it, read the values read-only, and close only that document (no save, restart, Test Movie, or bulk-closing players). A probe like this falls within the approved smoke-run grant. Record the exact API name and real values in this file before implementing (example: the `getControl(1)` curve control point above). An ADR or ticket whose design rests on an Animate API stays `proposed` until the probe's numbers are in it (ADR 0006's first origin/tx-ty model was disproved live: 17 px error).
 
 Verified call shapes a probe script gets wrong when written from memory (a probe cannot be dry-run offline, so check this list): place a library item with `doc.library.addItemToDocument({x, y}, name)` (not on `doc`); `addNewRectangle`'s 4th argument suppresses the stroke; `setCustomFill`/`setCustomStroke` change only the selection, so set `doc.selection` first; read contours with `getHalfEdge`, not `contour.edges`; JSON is unavailable inside JSFL. A standalone probe also lacks the shared helpers that only exist in the bundled entry (e.g. `serialize` from `server/jsfl/shared/export-common.jsfl`): inline what you need.
