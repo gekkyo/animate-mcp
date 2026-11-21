@@ -198,6 +198,126 @@ test("Lottie VM keeps a layer baked when the pose does not hold between its span
     }
 });
 
+test("Lottie VM merges adjacent non-rotating instance spans without a pivot fit", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 5,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+            { start: 2, end: 4, ease: 0, matrices: [100, 150, 200].map((x) => rotation(0, x, 0)) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // Both spans share the origin pivot and the one instance row; the converter merges their keys.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 7).join("|")),
+        ["G|0|2|0|0|0|0", "G|2|4|0|0|0|0"],
+        rows.join(";"),
+    );
+    assert.equal(rows.filter((row) => row.startsWith("I|0|Outer|")).length, 1, rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM groups a non-rotating instance span that ends after the exported range", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 11,
+        tweenSpan: {
+            start: 0,
+            end: 10,
+            ease: 0,
+            matrices: Array.from({ length: 11 }, (_, index) => rotation(0, index * 20, 5)),
+        },
+        endFrame: 7,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // A G terminal may extend past the exported range, like a rotating span's.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|10|0|0"],
+        rows.join(";"),
+    );
+    assert.match(String(run.result), /^I\|0\|Outer\|Outer\|loop\|0\|/m);
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM bakes a non-rotating instance span that starts before the exported range", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 11,
+        tweenSpan: {
+            start: 0,
+            end: 10,
+            ease: 0,
+            matrices: Array.from({ length: 11 }, (_, index) => rotation(0, index * 20, 5)),
+        },
+        startFrame: 5,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The span's start keyframe is outside the export, so the whole span stays baked.
+    assert.ok(!rows.some((row) => row.startsWith("G|") || row.startsWith("E|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("I|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Outer").map(({ frame, reason }) => [frame, reason]),
+        [
+            [4, "classic"],
+            [5, "classic"],
+            [6, "classic"],
+            [7, "classic"],
+            [8, "classic"],
+            [9, "classic"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        [4, 5, 6, 7, 8, 9, 10].map((frame) => verticesAt(run.result, frame)?.length),
+        [4, 4, 4, 4, 4, 4, 4],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM keeps the compact path when a non-rotating instance span cannot group", async () => {
+    // A MovieClip span keeps the layer from grouping (it is a tween but never a candidate), so the
+    // nested Outer span alone cannot match span-count; it still takes the compact E path it had.
+    /** Builds the span's axis-aligned translation matrices.
+     * @param count Number of span frames.
+     * @returns One matrix per frame.
+     */
+    const translations = (count: number) => Array.from({ length: count }, (_, index) => rotation(0, index * 20, 5));
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Move" },
+            { name: "Clip", itemType: "movie clip" },
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { layer: 0, start: 0, end: 4, ease: 0, libraryItem: "Clip", matrices: translations(5) },
+            { layer: 0, start: 5, end: 10, ease: 0, libraryItem: "Outer", matrices: translations(6) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The group fails on span-count, and the fallback keeps the span's two-key path instead of baking.
+    assert.ok(rows.includes("E|5|10|0|0"), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.includes("group=span-count")), rows.join(";"));
+    assert.ok(rows.includes("D|5|Move|tween-baked|classic"), rows.join(";"));
+});
+
 test("Lottie group pivot fits the logged Animate tween matrices", async () => {
     const samples = [
         [40, 10, 0, 1, 1],
@@ -412,24 +532,26 @@ test("Lottie VM emits a group candidate with several paths or a stroke as a symb
         },
     ];
     for (const symbol of fixtures) {
-        const run = await runExportLottieJsfl({
-            symbols: [symbol],
-            parentFrameCount: 11,
-            tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
-        });
-        assert.equal(run.error, undefined);
-        const rows = String(run.result).split("\n");
-        // The symbol keeps its local geometry in an A section; the group animates the instance row.
-        assert.match(String(run.result), /^I\|0\|Move\|Move\|loop\|0\|/m);
-        assert.ok(
-            rows.some((row) => row.startsWith("G|0|10|0|0|")),
-            rows.join(";"),
-        );
-        assert.ok(!rows.some((row) => row.includes("slot-geometry")), rows.join(";"));
-        assert.ok(
-            rows.some((row) => row.startsWith("A|Move|Move|1|0|0")),
-            rows.join(";"),
-        );
+        for (const matrices of [frames, Array.from({ length: 11 }, (_, index) => rotation(0, index * 10, 5))]) {
+            const run = await runExportLottieJsfl({
+                symbols: [symbol],
+                parentFrameCount: 11,
+                tweenSpan: { start: 0, end: 10, ease: 0, matrices },
+            });
+            assert.equal(run.error, undefined);
+            const rows = String(run.result).split("\n");
+            // The symbol keeps its local geometry in an A section; the group animates the instance row.
+            assert.match(String(run.result), /^I\|0\|Move\|Move\|loop\|0\|/m);
+            assert.ok(
+                rows.some((row) => row.startsWith("G|0|10|0|0|")),
+                rows.join(";"),
+            );
+            assert.ok(!rows.some((row) => row.includes("slot-geometry")), rows.join(";"));
+            assert.ok(
+                rows.some((row) => row.startsWith("A|Move|Move|1|0|0")),
+                rows.join(";"),
+            );
+        }
     }
 });
 
@@ -1039,23 +1161,41 @@ test("Lottie VM exports a nested symbol on a late rotating span as one instance 
     assert.ok(!rows.some((row) => row.includes("hold:lead")), rows.join(";"));
 });
 
-test("Lottie VM keeps a nested symbol on non-rotating and unsupported spans baked", async () => {
-    const nested = {
+test("Lottie VM exports a nested symbol on a non-rotating span as one instance row", async () => {
+    const run = await runExportLottieJsfl({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
         ],
         parentFrameCount: 3,
-    };
-    const translating = await runExportLottieJsfl({
-        ...nested,
-        tweenSpan: { start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+        tweenSpan: { start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(20, x, 0)) },
     });
-    assert.equal(translating.error, undefined);
-    assert.match(String(translating.result), /^E\|0\|2\|0\|0$/m);
-    assert.doesNotMatch(String(translating.result), /^I\|/m);
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The nested symbol shares its precomp instead of flattening per frame; the span only moves it.
+    assert.match(String(run.result), /^I\|0\|Outer\|Outer\|loop\|0\|/m);
+    assert.match(String(run.result), /^I\|0\|Inner\|Inner\|loop\|0\|/m);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|2|0|0"],
+        rows.join(";"),
+    );
+    // A non-rotating span keeps the target's constant 20-degree rotation on both keys.
+    assert.deepEqual(groupRotations(rows), { start: 20, end: 20 });
+    assert.ok(!rows.some((row) => row.startsWith("E|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.includes("tween-baked")), rows.join(";"));
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("A|")).map((row) => row.split("|").slice(1, 4).join("|")),
+        ["Outer|Outer|1", "Inner|Inner|1"],
+        rows.join(";"),
+    );
+    // Metadata this exporter cannot honour still keeps the span baked.
     const unsupported = await runExportLottieJsfl({
-        ...nested,
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 3,
         tweenSpan: {
             start: 0,
             end: 2,
@@ -1068,6 +1208,100 @@ test("Lottie VM keeps a nested symbol on non-rotating and unsupported spans bake
     assert.match(String(unsupported.result), /D\|1\|Outer\|tween-baked\|rotation-mode/);
     assert.doesNotMatch(String(unsupported.result), /^I\|/m);
     assert.match(String(unsupported.result), /^S\|1\|0\|Outer\|/m);
+});
+
+test("Lottie VM bakes a multi-frame Graphic tween instead of an instance row", async () => {
+    // Animate restarts a Classic-tweened Graphic from each keyframe's firstFrame; a played precomp
+    // cannot, so a multi-frame target keeps one hold key per exported frame.
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        !rows.some((row) => row.startsWith("I|") || row.startsWith("G|") || row.startsWith("E|")),
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Inner").map(({ frame, reason }) => [frame, reason]),
+        [
+            [1, "classic"],
+            [2, "classic"],
+        ],
+        rows.join(";"),
+    );
+    // Every exported frame carries its own flattened path. Each converted keyframe restarts the
+    // Graphic at its firstFrame, so only the span's translation moves the rectangle (10,10,60,110).
+    assert.deepEqual(
+        [0, 1, 2, 3].map((frame) => verticesAt(run.result, frame)?.[0][0]),
+        [10, 10, 60, 110],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM moves a nested symbol on a non-rotating span across a held lead", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Outer", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 4,
+        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The held first frame keeps the span's start pose, and one instance row drives the span.
+    assert.match(String(run.result), /^I\|0\|Outer\|Outer\|loop\|0\|/m);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|1|3|0|0"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("E|") || row.includes("tween-baked")), rows.join(";"));
+});
+
+test("Lottie VM gives a shared symbol one precomp on a non-rotating span", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }, { name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { layer: 0, start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The compact E row would flatten one copy per placement, so both instances name the shared precomp.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["I|0|Move", "I|1|Move"],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("A|")).map((row) => row.split("|").slice(1, 4).join("|")),
+        ["Move|Move|1"],
+        rows.join(";"),
+    );
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|2|0|0|")),
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("E|")), rows.join(";"));
+});
+
+test("Lottie VM counts symbol placements only inside the exported range", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Move" }, { name: "Move", stageStartFrame: 5 }],
+        parentFrameCount: 8,
+        startFrame: 1,
+        endFrame: 3,
+        tweenSpan: { layer: 0, start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // The second placement starts at frame 5, outside exported frames 0-2, so the one visible
+    // placement keeps the compact E row instead of forcing a precomp.
+    assert.ok(rows.includes("E|0|2|0|0"), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("I|") || row.startsWith("G|")), rows.join(";"));
 });
 
 test("Lottie VM emits a symbol with negative local content plus a viewport offset", async () => {

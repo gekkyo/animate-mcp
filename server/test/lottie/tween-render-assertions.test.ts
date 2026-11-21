@@ -126,6 +126,33 @@ test("group rotation matcher accepts merged multi-span keys", () => {
     );
 });
 
+/** Builds a Lottie animation whose one precomp layer carries the given rotation keys.
+ * @param rotations Rotation key values in degrees.
+ * @returns Minimal Lottie document.
+ */
+function instanceRotationAxis(rotations: number[]) {
+    const keys = rotations.map((value, index) => ({ t: index, s: [value] }));
+    return {
+        layers: [
+            {
+                ty: 0,
+                ks: {
+                    r: { a: 1, k: keys },
+                    p: { a: 1, k: keys.map(({ t }) => ({ t, s: [0, 0] })) },
+                    s: { a: 1, k: keys.map(({ t }) => ({ t, s: [100, 100] })) },
+                },
+            },
+        ],
+    };
+}
+
+test("group rotation matcher ignores a non-rotating instance transform", () => {
+    // A non-rotating span on a nested Graphic keys the precomp layer with a constant rotation;
+    // only a transform whose rotation changes is a group rotation.
+    assertGroupRotations(instanceRotationAxis([20, 20]), []);
+    assertGroupRotations(instanceRotationAxis([20, 90]), [{ start: 20, end: 90 }]);
+});
+
 test("multi-span readback and span-only diagnostics use the region overrides", () => {
     const fixture: TweenFixture = {
         stageHeight: 400,
@@ -357,7 +384,11 @@ test("compact path assertion requires two keys with the authored intermediate ea
     });
     assertCompactPath(path(1 / 6), compact);
     assert.throws(() => assertCompactPath(path(0.5), compact), /intermediate Classic ease/);
-    assert.throws(() => assertCompactPath({ layers: [{ shapes: [] }] }, compact), /compact path has two keys/);
+    // A precomp layer carries no root shape, so a compact band that became an instance row fails here.
+    assert.throws(
+        () => assertCompactPath({ layers: [{ shapes: [] }] }, compact),
+        /exports a root shape path instead of an instance row/,
+    );
 });
 
 test("readbackTimes replaces the authored turn count in the readback assertion", () => {
@@ -683,7 +714,8 @@ test("fixture generator authors only the new group fallbacks that need symbols",
     assert.match(holds, /colorMode = "alpha"/);
     assert.match(holds, /colorAlphaPercent = 50/);
     assert.doesNotMatch(holds, /tween_box_pair|swapElement|spec\.container/);
-    // A fixture that names no extra symbol must not pay for creating one.
+    // classic-mix names only its compact-lane symbol beyond the default tween_box.
     const plain = code("classic-mix");
+    assert.match(plain, /"tween_box_plain"/);
     assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement|colorMode|spec\.container/);
 });

@@ -912,6 +912,38 @@ test("convert applies a G span on an instance slot to the precomp layer transfor
     assert.deepEqual(result.diagnostics, []);
 });
 
+test("convert applies a non-rotating G span to a precomp layer with constant rotation", () => {
+    // The JSFL routes a non-rotating Classic span on a nested Graphic here: the origin pivot makes
+    // the eased position exact, and rotation stays one value.
+    const result = spanAnimation([
+        "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+        "G|0|5|0|0|0|0|30|40|0|1|1|50|40|0|1|1",
+        "A|sym|Sym|1|0|0",
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+    ]);
+    const layer = result.animation.layers[0];
+    assert.equal(layer.ty, 0);
+    assert.equal(layer.refId, "comp_sym");
+    assert.deepEqual(layer.ks.a.a === 0 ? layer.ks.a.k : layer.ks.a, [0, 0]);
+    const position = layer.ks.p as { a: 1; k: { t: number; s: number[]; e?: number[] }[] };
+    assert.deepEqual(
+        position.k.map(({ t, s, e }) => [t, s, e]),
+        [
+            [0, [30, 40], [50, 40]],
+            [5, [50, 40], undefined],
+        ],
+    );
+    const rotation = layer.ks.r as { a: 1; k: { t: number; s: number[]; e?: number[] }[] };
+    assert.deepEqual(
+        rotation.k.map(({ t, s, e }) => [t, s, e]),
+        [
+            [0, [0], [0]],
+            [5, [0], undefined],
+        ],
+    );
+    assert.deepEqual(result.diagnostics, []);
+});
+
 test("convert refuses a slot shared by a contour and an instance", () => {
     assert.throws(
         () =>

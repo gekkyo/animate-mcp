@@ -59,6 +59,8 @@
     var nestedDisabled = {};
     // Symbol definitions whose local content bounds were measured for the viewport offset.
     var symbolBoundsCache = {};
+    // Non-rotating span decisions: instance placements per item and whether its content is one path.
+    var instancePlacements = {}, compactContent = {};
     var usedSymbols = {}, usedOrder = [];
     // Instance rows already written for the current scope attempt, keyed by scope|layer|element.
     var emittedInstances = {};
@@ -616,16 +618,17 @@
                                 : -positiveModulo(-rawDelta) - 360 * turns;
                     }
                     // Metadata this exporter cannot honour only costs a span the compact E row when its
-                    // endpoints actually rotate; a translate/scale-only span keeps it.
+                    // endpoints actually rotate; a translate/scale-only span takes the decisions below.
                     if (endpoints && !eligible && Math.abs(rawDelta) > 0.001) result = "rotation-mode";
                     else if (total !== null && Math.abs(total) > 0.001) {
-                        var groupResult = groupSpanEndpoints(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase, total);
-                        if (groupResult instanceof Array) {
-                            result = "group";
-                            layerGroups.push({ layer: spanLayer, start: spanStart, end: spanIndex,
-                                ease: ease, first: groupResult[0], last: groupResult[1],
-                                item: startEl.libraryItem.name });
-                        } else result = groupResult;
+                        result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
+                            ease, customEase, total, false, startEl);
+                    } else if (instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl)) {
+                        // A non-rotating span on a nested Graphic keeps one shared precomp instead of
+                        // flattening the target per frame; the compact E path stays only for the single
+                        // E-compactable placement (see keepsCompactPath).
+                        result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
+                            ease, customEase, 0, true, startEl);
                     } else if (spanIndex <= to) {
                         var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
                         if (fallback) result = fallback;
@@ -639,12 +642,23 @@
             if (layerGroups.length) {
                 var groupFailure = commitGroupSpans(groupState, scope, spanLayerInfo.frames, spanLayer, layerGroups,
                     layerTweens, from, to);
-                // Candidate spans bake if they cannot share one group transform.
+                // Candidate spans bake if they cannot share one group transform, except a non-rotating
+                // span on a one-frame symbol: that span took the compact E path on its own, so keep it.
                 if (groupFailure) {
                     for (var groupIndex = 0; groupIndex < layerGroups.length; groupIndex++) {
-                        for (var groupFrame = layerGroups[groupIndex].start;
-                            groupFrame < layerGroups[groupIndex].end; groupFrame++) {
-                            bakeResults[bakeKey(scope, spanLayer, groupFrame)] = groupFailure;
+                        var groupSpan = layerGroups[groupIndex];
+                        var groupReason = groupFailure;
+                        if (groupSpan.instanceTarget && groupSpan.end <= to) {
+                            groupReason = easeFallback(spanLayerInfo.frames, groupSpan.start, groupSpan.end,
+                                groupSpan.ease, groupSpan.customEase);
+                            if (!groupReason) {
+                                easeSpans.push({ layer: groupSpan.layer, start: groupSpan.start,
+                                    end: groupSpan.end, ease: groupSpan.ease });
+                                groupReason = "classic";
+                            }
+                        }
+                        for (var groupFrame = groupSpan.start; groupFrame < groupSpan.end; groupFrame++) {
+                            bakeResults[bakeKey(scope, spanLayer, groupFrame)] = groupReason;
                         }
                     }
                 }
@@ -1087,8 +1101,7 @@
                                     for (var groupShapeIndex = 0; groupShapeIndex < groupShapes.length; groupShapeIndex++) {
                                         shapes.push(groupShapes[groupShapeIndex]);
                                     }
-                                    if (groupShapes.length === 1 && groupShapes[0].rectangle &&
-                                        !groupShapes[0].rectangle.paths && !groupShapes[0].rectangle.stroke) {
+                                    if (groupShapes.length === 1 && compactRectangle(groupShapes[0].rectangle)) {
                                         slots[groupStartKey] = shapes.length - 1;
                                     }
                                 }
@@ -1238,8 +1251,7 @@
                 rectangle: descendants[descendantIndex].rectangle });
         }
         // One compacted symbol path keeps a stable E-row slot, like the stage-scope rules.
-        if (descendants.length === 1 && descendants[0].rectangle && !descendants[0].rectangle.paths &&
-            !descendants[0].rectangle.stroke) {
+        if (descendants.length === 1 && compactRectangle(descendants[0].rectangle)) {
             scopeSlots[scopeMapKey(scopeKey)][bakeKey(scopeKey, layerIndex, frameIndex)] = slot;
         }
     }
@@ -1287,6 +1299,145 @@
         var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
             from - Number(layer.frames[from].startFrame || 0));
         return info ? { instance: info } : null;
+    }
+    /**
+     * Tells whether a non-rotating span animates its target's instance row.
+     * A nested Graphic shares one precomp with a G span; the compact E path stays only for the
+     * single E-compactable placement, whose flattened path is smaller than an instance row.
+     * @param frames Converted layer frames.
+     * @param end Terminal keyframe.
+     * @param startEl Span start element.
+     * @returns True when the span animates an instance row.
+     */
+    function instanceSpanTarget(frames, end, startEl) {
+        if (!startEl || !symbolElement(startEl) || !nestedInstanceEligible(startEl)) return false;
+        // Animate restarts a Classic-tweened Graphic from each keyframe's firstFrame, which a precomp
+        // playhead cannot do, so a multi-frame target bakes instead of taking the instance row.
+        if (startEl.libraryItem.timeline.frameCount !== 1) return false;
+        var endEl = frames[end].elements.length === 1 && frames[end].elements[0];
+        if (!endEl || !endEl.libraryItem || endEl.libraryItem.name !== startEl.libraryItem.name) return false;
+        return !keepsCompactPath(startEl);
+    }
+    /**
+     * Tells whether the compact E path is the smaller output for a non-rotating instance span.
+     * It is smaller only for exactly one placement of a one-frame symbol holding one unstroked
+     * path, which the E row flattens into two keys. A shared or nested symbol shares one precomp
+     * instead of costing its flattened path per frame.
+     * @param element Span endpoint instance.
+     * @returns True when the span keeps the compact E path.
+     */
+    function keepsCompactPath(element) {
+        var item = element.libraryItem;
+        if (!item || !item.timeline || item.timeline.frameCount !== 1) return false;
+        // Content first: it is one frame, while the placement count walks every exported timeline.
+        return compactSymbolContent(item) && instancePlacementCount(item.name) === 1;
+    }
+    /**
+     * Counts the instances that place one Library item in the exported scopes.
+     * shortcut: reads the stage and the planned symbol definitions, so a placement inside an item
+     * that is not exported is not counted; that undercount keeps the compact path and never drops
+     * content, so it needs no diagnostic. Only frames the export writes count, and a layer counts
+     * its widest frame, so a held or tweened placement counts once.
+     * @param itemName Library item name.
+     * @returns Number of placements.
+     */
+    function instancePlacementCount(itemName) {
+        var key = "$" + itemName;
+        if (instancePlacements[key] !== undefined) return instancePlacements[key];
+        var timelines = [timeline], fromFrames = [firstFrame], toFrames = [lastFrame], total = 0;
+        for (var plannedIndex = 0; plannedIndex < plannedOrder.length; plannedIndex++) {
+            var plannedEntry = plannedOrder[plannedIndex];
+            var plannedItem = libraryItemByName(plannedEntry.name) || plannedEntry.item;
+            if (plannedItem && plannedItem.timeline) {
+                timelines.push(plannedItem.timeline);
+                fromFrames.push(0);
+                toFrames.push(plannedEntry.frames - 1);
+            }
+        }
+        try {
+            for (var timelineIndex = 0; timelineIndex < timelines.length; timelineIndex++) {
+                total += widestInstanceCount(timelines[timelineIndex], itemName,
+                    fromFrames[timelineIndex], toFrames[timelineIndex]);
+            }
+        } catch (error) {
+            // An unreadable timeline only undercounts, which keeps the compact E path: the same
+            // content on more placements, never less. The extraction pass reports its own failures.
+            total = widestInstanceCount(timeline, itemName, firstFrame, lastFrame);
+        }
+        instancePlacements[key] = total;
+        return total;
+    }
+    /**
+     * Counts the most instances of one item any single layer holds inside the exported frames.
+     * Mask and masked layers are skipped, as extraction skips them.
+     * @param scopeTimeline Timeline to read.
+     * @param itemName Library item name.
+     * @param from First exported frame of the timeline.
+     * @param to Last exported frame of the timeline.
+     * @returns Placement count for the timeline.
+     */
+    function widestInstanceCount(scopeTimeline, itemName, from, to) {
+        var layers = scopeTimeline.layers || [], total = 0;
+        for (var layerIndex = 0; layerIndex < layers.length; layerIndex++) {
+            var layer = layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            var frames = layer.frames || [], last = Math.min(to, frames.length - 1), widest = 0;
+            for (var frameIndex = from; frameIndex <= last; frameIndex++) {
+                var elements = frames[frameIndex] && frames[frameIndex].elements ? frames[frameIndex].elements : [];
+                var matching = 0;
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    if (elements[elementIndex] && elements[elementIndex].libraryItem &&
+                        elements[elementIndex].libraryItem.name === itemName) matching++;
+                }
+                if (matching > widest) widest = matching;
+            }
+            total += widest;
+        }
+        return total;
+    }
+    /**
+     * Tells whether one extracted rectangle is a single unstroked closed path.
+     * Shared by the compact E slot, the group slot and the compact-content pre-check, so the
+     * pre-check cannot choose E where extraction would not produce an E slot.
+     * @param rectangle Extracted rectangle, or a falsy value.
+     * @returns True for the one plain path a compact row carries.
+     */
+    function compactRectangle(rectangle) {
+        return !!rectangle && !rectangle.kind && !rectangle.skip && !rectangle.paths && !rectangle.stroke;
+    }
+    /**
+     * Tells whether an item's content is the one unstroked path the compact E row can flatten.
+     * @param item Animate Library item with a one-frame timeline.
+     * @returns True for a single unstroked path and nothing else.
+     */
+    function compactSymbolContent(item) {
+        var key = "$" + item.name;
+        if (compactContent[key] !== undefined) return compactContent[key];
+        var result = true, shapeCount = 0;
+        try {
+            var layers = item.timeline.layers || [];
+            for (var layerIndex = 0; result && layerIndex < layers.length; layerIndex++) {
+                var frame = layers[layerIndex].frames && layers[layerIndex].frames[0];
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = 0; result && elementIndex < elements.length; elementIndex++) {
+                    var element = elements[elementIndex];
+                    if (!isRawShape(element)) {
+                        result = false;
+                    } else if (compactRectangle(readRectangle(element.contours ? element : element.shape))) {
+                        shapeCount++;
+                    } else {
+                        result = false;
+                    }
+                }
+            }
+            result = result && shapeCount === 1;
+        } catch (error) {
+            // Unreadable content only means "not the compact case", which keeps the instance row;
+            // extraction re-reads the same content and reports its own diagnostic.
+            result = false;
+        }
+        compactContent[key] = result;
+        return result;
     }
     /**
      * Finds a Library item by name in the active document.

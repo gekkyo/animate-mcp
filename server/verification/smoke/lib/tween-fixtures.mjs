@@ -39,7 +39,19 @@ export const TWEEN_FIXTURES = {
                 rotateMode: "auto",
                 minMiddleRotation: 10,
             },
-            { layer: "smoke_tween_plain", x: 60, y: 285, endX: 380, endY: 300, rotation: 0, scale: 2, ease: -50 },
+            // Its own one-frame, one-path symbol keeps this the compact E case: a symbol placed 2+
+            // times (tween_box is) takes an instance row instead.
+            {
+                layer: "smoke_tween_plain",
+                item: "tween_box_plain",
+                x: 60,
+                y: 285,
+                endX: 380,
+                endY: 300,
+                rotation: 0,
+                scale: 2,
+                ease: -50,
+            },
             {
                 layer: "smoke_tween_nested",
                 wrapper: "tween_nested",
@@ -279,7 +291,9 @@ export const TWEEN_FIXTURES = {
                 times: -1,
                 readbackTimes: 65535,
             },
-            // Equal authored rotations with turn metadata: either compact or baked output is acceptable.
+            // Equal authored rotations with turn metadata: no diagnostics expected either way. Its
+            // target (tween_box) is shared in this document, so it takes an instance row with a
+            // constant-rotation span instead of the compact E path.
             {
                 layer: "smoke_tween_nonrotating_turns",
                 x: 60,
@@ -317,7 +331,8 @@ export const TWEEN_FIXTURES = {
                 reason: "group-out-of-tolerance",
                 detail: /^channels=rotation:[^>]+>1@frame\d+:/,
             },
-            // Observed: equal rotations with turn metadata export compact (no diagnostics).
+            // A shared symbol on a non-rotating span: one precomp layer with a constant-rotation
+            // transform and no diagnostics.
             {
                 layer: "smoke_tween_nonrotating_turns",
                 top: 210,
@@ -326,7 +341,8 @@ export const TWEEN_FIXTURES = {
                 reason: "group",
             },
         ],
-        // Only cw_fractional exports a group (Animate stores 1.5 turns as 2: 30 + 720 = 750).
+        // Only cw_fractional carries a rotation change (Animate stores 1.5 turns as 2: 30 + 720 = 750);
+        // the non-rotating span's constant rotation and a compact E path are not group rotations.
         groupRotations: [{ start: 0, end: 750 }],
         clippedRotation: true,
         includeShapeMotion: false,
@@ -687,7 +703,9 @@ export const TWEEN_FIXTURES = {
         includeShapeMotion: false,
     },
     // Nested-wire cases the JSFL now emits as instance rows: a static nested Graphic, and a
-    // multi-frame Graphic with an inner Classic tween played with a firstFrame offset.
+    // multi-frame Graphic with an inner Classic tween played with a firstFrame offset. That inner
+    // tween is non-rotating and its target (tween_box) is shared here, so it animates an instance
+    // row inside the asset with a constant-rotation span instead of a compact path.
     "nested-wire": {
         stageHeight: 300,
         specs: [
@@ -846,6 +864,8 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
     const itemLayers = {
         tween_box_alt: [[[0, 0, 40, 20]]],
         tween_box_pair: [[[0, 0, 40, 20]], [[50, 0, 90, 20]]],
+        // The compact ease fixture's own symbol, so its target has exactly one placement.
+        tween_box_plain: [[[0, 0, 40, 20]]],
     };
     const itemNames = new Set();
     for (const spec of specs) {

@@ -44,7 +44,13 @@ export function assertTweenDiagnostics(
 ): void;
 export function assertGroupRotations(
     animation: {
-        layers: Array<{ shapes: Array<{ ty: string; it: Array<{ ty: string; p: unknown; r: unknown; s: unknown }> }> }>;
+        layers: Array<{
+            shapes?: Array<{ ty: string; it: Array<{ ty: string; p: unknown; r: unknown; s: unknown }> }>;
+            /** A rotating span on a symbol instance keys the precomp layer's transform instead. */
+            ty?: number;
+            ks?: { r?: { a?: number; k?: Array<{ t: number; s: number | number[] }> } };
+        }>;
+        assets?: Array<{ layers?: Array<unknown> }>;
     },
     groupRotations: TweenFixture["groupRotations"],
 ): void;

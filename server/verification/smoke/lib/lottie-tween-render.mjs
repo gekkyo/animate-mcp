@@ -359,6 +359,15 @@ export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
     assert.deepEqual(failures, [], "exported diagnostics must match the fixture reasons");
 }
 
+/**
+ * Reads one rotation keyframe's value.
+ * @param value Key value, a scalar or a one-value array.
+ * @returns Rotation in degrees.
+ */
+function rotationValue(value) {
+    return Array.isArray(value) ? value[0] : value;
+}
+
 /** Asserts each eligible rotating fixture exported exactly one vector group with its unwrapped rotation keys.
  * @param animation Exported Lottie document.
  * @param groupRotations Expected rotation keys per group: `{ start, end }` or `{ rotations }`.
@@ -374,7 +383,16 @@ export function assertGroupRotations(animation, groupRotations) {
         .map((group) => group.it.find(({ ty }) => ty === "tr"))
         // A viewport-offset wrapper group is static; only a G span carries rotation keys.
         .filter((transform) => transform && Array.isArray(transform.r.k) && transform.r.k.length >= 2);
-    const instanceTransforms = allLayers.filter(({ ty, ks }) => ty === 0 && ks?.r?.a === 1).map(({ ks }) => ks);
+    // A non-rotating span on an instance also keys `r`, with a constant value; it is not a group
+    // rotation, so only a transform whose rotation keys differ counts here. The JSFL writes the
+    // same parsed value to both keys for a non-rotating span.
+    const instanceTransforms = allLayers
+        .filter(({ ty, ks }) => ty === 0 && ks?.r?.a === 1 && ks.r.k.length >= 2)
+        .filter(({ ks }) => {
+            const values = ks.r.k.map(({ s }) => rotationValue(s));
+            return values.some((value) => value !== values[0]);
+        })
+        .map(({ ks }) => ks);
     const transforms = [...vectorGroups, ...instanceTransforms];
     assert.equal(transforms.length, groupRotations.length, "each eligible rotating fixture exports one transform");
     const actual = transforms.map((groupTransform) => {
@@ -383,7 +401,7 @@ export function assertGroupRotations(animation, groupRotations) {
         for (const property of ["p", "r", "s"]) {
             assert.equal(groupTransform[property].k.length, keyCount, `${property} uses the span endpoint keys`);
         }
-        return groupTransform.r.k.map(({ s }) => (Array.isArray(s) ? s[0] : s));
+        return groupTransform.r.k.map(({ s }) => rotationValue(s));
     });
     // 0.5 deg absorbs Animate's decomposed endpoints (authored 190 read back as 189.772, eased 60.18);
     // direction and turn mismatches differ by at least 360 deg.
@@ -415,8 +433,9 @@ export function assertCompactPath(animation, compactRegion) {
     const compactPath = animation.layers
         .map(({ shapes }) => shapes?.find(({ ty }) => ty === "sh")?.ks.k)
         .find((keys) => keys?.[0]?.s?.[0]?.v?.every(([, y]) => y > compactRegion.top && y < compactRegion.bottom));
+    assert.ok(compactPath, "the compact fixture band exports a root shape path instead of an instance row");
     assert.deepEqual(
-        compactPath?.map(({ t }) => t),
+        compactPath.map(({ t }) => t),
         [0, TWEEN_FRAME_COUNT - 1],
         "compact path has two keys",
     );

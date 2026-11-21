@@ -88,7 +88,7 @@ function groupChannelErrors(actual, expected, positionError) {
  * @param customEase Whether the span uses unsupported ease settings.
  * @param total Unwrapped endpoint rotation delta from the span's rotate mode and turn count;
  *     the caller only passes it when its magnitude exceeds 0.001, so a non-rotating span
- *     never reaches this function.
+ *     never reaches this function with a turn total, and an instance span passes 0.
  * @returns Fallback reason or the start and end transforms.
  */
 function groupSpanEndpoints(frames, start, end, ease, customEase, total) {
@@ -102,6 +102,28 @@ function groupSpanEndpoints(frames, start, end, ease, customEase, total) {
     if (!endpoints[0] || !endpoints[1]) return "skew";
     endpoints[1].rotation = endpoints[0].rotation + total;
     return endpoints;
+}
+/**
+ * Reads one span's endpoint transforms and adds it as a candidate group transform.
+ * @param groups Candidate list of the current scope layer.
+ * @param frames Converted layer frames.
+ * @param layer Zero-based scope layer index.
+ * @param start First span frame.
+ * @param end Terminal keyframe.
+ * @param ease Numeric Classic ease.
+ * @param customEase Whether the span uses unsupported ease settings.
+ * @param total Unwrapped endpoint rotation delta; a non-rotating instance span passes 0.
+ * @param instanceTarget Whether the span animates an instance row.
+ * @param startEl Span start element.
+ * @returns `group` when the candidate was added, else the bake reason.
+ */
+function addGroupSpan(groups, frames, layer, start, end, ease, customEase, total, instanceTarget, startEl) {
+    var endpoints = groupSpanEndpoints(frames, start, end, ease, customEase, total);
+    if (!(endpoints instanceof Array)) return endpoints;
+    groups.push({ layer: layer, start: start, end: end, ease: ease, customEase: customEase,
+        first: endpoints[0], last: endpoints[1], item: startEl.libraryItem.name,
+        instanceTarget: instanceTarget });
+    return "group";
 }
 /**
  * Solves the pivot shared by every group candidate of one stage layer.
@@ -283,8 +305,9 @@ function holdsPose(frames, first, last, expected, itemName) {
  * Commits one scope layer's candidate group spans when they can share one Lottie group.
  * A group holds one static symbol and one pivot, so every tween on the layer must be a
  * candidate, the pivot is fitted across the whole layer, and the pose must hold on every
- * exported frame outside the spans. Frames outside the spans are suppressed so the layer
- * emits one local shape row (or one instance row when the target is a nested symbol).
+ * exported frame outside the spans. A layer of non-rotating instance spans needs no pivot fit
+ * (the origin is exact). Frames outside the spans are suppressed so the layer emits one local
+ * shape row (or one instance row when the target is a nested symbol).
  * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`).
  * @param scope Library item name, or an empty string for the main timeline.
  * @param layerFrames Converted scope-layer frames.
@@ -299,6 +322,12 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     // One Lottie layer carries either a group transform or baked path keys, never both.
     if (candidates.length !== tweenCount) return "classic;group=span-count:" + candidates.length + "/" + tweenCount;
     var itemName = candidates[0].item;
+    // A layer of non-rotating instance spans has no rotation to fit a pivot from. Its eased
+    // position stays linear in the anchor, so the origin is exact and no joint fit is needed.
+    var everyInstanceTarget = true;
+    for (var targetIndex = 0; targetIndex < candidates.length; targetIndex++) {
+        if (!candidates[targetIndex].instanceTarget) everyInstanceTarget = false;
+    }
     for (var index = 0; index < candidates.length; index++) {
         var candidate = candidates[index];
         if (candidate.item !== itemName) return "classic;group=item";
@@ -324,7 +353,7 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
             return "classic;group=adjacent";
         }
     }
-    var anchor = groupJointAnchor(layerFrames, candidates);
+    var anchor = everyInstanceTarget ? { x: 0, y: 0 } : groupJointAnchor(layerFrames, candidates);
     if (anchor.reason) return anchor;
     for (var verifyIndex = 0; verifyIndex < candidates.length; verifyIndex++) {
         var failure = groupVerifySpan(layerFrames, candidates[verifyIndex], anchor.x, anchor.y);
