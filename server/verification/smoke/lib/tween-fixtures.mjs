@@ -467,11 +467,13 @@ export const TWEEN_FIXTURES = {
         includeShapeMotion: false,
     },
     // Group fallbacks the VM suite pins, re-authored on real Animate so a live run can verify the same
-    // diagnostics, content and render. Each layer exercises one fallback; no layer keeps a group.
+    // diagnostics, content and render. Each layer exercises one fallback except the drift layer, which
+    // now keeps its group because the cover's late start reserves its sibling slot.
     "group-fallbacks": {
         stageHeight: 500,
         specs: [
-            // A full-range rotating span on the bottom layer: the slot-drift retry bakes it.
+            // A full-range rotating span on the bottom layer: one slot and one group, even though a
+            // layer above only appears at frame 2.
             {
                 layer: "smoke_tween_drift",
                 x: 60,
@@ -480,8 +482,8 @@ export const TWEEN_FIXTURES = {
                 keys: [{ frame: 10, rotation: 60 }],
                 spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
             },
-            // Starts at frame 2 above the grouped layer. The exporter processes top layers first, so
-            // this layer moves the grouped layer's shape slot from frame 2 on.
+            // Starts at frame 2 above the grouped layer. Its blank frames 0-1 reserve its sibling
+            // slot, so the grouped layer keeps one shape slot across the range.
             { layer: "smoke_drift_cover", x: 60, y: 475, startFrame: 2, static: true, noReadback: true },
             // A two-layer symbol (two separate contours) has no single group slot, so extraction
             // reports slot-geometry. The pair rotates 15 degrees, which keeps its ink inside the band.
@@ -544,10 +546,10 @@ export const TWEEN_FIXTURES = {
                 top: 0,
                 bottom: 90,
                 type: "motion",
-                reason: "classic",
+                // The covered slot keeps one index, so this rotating span stays grouped.
+                reason: "group",
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
-                expectedDiagnostics: expectedBaked([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "classic", "group=slot-drift"),
             },
             {
                 layer: "smoke_tween_geometry",
@@ -595,8 +597,9 @@ export const TWEEN_FIXTURES = {
                 minRotationChecks: TWEEN_FRAME_COUNT,
             },
         ],
-        // Both nested fixtures export a precomp layer transform, not a vector group.
+        // Every rotating fixture here exports a precomp layer transform, not a vector group.
         groupRotations: [
+            { start: 0, end: 60 },
             { start: 0, end: 15 },
             { start: 0, end: 45 },
         ],
@@ -883,6 +886,103 @@ export const TWEEN_FIXTURES = {
         sharedPrecomp: { asset: "comp_tween_box", instances: 5 },
         includeShapeMotion: false,
     },
+    // Partial-exposure edges, each in its own band: a symbol whose first local frame is empty, an
+    // exposure touching the range start whose raised op must hide the frames after it, an exposure
+    // touching the range end, a one-frame exposure, and one symbol exposed on two layers at once.
+    // Every layer is visible on frame 5, the frame its readback row samples.
+    "partial-exposure": {
+        stageHeight: 480,
+        specs: [
+            // Local frame 0 is empty and frames 1-10 hold the box: the exported range's first frame
+            // renders nothing and the rest show the box.
+            { layer: "smoke_partial_empty_first", item: "tween_empty_first", x: 60, y: 30, static: true },
+            // A 7-frame symbol played as a single frame: the remap reaches local frame 6 while the
+            // exposure ends at 5, so op rises past the exposure and opacity holds until frame 6.
+            {
+                layer: "smoke_partial_start_op",
+                item: "tween_box_long7",
+                x: 60,
+                y: 110,
+                static: true,
+                endFrame: 5,
+                firstFrame: 6,
+                loop: "single frame",
+            },
+            // Exposed from frame 5 through the last exported frame.
+            { layer: "smoke_partial_end", item: "tween_box_alt", x: 60, y: 190, static: true, startFrame: 5 },
+            // Exposed on frame 5 only.
+            {
+                layer: "smoke_partial_one",
+                item: "tween_box_alt",
+                x: 60,
+                y: 270,
+                static: true,
+                startFrame: 5,
+                endFrame: 5,
+            },
+            // One two-layer symbol exposed on two stage layers at the same time: one shared definition.
+            { layer: "smoke_partial_both_a", item: "tween_box_pair", x: 60, y: 350, static: true },
+            { layer: "smoke_partial_both_b", item: "tween_box_pair", x: 60, y: 430, static: true },
+        ],
+        regions: [
+            {
+                layer: "smoke_partial_empty_first",
+                top: 0,
+                bottom: 80,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+                absentFrames: [0],
+            },
+            {
+                layer: "smoke_partial_start_op",
+                top: 80,
+                bottom: 160,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+                absentFrames: [6, 7, 8, 9, 10],
+            },
+            {
+                layer: "smoke_partial_end",
+                top: 160,
+                bottom: 240,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+                absentFrames: [0, 1, 2, 3, 4],
+            },
+            {
+                layer: "smoke_partial_one",
+                top: 240,
+                bottom: 320,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+                absentFrames: [0, 1, 2, 3, 4, 6, 7, 8, 9, 10],
+            },
+            {
+                layer: "smoke_partial_both_a",
+                top: 320,
+                bottom: 400,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+            },
+            {
+                layer: "smoke_partial_both_b",
+                top: 400,
+                bottom: 480,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+            },
+        ],
+        // Both simultaneous layers reference the pair's single definition.
+        sharedPrecomp: { asset: "comp_tween_box_pair", instances: 2 },
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
 };
 
 /**
@@ -912,14 +1012,21 @@ export function tweenKeysForExport(spec) {
 export function buildTweenFixtureCode(pathURI, stage, fixture) {
     const [baseLayer, ...extraLayers] = fixture.specs.map(({ layer }) => layer);
     const specs = fixture.specs.map((spec) => ({ ...spec, keys: tweenKeysForExport(spec) }));
-    // Only the items a spec names are created, so a plain fixture still builds one symbol. Each
-    // item is a list of symbol layers; a second layer keeps its rectangle a separate contour, while
-    // two rectangles on one layer merge into one multi-contour shape that extraction rejects.
+    // Only the items a spec names are created, so a plain fixture still builds one symbol. `layers`
+    // is one rectangle list per symbol layer; a second layer keeps its rectangle a separate contour,
+    // while two rectangles on one layer merge into one multi-contour shape that extraction rejects.
+    // `frames` extends the held content, and `blankFirstFrames` leaves that many empty local frames
+    // before it.
     const itemLayers = {
-        tween_box_alt: [[[0, 0, 40, 20]]],
-        tween_box_pair: [[[0, 0, 40, 20]], [[50, 0, 90, 20]]],
+        tween_box_alt: { layers: [[[0, 0, 40, 20]]] },
+        tween_box_pair: { layers: [[[0, 0, 40, 20]], [[50, 0, 90, 20]]] },
         // The compact ease fixture's own symbol, so its target has exactly one placement.
-        tween_box_plain: [[[0, 0, 40, 20]]],
+        tween_box_plain: { layers: [[[0, 0, 40, 20]]] },
+        // Blank local frame 0 then the box through the last exported frame, so the authoring preview
+        // never wraps the Graphic (it blanks a looped Graphic after its first pass).
+        tween_empty_first: { layers: [[[0, 0, 40, 20]]], frames: 11, blankFirstFrames: 1 },
+        // Long enough for a single-frame remap to reach past a short exposure.
+        tween_box_long7: { layers: [[[0, 0, 40, 20]]], frames: 7 },
     };
     const itemNames = new Set();
     for (const spec of specs) {
@@ -933,11 +1040,11 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         }
     }
     const extraItems = [...itemNames].map((name) => {
-        const layers = itemLayers[name];
-        if (!layers) {
+        const entry = itemLayers[name];
+        if (!entry) {
             throw new Error(`unknown tween fixture item: ${name}`);
         }
-        return { name, layers };
+        return { name, ...entry };
     });
     // Multi-frame Graphics with an inner Classic tween, played by the stage instance.
     const innerSpecs = specs.filter((spec) => spec.inner).map((spec) => spec.inner);
@@ -1047,6 +1154,12 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                 if (!hasLibraryItem(extraItem.name) && !doc.library.addNewItem("graphic", extraItem.name)) throw new Error("Could not create " + extraItem.name);
                 doc.library.editItem(extraItem.name);
                 var itemTimeline = doc.getTimeline();
+                if (extraItem.frames) itemTimeline.insertFrames(extraItem.frames - 1);
+                // A symbol whose local first frames stay empty: extend the blank exposure, then draw
+                // the content on the first non-blank keyframe.
+                var itemContentFrame = extraItem.blankFirstFrames || 0;
+                if (itemContentFrame > 0) itemTimeline.insertKeyframe(itemContentFrame);
+                itemTimeline.currentFrame = itemContentFrame;
                 for (var itemLayerIndex = 0; itemLayerIndex < extraItem.layers.length; itemLayerIndex++) {
                     var itemRectangles = extraItem.layers[itemLayerIndex];
                     if (itemLayerIndex > 0) {
@@ -1058,7 +1171,7 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                         }
                         if (itemLayer < 0) throw new Error("Could not add item layer " + itemLayerName);
                         itemTimeline.currentLayer = itemLayer;
-                        itemTimeline.currentFrame = 0;
+                        itemTimeline.currentFrame = itemContentFrame;
                     }
                     for (var extraRectIndex = 0; extraRectIndex < itemRectangles.length; extraRectIndex++) {
                         var extraRect = itemRectangles[extraRectIndex];
@@ -1105,8 +1218,12 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                 if (spec.static || (spec.inner && !spec.spans)) {
                     // No stage tween: a static layer or a Graphic whose own timeline animates.
                     if (startFrame === 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1}, false, 0);
-                    if (spec.inner) {
-                        var playbackElement = timeline.layers[index].frames[0].elements[0];
+                    // An exposure that stops before the last exported frame ends its run there.
+                    if (spec.endFrame !== undefined && spec.endFrame < ${TWEEN_FRAME_COUNT - 1}) {
+                        timeline.insertBlankKeyframe(spec.endFrame + 1);
+                    }
+                    if (spec.inner || spec.firstFrame !== undefined || spec.loop !== undefined) {
+                        var playbackElement = timeline.layers[index].frames[startFrame].elements[0];
                         if (spec.firstFrame !== undefined) playbackElement.firstFrame = spec.firstFrame;
                         if (spec.loop !== undefined) playbackElement.loop = spec.loop;
                     }

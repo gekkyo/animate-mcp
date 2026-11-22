@@ -53,10 +53,10 @@ test("protocol parses symbol sections and nested instance rows", () => {
     const parsed = parseExtraction(
         [
             "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3",
-            "I|1|outer|Outer|loop|0|1|0|0|1|50|100",
+            "I|1|outer|Outer|loop|0|0|4|1|0|0|1|50|100",
             "A|outer|OuterSymbol|3|0|0",
             "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
-            "I|0|inner|Inner|single|1|2|0|0|2|40|20",
+            "I|0|inner|Inner|single|1|0|3|2|0|0|2|40|20",
             "A|inner|InnerSymbol|1|0|0",
             "S|0|0|InnerLayer|65280|1|0,0;5,0;5,5;0,5",
         ].join("\n"),
@@ -70,6 +70,8 @@ test("protocol parses symbol sections and nested instance rows", () => {
             name: "Outer",
             playback: "loop",
             firstFrame: 0,
+            visibleStart: 0,
+            visibleEnd: 4,
             matrix: { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 100 },
         },
     ]);
@@ -93,9 +95,25 @@ test("protocol parses symbol sections and nested instance rows", () => {
         name: "Inner",
         playback: "single",
         firstFrame: 1,
+        visibleStart: 0,
+        visibleEnd: 3,
         matrix: { a: 2, b: 0, c: 0, d: 2, tx: 40, ty: 20 },
     });
     assert.deepEqual(parsed.frames, [{}, {}, {}, {}]);
+});
+
+test("protocol parses a MovieClip instance's simulated playhead per visible frame", () => {
+    const parsed = parseExtraction(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3",
+            "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|0,1,2,2",
+            "A|outer|OuterSymbol|3|0|0",
+            "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
+        ].join("\n"),
+        false,
+    );
+    assert.equal(parsed.instances[0].playback, "movieclip");
+    assert.deepEqual(parsed.instances[0].playheads, [0, 1, 2, 2]);
 });
 
 test("protocol parses symbol-scope tween spans in symbol-local frames", () => {
@@ -141,13 +159,25 @@ test("protocol rejects malformed symbol definitions, instances and scoped rows",
      */
     const run = (rows: string[]) => parseExtraction([meta, ...rows].join("\n"), false);
     for (const row of [
-        "I|0|outer|Outer|loop|0|1|0|0|1|50",
-        "I|0|outer|Outer|loop|0|1|0|0|1|50|",
-        "I|-1|outer|Outer|loop|0|1|0|0|1|50|100",
-        "I|0||Outer|loop|0|1|0|0|1|50|100",
-        "I|0|outer|Outer|slow|0|1|0|0|1|50|100",
-        "I|0|outer|Outer|loop|-1|1|0|0|1|50|100",
-        "I|0|outer|Outer|loop|0.5|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|4|1|0|0|1|50",
+        "I|0|outer|Outer|loop|0|0|4|1|0|0|1|50|",
+        "I|-1|outer|Outer|loop|0|0|4|1|0|0|1|50|100",
+        "I|0||Outer|loop|0|0|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|slow|0|0|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|-1|0|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0.5|0|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|-1|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|0|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|3|2|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0.5|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0||1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|5|1|0|0|1|50|100",
+        // A MovieClip row carries its simulated playhead per visible frame and no other row does.
+        "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|50|100",
+        "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|50|100|",
+        "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|50|100|0,1,2",
+        "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|50|100|0,1,2,x",
+        "I|0|outer|Outer|loop|0|0|4|1|0|0|1|50|100|0,1,2,3",
         "A|outer|",
         "A|outer|OuterSymbol",
         "A||OuterSymbol|4",
@@ -161,7 +191,12 @@ test("protocol rejects malformed symbol definitions, instances and scoped rows",
         assert.throws(() => run([symbol, row]), /invalid Lottie symbol/, row);
     }
     assert.throws(() => run([symbol, "A|outer|Other|4|0|0"]), /invalid Lottie symbol definition/);
-    assert.throws(() => run([symbol, "I|0|missing|Missing|loop|0|1|0|0|1|0|0"]), /undefined Lottie symbol/);
+    assert.throws(() => run([symbol, "I|0|missing|Missing|loop|0|0|4|1|0|0|1|0|0"]), /undefined Lottie symbol/);
+    // A playhead must address an inner frame of the definition it names.
+    assert.throws(
+        () => run([symbol, "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|0,1,2,4"]),
+        /outside the timeline of outer/,
+    );
     assert.throws(
         () =>
             run([

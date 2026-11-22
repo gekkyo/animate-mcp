@@ -18,6 +18,8 @@ export const TWEEN_ROTATION_TOLERANCE = 1;
 type LottiePath = { c: boolean; v: [number, number][]; i: number[][]; o: number[][] };
 type LottieKey<T> = { t: number; s: T; e?: T; h?: number; o?: { x: number; y: number }; i?: { x: number; y: number } };
 type LottieValue<T> = { a: number; k: T | LottieKey<T>[] };
+/** A layer opacity: static, or hold keys whose values lottie-web reads as one-element arrays. */
+type LottieOpacity = LottieValue<number> | { a: 1; k: { t: number; s: number[]; h?: number }[] };
 export type LottieContour = {
     ty: "sh";
     ks: { a: 0; k: LottiePath } | { a: 1; k: LottieKey<LottiePath[]>[] };
@@ -42,7 +44,7 @@ export type LottieStaticTransform = {
     a: { a: 0; k: number[] };
     s: { a: 0; k: number[] };
     r: { a: 0; k: number };
-    o: LottieValue<number>;
+    o: LottieOpacity;
     sk: { a: 0; k: number };
     sa: { a: 0; k: number };
     nm: string;
@@ -93,7 +95,7 @@ type LottieLayer = {
     nm: string;
     sr: number;
     ks: {
-        o: LottieValue<number>;
+        o: LottieOpacity;
         r: LottieValue<number> | { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
         p: LottieValue<number[]>;
         a: LottieValue<number[]>;
@@ -264,7 +266,7 @@ function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: num
  * @param playback Graphic playback token from the instance row.
  * @param firstFrame Graphic first frame.
  * @param length Symbol timeline length.
- * @param elapsed Parent frames since the instance exposure began.
+ * @param elapsed Parent frames since the instance's visible range began.
  * @returns Symbol-local frame.
  */
 function playbackFrame(playback: ExportInstance["playback"], firstFrame: number, length: number, elapsed: number) {
@@ -276,6 +278,23 @@ function playbackFrame(playback: ExportInstance["playback"], firstFrame: number,
         return Math.min(first + elapsed, length - 1);
     }
     return (first + elapsed) % length;
+}
+
+/**
+ * Resolves the symbol playhead at one frame after an instance's visible start.
+ * @param instance Instance node from the wire.
+ * @param length Symbol timeline length.
+ * @param elapsed Parent frames since the instance's visible range began.
+ * @returns Symbol-local frame.
+ */
+function playheadFrame(instance: ExportInstance, length: number, elapsed: number) {
+    if (instance.playback === "movieclip") {
+        // The JSFL simulated the runtime playhead (loop, stop hold and supported jumps) per row.
+        // parseInstanceRow guarantees one playhead per visible frame, so the guards only narrow the type.
+        const playheads = instance.playheads ?? [];
+        return playheads[Math.min(elapsed, playheads.length - 1)] ?? 0;
+    }
+    return playbackFrame(instance.playback, instance.firstFrame, length, elapsed);
 }
 
 /**
@@ -292,8 +311,11 @@ function playbackRemap(
     parentFrameCount: number,
     frameRate: number,
 ): LottieTimeRemap | undefined {
-    const frames = Array.from({ length: parentFrameCount }, (_, elapsed) =>
-        playbackFrame(instance.playback, instance.firstFrame, length, elapsed),
+    // A partially exposed instance starts its playhead at the visible range, so parent frames
+    // before it reuse the first visible value (they are clipped by the layer's ip/op anyway).
+    const start = instance.visibleStart;
+    const frames = Array.from({ length: parentFrameCount }, (_, parent) =>
+        playheadFrame(instance, length, Math.max(0, parent - start)),
     );
     if (frames.every((value, index) => value === index)) {
         return undefined;
@@ -734,11 +756,6 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
         if (!symbol) {
             throw new Error(`Animate returned an instance of undefined Lottie symbol ${instance.symbol}.`);
         }
-        if (instance.playback === "movieclip") {
-            throw new Error(
-                `Animate returned a MovieClip Lottie symbol instance ${instance.name}; bake it before exporting.`,
-            );
-        }
         // A rotating tween on an instance layer keeps the group transform channels, but they drive
         // the precomp layer instead of a vector group, so the symbol stays a shared asset.
         const instanceSlot = `${instance.index}:0`;
@@ -764,13 +781,25 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             };
         }
         const remap = playbackRemap(instance, symbol.frames.length, frameCount, document.frameRate);
-        // The layer's `op` only clips the parent-comp visibility, so keep it above every symbol
-        // frame the remap can reach (in frames; the remap itself stores seconds).
-        let remapMax = -1;
-        if (remap?.a === 0) {
-            remapMax = Math.round(remap.k * document.frameRate);
-        } else if (remap) {
-            remapMax = Math.max(...remap.k.map(({ s }) => Math.round(s[0] * document.frameRate)));
+        // The layer's `op` only clips parent-comp visibility, so keep it above every symbol frame
+        // the remap can reach on a visible frame (in frames; the remap itself stores seconds).
+        const remapMax = Math.max(
+            -1,
+            ...Array.from({ length: instance.visibleEnd - instance.visibleStart }, (_, offset) =>
+                playheadFrame(instance, symbol.frames.length, offset),
+            ),
+        );
+        const op = Math.max(instance.visibleEnd, remapMax + 1);
+        if (op > instance.visibleEnd && instance.visibleEnd < frameCount) {
+            // A raised op must not reveal the instance past its exposure; the parent comp does not
+            // end there, so hold full opacity until the visible end and zero afterwards.
+            layerTransform.o = {
+                a: 1,
+                k: [
+                    { t: 0, s: [100], h: 1 },
+                    { t: instance.visibleEnd, s: [0] },
+                ],
+            };
         }
         emitted.push({
             index: instance.index,
@@ -787,8 +816,8 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 w: document.width + symbol.offsetX,
                 h: document.height + symbol.offsetY,
                 ...(remap ? { tm: remap } : {}),
-                ip: 0,
-                op: Math.max(frameCount, remapMax + 1),
+                ip: instance.visibleStart,
+                op,
                 st: 0,
                 bm: 0,
             },

@@ -1,6 +1,6 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, matrix a/b/c/d/tx/ty. An A row starts a symbol section whose S/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
-/** Animate Graphic playback modes carried by an I row; a MovieClip is not convertible. */
+/** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
 const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
 
@@ -40,7 +40,13 @@ export type ExportInstance = {
     name: string;
     playback: SymbolPlayback;
     firstFrame: number;
+    /** First scope-local frame the instance is visible, inclusive. */
+    visibleStart: number;
+    /** Last scope-local frame the instance is visible, exclusive. */
+    visibleEnd: number;
     matrix: InstanceMatrix;
+    /** A MovieClip's runtime playhead at each visible frame, in visible-range order. */
+    playheads?: number[];
 };
 /** A symbol definition: its own timeline of contours, spans and nested instances in symbol-local time. */
 export type ExportSymbol = {
@@ -347,12 +353,17 @@ function parseDiagnosticRow(fields: string[], frame: number): LottieDiagnostic {
 /**
  * Parses one instance row of the current scope.
  * @param fields Row fields.
+ * @param frameCount Parent scope length that the visible range must fit.
  * @returns Parsed instance.
  */
-function parseInstanceRow(fields: string[]): ExportInstance {
-    const [, indexText, rawId, rawName, playback, firstFrameText, ...matrixText] = fields;
+function parseInstanceRow(fields: string[], frameCount: number): ExportInstance {
+    const [, indexText, rawId, rawName, playback, firstFrameText, visibleStartText, visibleEndText] = fields;
+    const matrixText = fields.slice(8, 14);
+    const playheadText = fields[14];
     const index = Number(indexText);
     const firstFrame = Number(firstFrameText);
+    const visibleStart = Number(visibleStartText);
+    const visibleEnd = Number(visibleEndText);
     const matrix = matrixText.map(Number);
     let symbol: string;
     let name: string;
@@ -362,8 +373,13 @@ function parseInstanceRow(fields: string[]): ExportInstance {
     } catch {
         throw new Error("Animate returned invalid encoded Lottie symbol metadata.");
     }
+    /**
+     * Builds the error for a malformed instance row.
+     * @returns The wire error naming this instance.
+     */
+    const invalidInstance = () => new Error(`Animate returned an invalid Lottie symbol instance ${name || symbol}.`);
     if (
-        fields.length !== 12 ||
+        (fields.length !== 14 && fields.length !== 15) ||
         !indexText ||
         !Number.isInteger(index) ||
         index < 0 ||
@@ -372,13 +388,44 @@ function parseInstanceRow(fields: string[]): ExportInstance {
         !PLAYBACKS.includes(playback as SymbolPlayback) ||
         !Number.isInteger(firstFrame) ||
         firstFrame < 0 ||
+        !visibleStartText ||
+        !visibleEndText ||
+        !Number.isInteger(visibleStart) ||
+        visibleStart < 0 ||
+        !Number.isInteger(visibleEnd) ||
+        visibleEnd <= visibleStart ||
+        visibleEnd > frameCount ||
         matrix.length !== 6 ||
         matrixText.some((value) => !value || !Number.isFinite(Number(value)))
     ) {
-        throw new Error(`Animate returned an invalid Lottie symbol instance ${name || symbol}.`);
+        throw invalidInstance();
+    }
+    // A MovieClip cannot be replayed without its simulated playhead per visible frame.
+    let playheads: number[] | undefined;
+    if (playback === "movieclip") {
+        playheads = (playheadText ?? "").split(",").map(Number);
+        if (
+            !playheadText ||
+            playheads.length !== visibleEnd - visibleStart ||
+            playheads.some((value) => !Number.isInteger(value) || value < 0)
+        ) {
+            throw invalidInstance();
+        }
+    } else if (playheadText !== undefined) {
+        throw invalidInstance();
     }
     const [a, b, c, d, tx, ty] = matrix;
-    return { index, symbol, name, playback: playback as SymbolPlayback, firstFrame, matrix: { a, b, c, d, tx, ty } };
+    return {
+        index,
+        symbol,
+        name,
+        playback: playback as SymbolPlayback,
+        firstFrame,
+        visibleStart,
+        visibleEnd,
+        matrix: { a, b, c, d, tx, ty },
+        ...(playheads ? { playheads } : {}),
+    };
 }
 
 /**
@@ -512,7 +559,7 @@ export function parseExtraction(
             continue;
         }
         if (rowType === "I") {
-            const instance = parseInstanceRow(fields);
+            const instance = parseInstanceRow(fields, scope ? scope.frames.length : frames.length);
             (scope ? scope.instances : instances).push(instance);
             continue;
         }
@@ -588,10 +635,16 @@ export function parseExtraction(
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
     }
-    const definedSymbols = new Set(symbols.map((symbol) => symbol.id));
+    const definedSymbols = new Map(symbols.map((symbol) => [symbol.id, symbol.frames.length]));
     for (const instance of [...instances, ...symbols.flatMap((symbol) => symbol.instances)]) {
-        if (!definedSymbols.has(instance.symbol)) {
+        const symbolFrames = definedSymbols.get(instance.symbol);
+        if (symbolFrames === undefined) {
             throw new Error(`Animate returned an instance of undefined Lottie symbol ${instance.symbol}.`);
+        }
+        if (instance.playheads?.some((frame) => frame >= symbolFrames)) {
+            throw new Error(
+                `Animate returned a Lottie symbol instance ${instance.name} outside the timeline of ${instance.symbol}.`,
+            );
         }
     }
     // Symbol diagnostics stay with their definition; convert() merges them after conversion.

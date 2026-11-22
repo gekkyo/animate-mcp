@@ -596,7 +596,7 @@ const seconds = (frame: number) => (frame + 0.001) / 24;
 
 test("convert emits one shared precomp asset per symbol and a precomp layer per instance", () => {
     const result = animation([
-        "I|0|outer|Outer|loop|0|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|3|1|0|0|1|50|100",
         "A|outer|OuterSymbol|1|0|0",
         "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
     ]);
@@ -739,10 +739,10 @@ test("convert emits one shared precomp asset per symbol and a precomp layer per 
 
 test("convert nests precomp references for symbols containing symbols", () => {
     const result = animation([
-        "I|0|outer|Outer|loop|0|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|3|1|0|0|1|50|100",
         "A|outer|OuterSymbol|2|0|0",
         "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
-        "I|1|inner|Inner|loop|0|2|0|0|2|40|20",
+        "I|1|inner|Inner|loop|0|0|2|2|0|0|2|40|20",
         "A|inner|InnerSymbol|1|0|0",
         "S|0|0|InnerLayer|#00ff0080|1|0,0;5,0;5,5;0,5",
     ]);
@@ -780,9 +780,9 @@ test("convert carries Graphic firstFrame and playback as a precomp time remap", 
     const result = checkedConvert(
         [
             "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|5",
-            "I|0|sym|Loop|loop|1|1|0|0|1|0|0",
-            "I|1|sym|Once|once|2|1|0|0|1|0|0",
-            "I|2|sym|Single|single|3|1|0|0|1|0|0",
+            "I|0|sym|Loop|loop|1|0|6|1|0|0|1|0|0",
+            "I|1|sym|Once|once|2|0|6|1|0|0|1|0|0",
+            "I|2|sym|Single|single|3|0|6|1|0|0|1|0|0",
             "A|sym|Sym|4|0|0",
             "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
         ].join("\n"),
@@ -816,18 +816,82 @@ test("convert carries Graphic firstFrame and playback as a precomp time remap", 
     assert.equal(result.animation.assets[0].layers[0].op, 4);
     // lottie-web clamps a remap value equal to the layer op, so op rises above the symbol frame.
     const clamped = animation([
-        "I|0|sym|Sym|single|3|1|0|0|1|0|0",
+        "I|0|sym|Sym|single|3|0|3|1|0|0|1|0|0",
         "A|sym|Sym|4|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
     ]);
     assert.equal(clamped.animation.layers[0].op, 4);
 });
 
+test("convert clips a partially exposed instance to its visible range", () => {
+    const result = checkedConvert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|5",
+            "I|0|sym|Sym|loop|0|2|5|1|0|0|1|0|0",
+            "A|sym|Sym|3|0|0",
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        ].join("\n"),
+    );
+    const layer = result.animation.layers[0];
+    assert.equal(layer.ty, 0);
+    assert.equal(layer.refId, "comp_sym");
+    // The row's visible range becomes the precomp layer's ip/op; the definition stays shared.
+    assert.equal(layer.ip, 2);
+    assert.equal(layer.op, 5);
+    assert.equal(result.animation.assets.length, 1);
+    // Playback starts at the appearance frame: symbol frames 0, 1, 2 across parent frames 2-4.
+    const tm = layer.tm;
+    assert.ok(tm?.a === 1);
+    assert.deepEqual(
+        tm.k.map(({ t, s }) => [t, s]),
+        [
+            [0, [seconds(0)]],
+            [2, [seconds(0)]],
+            [4, [seconds(2)]],
+            [5, [seconds(0)]],
+        ],
+    );
+    // No opacity channel is needed while the remap stays inside the visible range.
+    assert.deepEqual(layer.ks.o, { a: 0, k: 100 });
+    assert.throws(
+        () =>
+            animation([
+                "I|0|sym|Sym|loop|0|0|9|1|0|0|1|0|0",
+                "A|sym|Sym|3|0|0",
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+            ]),
+        /invalid Lottie symbol instance/,
+    );
+});
+
+test("convert hides precomp frames when a remap raises the layer op past the visible range", () => {
+    const result = checkedConvert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|5",
+            "I|0|sym|Sym|single|4|0|1|1|0|0|1|0|0",
+            "A|sym|Sym|5|0|0",
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        ].join("\n"),
+    );
+    const layer = result.animation.layers[0];
+    assert.equal(layer.ip, 0);
+    // lottie-web clamps a remap value at the layer op, so op rises above symbol frame 4.
+    assert.equal(layer.op, 5);
+    // The frames past the one-frame exposure stay hidden.
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], h: 1 },
+            { t: 1, s: [0] },
+        ],
+    });
+});
+
 test("convert biases a constant time remap at a non-24 frame rate", () => {
     const result = checkedConvert(
         [
             "META|/tmp/movie.fla|movie.fla|25|550|400|3|0|2",
-            "I|0|sym|Sym|single|3|1|0|0|1|0|0",
+            "I|0|sym|Sym|single|3|0|3|1|0|0|1|0|0",
             "A|sym|Sym|4|0|0",
             "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
         ].join("\n"),
@@ -840,7 +904,7 @@ test("convert converts a symbol's inner E and G spans in its own timeline", () =
     const result = checkedConvert(
         [
             "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|5",
-            "I|0|sym|Sym|loop|1|1|0|0|1|0|0",
+            "I|0|sym|Sym|loop|1|0|6|1|0|0|1|0|0",
             "A|sym|Sym|4|0|0",
             "S|0|0|Tween|16711680|1|0,0;10,0;10,10;0,10",
             "S|1|0|Tween|16711680|1|10,0;20,0;20,10;10,10",
@@ -882,7 +946,7 @@ test("convert converts a symbol's inner E and G spans in its own timeline", () =
 
 test("convert applies a G span on an instance slot to the precomp layer transform", () => {
     const result = spanAnimation([
-        "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+        "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0",
         "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
@@ -916,7 +980,7 @@ test("convert applies a non-rotating G span to a precomp layer with constant rot
     // The JSFL routes a non-rotating Classic span on a nested Graphic here: the origin pivot makes
     // the eased position exact, and rotation stays one value.
     const result = spanAnimation([
-        "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+        "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0",
         "G|0|5|0|0|0|0|30|40|0|1|1|50|40|0|1|1",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
@@ -949,7 +1013,7 @@ test("convert refuses a slot shared by a contour and an instance", () => {
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+                "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0",
                 "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1",
                 "A|sym|Sym|1|0|0",
                 "S|0|0|Other|16711680|1|0,0;10,0;10,10;0,10",
@@ -960,7 +1024,7 @@ test("convert refuses a slot shared by a contour and an instance", () => {
 
 test("convert shifts a symbol asset by its viewport offset and compensates the instance anchor", () => {
     const result = animation([
-        "I|0|sym|Sym|loop|0|1|0|0|1|50|100",
+        "I|0|sym|Sym|loop|0|0|3|1|0|0|1|50|100",
         "A|sym|Sym|1|20|10",
         "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
     ]);
@@ -983,7 +1047,7 @@ test("convert shifts a symbol asset by its viewport offset and compensates the i
 
 test("convert shifts a G-animated instance anchor by the symbol viewport offset", () => {
     const result = spanAnimation([
-        "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+        "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0",
         "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1",
         "A|sym|Sym|1|20|10",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
@@ -1007,9 +1071,9 @@ test("convert shifts a G-animated instance anchor by the symbol viewport offset"
 
 test("convert composes parent and child viewport offsets in a nested definition", () => {
     const result = animation([
-        "I|0|outer|Outer|loop|0|1|0|0|1|0|0",
+        "I|0|outer|Outer|loop|0|0|3|1|0|0|1|0|0",
         "A|outer|Outer|1|10|5",
-        "I|0|inner|Inner|loop|0|1|0|0|1|0|0",
+        "I|0|inner|Inner|loop|0|0|1|1|0|0|1|0|0",
         "A|inner|Inner|1|20|7",
         "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
     ]);
@@ -1032,7 +1096,7 @@ test("convert composes parent and child viewport offsets in a nested definition"
 
 test("convert surfaces symbol diagnostics in their symbol-local frames", () => {
     const result = animation([
-        "I|0|sym|Sym|loop|0|1|0|0|1|0|0",
+        "I|0|sym|Sym|loop|0|0|3|1|0|0|1|0|0",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
         "D|0|Layer|tween-baked|classic",
@@ -1040,22 +1104,47 @@ test("convert surfaces symbol diagnostics in their symbol-local frames", () => {
     assert.deepEqual(result.diagnostics, [{ frame: 1, layer: "Layer", kind: "tween-baked", reason: "classic" }]);
 });
 
-test("convert refuses MovieClip instances for the caller to bake", () => {
-    assert.throws(
-        () =>
-            animation([
-                "I|0|sym|Sym|movieclip|0|1|0|0|1|0|0",
-                "A|sym|Sym|1|0|0",
-                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-            ]),
-        /MovieClip Lottie symbol instance Sym; bake it before exporting/,
+test("convert replays a MovieClip's simulated playhead as a precomp time remap", () => {
+    const result = checkedConvert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|5",
+            "I|0|sym|Loop|movieclip|0|0|6|1|0|0|1|0|0|0,1,2,0,1,2",
+            "I|1|sym|Stop|movieclip|0|0|6|1|0|0|1|0|0|0,1,2,2,2,2",
+            "A|sym|Sym|3|0|0",
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        ].join("\n"),
     );
+    /**
+     * Reads one instance layer's playback remap for assertions.
+     * @param index Layer index in the root comp.
+     * @returns Time keys.
+     */
+    const remap = (index: number) => {
+        const tm = result.animation.layers[index].tm;
+        assert.ok(tm?.a === 1);
+        return tm.k.map(({ t, s }) => [t, s]);
+    };
+    // Runtime looping over the three-frame definition: 0, 1, 2, 0, 1, 2.
+    assert.deepEqual(remap(0), [
+        [0, [seconds(0)]],
+        [2, [seconds(2)]],
+        [3, [seconds(0)]],
+        [5, [seconds(2)]],
+    ]);
+    // A stop() on the definition's third frame holds that frame.
+    assert.deepEqual(remap(1), [
+        [0, [seconds(0)]],
+        [2, [seconds(2)]],
+        [5, [seconds(2)]],
+    ]);
+    // The shared definition stays in its own local frames.
+    assert.equal(result.animation.assets[0].layers[0].op, 3);
 });
 
 test("convert orders stage contours and symbol instances by sibling index", () => {
     const result = animation([
         "S|0|1|Stage|16711680|1|0,0;10,0;10,10;0,10",
-        "I|0|outer|Outer|loop|0|1|0|0|1|50|100",
+        "I|0|outer|Outer|loop|0|0|3|1|0|0|1|50|100",
         "A|outer|OuterSymbol|1|0|0",
         "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
     ]);
@@ -1079,14 +1168,14 @@ test("convert refuses sheared, degenerate and cyclic symbol instances", () => {
         "A|outer|OuterSymbol|1|0|0",
         "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
     ];
-    assert.throws(() => animation(rows("I|0|outer|Outer|loop|0|1|0.5|0|1|0|0")), /sheared Lottie symbol matrix/);
-    assert.throws(() => animation(rows("I|0|outer|Outer|loop|0|0|0|0|1|0|0")), /degenerate Lottie symbol matrix/);
+    assert.throws(() => animation(rows("I|0|outer|Outer|loop|0|0|3|1|0.5|0|1|0|0")), /sheared Lottie symbol matrix/);
+    assert.throws(() => animation(rows("I|0|outer|Outer|loop|0|0|3|0|0|0|1|0|0")), /degenerate Lottie symbol matrix/);
     assert.throws(
         () =>
             animation([
-                "I|0|loop|Loop|loop|0|1|0|0|1|0|0",
+                "I|0|loop|Loop|loop|0|0|1|1|0|0|1|0|0",
                 "A|loop|LoopSymbol|1|0|0",
-                "I|0|loop|Self|loop|0|1|0|0|1|0|0",
+                "I|0|loop|Self|loop|0|0|1|1|0|0|1|0|0",
             ]),
         /cyclic Lottie symbol/,
     );
@@ -1126,7 +1215,7 @@ test("five instances of one symbol share a precomp at or below 13% of the baked 
     // Hierarchy: one shared asset and five instance rows, two carrying a two-key group transform.
     const hierarchyRows = [`META|/tmp/movie.fla|movie.fla|24|550|400|${frameCount}|0|${frameCount - 1}`];
     for (let index = 0; index < 5; index++) {
-        hierarchyRows.push(`I|${index}|sym|Instance${index}|loop|0|1|0|0|1|0|${index * 80}`);
+        hierarchyRows.push(`I|${index}|sym|Instance${index}|loop|0|0|${frameCount}|1|0|0|1|0|${index * 80}`);
     }
     hierarchyRows.push(
         "G|0|59|0|0|0|0|0|0|0|1|1|118|0|15|1|1",

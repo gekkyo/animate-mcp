@@ -18,6 +18,8 @@ export type TweenRegion = {
     }>;
     /** Zero-based frames whose instance a color effect omits from Lottie. */
     omittedFrames?: number[];
+    /** Zero-based frames outside the instance's exposure, where neither render shows it. */
+    absentFrames?: number[];
     checkRotation?: boolean;
     minRotationChecks?: number;
     compactPath?: boolean;
@@ -62,6 +64,8 @@ export type TweenFixture = {
         container?: string;
         /** Zero-based frame that exposes the placed instance (defaults to 0). */
         startFrame?: number;
+        /** Last zero-based frame that exposes the placed instance (defaults to the last exported frame). */
+        endFrame?: number;
         /** Places a held layer with no tween; its readback row is skipped. */
         static?: boolean;
         /** Skips this spec's readback row without creating a tween. */

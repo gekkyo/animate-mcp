@@ -148,6 +148,14 @@ export function assertTweenComparison(records, regions, clippedRotation) {
         const { frame, layer, animate, lottie } = record;
         const region = regions.find((entry) => entry.layer === layer);
         assert.ok(region, `unknown fixture ${layer}`);
+        if (region.absentFrames?.includes(frame)) {
+            // A partially exposed instance is absent from both renders outside its exposure. Animate
+            // draws a small registration dot for an instance whose symbol frame is empty, so its
+            // threshold stays far below one token's ink while Lottie must show nothing.
+            assert.ok(animate.area < 100, `Animate frame ${frame} is outside ${layer}'s exposure`);
+            assert.ok(lottie.area < 1, `Lottie frame ${frame} is outside ${layer}'s exposure`);
+            continue;
+        }
         assert.ok(animate.area > 100, `Animate frame ${frame} shows ${layer}`);
         if (region.reason === "motion-not-supported") {
             assert.equal(lottie.area, 0, `unconverted Motion span is omitted at frame ${frame}`);
@@ -191,6 +199,16 @@ export function assertTweenComparison(records, regions, clippedRotation) {
             `${layer} rotation was checked on ${checked} of ${TWEEN_FRAME_COUNT} frames, expected at least ${minRotationChecks}`,
         );
     }
+}
+
+/**
+ * Tells whether a fixture authors a tween span, so the export needs the disposable copy and must
+ * refuse an unsaved document.
+ * @param fixture Layer layout, specs and expectations for this document.
+ * @returns True when at least one spec authors a span.
+ */
+export function authorsTween(fixture) {
+    return fixture.specs.some((spec) => !spec.static);
 }
 
 /** Asserts the tween fixture JSFL readback matches the fixture's authored spans.
@@ -526,9 +544,13 @@ export async function runTweenComparison({
     const modifiedState = (await readTweenDocumentState(runValue, pathURI)).split("\t");
     assert.equal(modifiedState[1], "true", "the new tween fixture has unsaved edits");
     const exportArgs = { outputDir: join(tweenDir, "lottie"), endFrame: TWEEN_FRAME_COUNT };
-    const refused = await runExportLottie(exportArgs);
-    assert.equal(refused?.isError, true, "export_lottie refuses a tween span with unsaved edits");
-    assert.match(toolMessage(refused), /unsaved edits.*save and run again/i);
+    // Only a document with tweens needs the disposable copy, so only that document is refused unsaved.
+    const authorsSpan = authorsTween(fixture);
+    if (authorsSpan) {
+        const refused = await runExportLottie(exportArgs);
+        assert.equal(refused?.isError, true, "export_lottie refuses a tween span with unsaved edits");
+        assert.match(toolMessage(refused), /unsaved edits.*save and run again/i);
+    }
     await saveTweenDocument(runValue, pathURI);
     const stateBefore = await readTweenDocumentState(runValue, pathURI);
     const tweenExport = requireToolSuccess(
@@ -536,6 +558,11 @@ export async function runTweenComparison({
         "export_lottie tween fixtures via execute_write",
     );
     assertTweenDiagnostics(tweenExport, fixture.regions);
+    // Symbol extraction enters Library timelines in place, so a document without a tween (and thus
+    // without the disposable copy) comes back modified; save it and compare the rest of the state.
+    if (!authorsSpan) {
+        await saveTweenDocument(runValue, pathURI);
+    }
     assert.equal(
         await readTweenDocumentState(runValue, pathURI),
         stateBefore,

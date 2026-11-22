@@ -10,6 +10,7 @@ import { PNG } from "pngjs";
 import { isAnimateRunning } from "../../../dist/runtime/animate-launcher.js";
 import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
 import { registerExportLottie } from "../../../dist/tools/lottie/export-lottie.js";
+import { registerPublish } from "../../../dist/tools/output/publish.js";
 import {
     addStrokeComparisonFixtures,
     addTransformedSymbolFixture,
@@ -19,9 +20,15 @@ import {
     HEIGHT,
     WIDTH,
 } from "../lib/lottie-fixtures.mjs";
+import { movieClipSummary, runMovieClipComparison } from "../lib/lottie-movieclip-render.mjs";
 import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie-render.mjs";
 import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
-import { closeDocumentByPath, createSavedAs3Document, toolHandler } from "../lib/smoke-lib.mjs";
+import {
+    closeDocumentByPath,
+    createSavedAs3Document,
+    createSavedHtmlCanvasDocument,
+    toolHandler,
+} from "../lib/smoke-lib.mjs";
 import { TWEEN_FIXTURES } from "../lib/tween-fixtures.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -483,6 +490,7 @@ await writeFile(callsPath, "");
 
 let document;
 const tweenDocuments = [];
+const movieClipDocuments = [];
 let browserMetadata;
 let renderResult;
 let failure;
@@ -588,14 +596,30 @@ try {
     assert.equal(animation.op - animation.ip, FRAME_COUNT);
     assert.equal(animation.w, WIDTH);
     assert.equal(animation.h, HEIGHT);
-    // place() centers the symbol bounds, so the rect at local x=10 lands at -511 (real-run TSV evidence).
-    const movieLayer = findShapeLayer(animation, -511, 227.5);
-    assert.ok(movieLayer, "MovieClip fixture exports a shape layer");
+    // The MovieClip fixture is one shared precomp layer; its remap holds the stop() frame.
+    const movieLayer = animation.layers.find((layer) => layer.refId === "comp_lottie_movie");
+    assert.ok(movieLayer, "MovieClip fixture exports one shared precomp layer");
+    assert.equal(movieLayer.nm, "lottie_movie");
+    const movieRemap = movieLayer.tm;
+    assert.ok(movieRemap?.a === 1, "MovieClip playback is an animated time remap");
+    /**
+     * Reads one time-remap value as its symbol-local frame.
+     * @param secondValue Stored seconds array.
+     * @returns Frame number rounded to the nearest frame.
+     */
+    const remapFrame = (secondValue) => Math.round(secondValue[0] * FRAME_RATE);
     assert.deepEqual(
-        movieLayer.shapes[0].ks.k.slice(0, 5).map((key) => key.s[0].v[0][0]),
-        [-511, -508, -505, -505, -505],
-        "MovieClip stops when its third keyframe is entered",
+        movieRemap.k.map(({ t, s }) => [t, remapFrame(s)]),
+        [
+            [0, 0],
+            [2, 2],
+            [11, 2],
+        ],
+        "MovieClip loops 0,1,2 and its third keyframe stop() holds frame 2",
     );
+    const movieAsset = animation.assets.find(({ id }) => id === "comp_lottie_movie");
+    assert.equal(movieAsset?.layers.length, 1, "the MovieClip definition carries one inner layer");
+    assert.equal(movieAsset.layers[0].op, 3, "the definition keeps its three inner frames");
     assert.ok(
         !exported.diagnostics.some((item) => item.layer === "smoke_movieclip" && item.kind === "frame-script"),
         "supported MovieClip stop script has no diagnostic",
@@ -892,6 +916,45 @@ try {
                 captureAnimateFrames(runJsfl, pathURI, count, directory),
         });
     }
+
+    // A published Canvas movie is the only reference that shows MovieClip runtime playback;
+    // Animate's authoring preview shows a MovieClip's first inner frame only.
+    const movieClipDir = join(outputDir, "movieclip");
+    await Promise.all([
+        mkdir(join(movieClipDir, "lottie-png"), { recursive: true }),
+        mkdir(join(movieClipDir, "difference-png"), { recursive: true }),
+    ]);
+    const movieClipDocument = await createSavedHtmlCanvasDocument(
+        runJsfl,
+        pathToFileURL(join(movieClipDir, "lottie-movieclip-smoke.fla")).href,
+    );
+    movieClipDocuments.push(movieClipDocument);
+    const movieClipResult = await runMovieClipComparison({
+        document: movieClipDocument,
+        outputDir: movieClipDir,
+        browserMetadata,
+        runValue: (code, operation) => runValue(runJsfl, code, operation),
+        runExportLottie,
+        requireToolSuccess,
+        publishDocument: (args) => loggedCall("publish", args, () => toolHandler(registerPublish)(args)),
+        renderAndCompare,
+        logPath,
+    });
+    await writeFile(
+        join(movieClipDir, "summary.json"),
+        `${JSON.stringify(
+            {
+                publishedHtml: movieClipResult.htmlPath,
+                animationPath: movieClipResult.animationPath,
+                publishedFrames: movieClipResult.published,
+                ...movieClipSummary(JSON.parse(await readFile(movieClipResult.animationPath, "utf8"))),
+                frames: movieClipResult.frames,
+            },
+            null,
+            2,
+        )}\n`,
+    );
+    console.log(`MovieClip runtime playback compared from the published Canvas capture (${movieClipDir}).`);
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
@@ -899,7 +962,7 @@ try {
     }
     console.error(`Lottie render smoke failed: ${error?.stack ?? error}`);
 } finally {
-    for (const owned of [...tweenDocuments, document]) {
+    for (const owned of [...tweenDocuments, ...movieClipDocuments, document]) {
         if (owned) {
             try {
                 await closeDocumentByPath(runJsfl ?? toolHandler(registerRunJsfl), owned.pathURI);
@@ -916,6 +979,7 @@ try {
         outputDir,
         documentPathURI: document?.pathURI ?? null,
         tweenDocumentPathURIs: tweenDocuments.map(({ pathURI }) => pathURI),
+        movieClipDocumentPathURIs: movieClipDocuments.map(({ pathURI }) => pathURI),
         player: browserMetadata
             ? { version: PLAYER_VERSION, sha256: browserMetadata.sha256, path: browserMetadata.playerPath }
             : null,

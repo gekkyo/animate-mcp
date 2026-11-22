@@ -70,6 +70,10 @@ type TweenSpanFixture = {
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
  * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
  * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
+ * @param options.symbols[].stageEndFrame Last zero-based stage exposure frame for this symbol.
+ * @param options.symbols[].stageLayer Zero-based stage layer shared with other symbols (defaults to one layer per symbol).
+ * @param options.symbols[].shapeFrames Frames where that stage slot holds a raw shape instead of the instance.
+ * @param options.symbols[].keyframes Frames that start a new keyframe on that symbol's stage layer.
  * @param options.convertFails How the copy's convertToKeyframes fails.
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
@@ -150,6 +154,12 @@ export async function runExportLottieJsfl(options: {
         innerSpan?: boolean | "shape";
         innerCustomEase?: boolean;
         stageStartFrame?: number;
+        stageEndFrame?: number;
+        stageLayer?: number;
+        /** Frames where this symbol's stage slot holds a raw shape instead of the instance. */
+        shapeFrames?: number[];
+        /** Zero-based frames that start a new keyframe on this symbol's stage layer. */
+        keyframes?: number[];
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -418,10 +428,16 @@ export async function runExportLottieJsfl(options: {
         }),
     );
     for (const item of symbolTimelines.values()) {
-        for (const frame of item.timeline.layers[0].frames) {
+        for (const [frameIndex, frame] of item.timeline.layers[0].frames.entries()) {
             for (const element of frame.elements) {
                 if ("nestedName" in element) {
                     element.libraryItem = symbolTimelines.get(String(element.nestedName));
+                    // Animate reports a MovieClip's current inner frame as firstFrame, which changes
+                    // every parent frame; a Graphic keeps its authored setting.
+                    const symbolType = String(element.symbolType || element.libraryItem?.itemType);
+                    if (symbolType === "movie clip") {
+                        element.firstFrame = frameIndex - Number(frame.startFrame || 0);
+                    }
                 }
             }
         }
@@ -439,7 +455,11 @@ export async function runExportLottieJsfl(options: {
         colorMode: symbol.colorMode,
     }));
     const symbolFrameCount =
-        options.parentFrameCount ?? Math.max(2, ...stageSymbols.map((symbol) => symbol.contents?.length ?? 1));
+        options.parentFrameCount ??
+        Math.max(
+            2,
+            ...stageSymbols.map((symbol) => Math.max(symbol.contents?.length ?? 1, (symbol.stageEndFrame ?? 0) + 1)),
+        );
     let layers: {
         name: string;
         layerType: string;
@@ -466,17 +486,70 @@ export async function runExportLottieJsfl(options: {
             },
         ];
     } else if (options.symbols) {
-        layers = symbolInstances.map((instance, index) => ({
-            name: stageSymbols[index].name,
-            layerType: "normal",
-            frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => ({
-                startFrame: stageSymbols[index].stageStartFrame ?? options.symbolStartFrame ?? 0,
-                elements:
-                    frameIndex >= (stageSymbols[index].stageStartFrame ?? options.symbolStartFrame ?? 0)
-                        ? [instance]
-                        : [],
-            })),
-        }));
+        // Symbols may share a stage layer (default: one layer each); a swap is two exposures over
+        // disjoint frames on the same layer.
+        const layerGroups = new Map<number, number[]>();
+        /**
+         * Reads a symbol's first exposed frame: its own start, else the shared symbol start, else 0.
+         * @param symbol Stage symbol fixture.
+         * @param symbol.stageStartFrame Fixture's first exposed frame, when it sets one.
+         * @returns Zero-based first exposed frame.
+         */
+        const exposureStart = (symbol: { stageStartFrame?: number }) =>
+            symbol.stageStartFrame ?? options.symbolStartFrame ?? 0;
+        /**
+         * Reads the keyframe that holds one frame: the exposure start, advanced by fixture keyframes.
+         * @param symbol Stage symbol fixture.
+         * @param symbol.stageStartFrame Fixture's first exposed frame, when it sets one.
+         * @param symbol.keyframes Zero-based frames that start a new keyframe, when the fixture sets them.
+         * @param frameIndex Zero-based frame being read.
+         * @returns Zero-based start frame of the keyframe that holds the frame.
+         */
+        const keyframeStart = (symbol: { stageStartFrame?: number; keyframes?: number[] }, frameIndex: number) => {
+            let start = exposureStart(symbol);
+            for (const keyframe of symbol.keyframes ?? []) {
+                if (keyframe > start && keyframe <= frameIndex) {
+                    start = keyframe;
+                }
+            }
+            return start;
+        };
+        stageSymbols.forEach((symbol, index) => {
+            const layerIndex = symbol.stageLayer ?? index;
+            layerGroups.set(layerIndex, [...(layerGroups.get(layerIndex) ?? []), index]);
+        });
+        layers = [...layerGroups.entries()]
+            .sort(([left], [right]) => left - right)
+            .map(([, indices]) => ({
+                name: stageSymbols[indices[0]].name,
+                layerType: "normal",
+                frames: Array.from({ length: symbolFrameCount }, (_, frameIndex) => {
+                    const present = indices.filter((index) => {
+                        const symbol = stageSymbols[index];
+                        const end = symbol.stageEndFrame ?? symbolFrameCount - 1;
+                        return frameIndex >= exposureStart(symbol) && frameIndex <= end;
+                    });
+                    const holding = present[0] === undefined ? undefined : stageSymbols[present[0]];
+                    return {
+                        startFrame: holding ? keyframeStart(holding, frameIndex) : 0,
+                        elements: present.map((index) => {
+                            const symbol = stageSymbols[index];
+                            // A fixture can swap the layer slot to a raw shape on chosen frames.
+                            if (symbol.shapeFrames?.includes(frameIndex)) {
+                                return shape;
+                            }
+                            const instance = symbolInstances[index];
+                            // Animate reports a MovieClip's current inner frame as firstFrame, which
+                            // changes every parent frame; a Graphic keeps its authored setting.
+                            const symbolType = String(symbol.symbolType || symbolTimelines.get(symbol.name)?.itemType);
+                            if (symbolType !== "movie clip") {
+                                return instance;
+                            }
+                            return { ...instance, firstFrame: frameIndex - exposureStart(symbol) };
+                        }),
+                    };
+                }),
+            }));
     } else if (options.multipleShapes) {
         layers = [
             {

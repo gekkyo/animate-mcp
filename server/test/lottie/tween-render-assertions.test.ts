@@ -7,6 +7,7 @@ import {
     assertTweenComparison,
     assertTweenDiagnostics,
     assertTweenReadback,
+    authorsTween,
     buildTweenRecord,
     type InkMeasurement,
 } from "../../verification/smoke/lib/lottie-tween-render.mjs";
@@ -511,11 +512,17 @@ test("group fallback fixtures assert exact reasons, content and readback", () =>
         "the geometry layer has no multiple-contours diagnostic",
     );
     assert.deepEqual(fixture.groupRotations, [
+        { start: 0, end: 60 },
         { start: 0, end: 15 },
         { start: 0, end: 45 },
     ]);
     const diagnostics = synthesizedDiagnostics(fixture);
     assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics }, fixture.regions);
+    // The cover's blank lead frames reserve its sibling slot, so the drift span groups instead of
+    // baking with a slot-drift fallback.
+    const drift = fixture.regions.find(({ layer }) => layer === "smoke_tween_drift");
+    assert.equal(drift?.reason, "group");
+    assert.equal(drift?.expectedDiagnostics, undefined);
     // The mixed span-count layer states both causes: candidate shortfall and the rotation-mode span.
     const spanCount = fixture.regions.find(({ layer }) => layer === "smoke_tween_span_count");
     assert.ok(spanCount?.expectedDiagnostics);
@@ -525,11 +532,11 @@ test("group fallback fixtures assert exact reasons, content and readback", () =>
     );
     // Dropping the exact fallback detail is a failure, not a normalized match.
     const wrongDetail = diagnostics.map((entry) =>
-        entry.layer === "smoke_tween_drift" ? { ...entry, reason: "classic;group=slot-geometry" } : entry,
+        entry.layer === "smoke_tween_item" ? { ...entry, reason: "classic;group=slot-geometry" } : entry,
     );
     assert.throws(
         () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: wrongDetail }, fixture.regions),
-        /missing smoke_tween_drift:1:tween-baked:classic;group=slot-drift/,
+        /missing smoke_tween_item:1:tween-baked:classic;group=item/,
     );
     const missingItem = diagnostics.filter((entry) => !(entry.layer === "smoke_tween_item" && entry.frame === 5));
     assert.throws(
@@ -608,10 +615,11 @@ test("nested static symbol exports as an instance row and renders on every rotat
     assert.deepEqual(
         fixture.groupRotations,
         [
+            { start: 0, end: 60 },
             { start: 0, end: 15 },
             { start: 0, end: 45 },
         ],
-        "the instance transform is a layer channel, not a vector group",
+        "the instance transforms are layer channels, not vector groups",
     );
     // The hierarchy must keep the nested shape on every rotated frame.
     const records = Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) =>
@@ -820,6 +828,102 @@ test("multi-instance fixture shares one precomp across five instances", () => {
         code.match(/addNewItem\("graphic", "tween_box"\)/g)?.length,
         1,
         "the fixture creates the shared symbol once",
+    );
+});
+
+test("partial exposure fixture covers the edges the live run compares", () => {
+    const fixture = TWEEN_FIXTURES["partial-exposure"];
+    assert.deepEqual(
+        fixture.regions.map(({ layer }) => layer),
+        [
+            "smoke_partial_empty_first",
+            "smoke_partial_start_op",
+            "smoke_partial_end",
+            "smoke_partial_one",
+            "smoke_partial_both_a",
+            "smoke_partial_both_b",
+        ],
+    );
+    /**
+     * Reads one layer's absent-frame list.
+     * @param layer Fixture layer name.
+     * @returns The frames the region marks absent.
+     */
+    const absent = (layer: string) => fixture.regions.find((region) => region.layer === layer)?.absentFrames;
+    // A partially exposed instance exports one instance row, so no layer bakes, and the frame its
+    // readback row samples stays inside every exposure.
+    for (const region of fixture.regions) {
+        assert.equal(region.reason, "group", `${region.layer} takes an instance row`);
+        assert.equal(region.readback?.startType, "none", `${region.layer} is static`);
+        assert.ok(!region.absentFrames?.includes(5), `${region.layer} is visible on the readback frame`);
+    }
+    // The exported range's first frame renders nothing because the symbol's local frame 0 is empty.
+    assert.deepEqual(absent("smoke_partial_empty_first"), [0]);
+    // The exposure ends at frame 5 and its raised op must still hide frames 6-10.
+    assert.deepEqual(absent("smoke_partial_start_op"), [6, 7, 8, 9, 10]);
+    // Exposures touching the range start and end.
+    assert.deepEqual(absent("smoke_partial_end"), [0, 1, 2, 3, 4]);
+    assert.deepEqual(absent("smoke_partial_one"), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10]);
+    // One symbol on two layers at once: one definition, both layers visible on every frame.
+    assert.equal(fixture.specs.filter(({ item }) => item === "tween_box_pair").length, 2);
+    assert.deepEqual(fixture.sharedPrecomp, { asset: "comp_tween_box_pair", instances: 2 });
+    assert.deepEqual(absent("smoke_partial_both_a"), undefined);
+    assert.deepEqual(absent("smoke_partial_both_b"), undefined);
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    // The authoring the fixture depends on: an exposure cut short, a blank symbol lead frame and a
+    // playback override on a static stage layer.
+    assert.match(code, /insertBlankKeyframe\(spec\.endFrame \+ 1\)/);
+    assert.match(code, /itemTimeline\.insertKeyframe\(itemContentFrame\)/);
+    assert.match(code, /timeline\.layers\[index\]\.frames\[startFrame\]\.elements\[0\]/);
+    assert.match(code, /"tween_empty_first"/);
+    assert.match(code, /"tween_box_long7"/);
+    // An absent frame must be empty in both renders, and a visible frame must still show content.
+    const region = fixture.regions[3];
+    const absentRecord = buildTweenRecord(0, region, ink({ area: 0, maxInk: 0 }), ink({ area: 0, maxInk: 0 }));
+    assertTweenComparison([absentRecord, buildTweenRecord(5, region, ink(), ink())], [region], false);
+    assert.throws(
+        () => assertTweenComparison([buildTweenRecord(0, region, ink(), ink())], [region], false),
+        /Animate frame 0 is outside smoke_partial_one's exposure/,
+    );
+    assert.throws(
+        () => assertTweenComparison([buildTweenRecord(0, region, ink({ area: 0 }), ink())], [region], false),
+        /Lottie frame 0 is outside smoke_partial_one's exposure/,
+    );
+});
+
+test("only a fixture that authors a tween span asserts the unsaved-edit refusal", () => {
+    // runTweenComparison skips the refusal and saves first for a static-only fixture, because the
+    // export only refuses an unsaved document when it needs the disposable tween copy.
+    assert.equal(authorsTween(TWEEN_FIXTURES["classic-mix"]), true);
+    assert.equal(authorsTween(TWEEN_FIXTURES["partial-exposure"]), false);
+    // An absent frame tolerates Animate's registration dot but no Lottie ink.
+    const absentRegion = region({ absentFrames: [0], checkRotation: false, minRotationChecks: 0 });
+    assertTweenComparison(
+        [buildTweenRecord(0, absentRegion, ink({ area: 99 }), ink({ area: 0.5 }))],
+        [absentRegion],
+        false,
+    );
+    assert.throws(
+        () =>
+            assertTweenComparison(
+                [buildTweenRecord(0, absentRegion, ink({ area: 100 }), ink())],
+                [absentRegion],
+                false,
+            ),
+        /Animate frame 0 is outside smoke_tween's exposure/,
+    );
+    assert.throws(
+        () =>
+            assertTweenComparison(
+                [buildTweenRecord(0, absentRegion, ink({ area: 0 }), ink({ area: 1 }))],
+                [absentRegion],
+                false,
+            ),
+        /Lottie frame 0 is outside smoke_tween's exposure/,
     );
 });
 

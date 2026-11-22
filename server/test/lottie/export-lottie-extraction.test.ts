@@ -68,7 +68,7 @@ test("export_lottie decodes nested A/I rows with a viewport offset through the t
     const outputDir = join(root, "out");
     const path = join(root, "movie.fla");
     const rows = [
-        "I|0|sym|Sym|loop|0|1|0|0|1|50|100",
+        "I|0|sym|Sym|loop|0|0|1|1|0|0|1|50|100",
         "A|sym|Sym|1|20|10",
         "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
     ];
@@ -316,22 +316,346 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
     assert.match(String(longerThanParent.result), /^I\|0\|Longer\|Longer\|loop\|2\|/m);
     assert.match(String(longerThanParent.result), /^A\|Longer\|Longer\|8\|0\|0$/m);
     assert.deepEqual(firstXs(loop.result), [10, 20, 30], "the symbol definition carries every local frame");
-    // A partially exposed instance cannot be one instance row, so it stays flattened per stage frame.
-    assert.deepEqual(firstXs(afterExposureStart.result), [10, 20, 30]);
-    assert.doesNotMatch(String(afterExposureStart.result), /^I\|/m);
+    // A partially exposed instance is one row whose visible range clips the precomp layer.
+    assert.match(String(afterExposureStart.result), /^I\|0\|Delayed\|Delayed\|loop\|0\|2\|5\|/m);
+    assert.match(String(afterExposureStart.result), /^A\|Delayed\|Delayed\|3\|0\|0$/m);
+    assert.equal(
+        String(afterExposureStart.result)
+            .split("\n")
+            .filter((line) => line.startsWith("S|")).length,
+        3,
+        "only the symbol definition's local frames are extracted",
+    );
     assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
     assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
     assert.doesNotMatch(String(reverse.result), /\nS\|/);
 });
 
-test("production export_lottie JSFL loops MovieClips from exposure start", async () => {
+test("production export_lottie JSFL writes visible ranges for partially exposed Graphics", async () => {
+    const contents = [["shape"], ["shape"], ["shape"]];
+    const early = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Early", stageEndFrame: 2, contents }],
+    });
+    const oneFrame = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [{ name: "Flash", stageStartFrame: 2, stageEndFrame: 2, contents }],
+    });
+    const emptyFirst = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "EmptyFirst", contents: [[], ["shape"], ["shape"]] }],
+    });
+    const shared = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            { name: "Shared", contents: [["shape"]] },
+            { name: "Shared", contents: [["shape"]] },
+        ],
+    });
+    for (const result of [early, oneFrame, emptyFirst, shared]) {
+        assert.equal(result.error, undefined);
+    }
+    // ip/op are scope-local: the instance is visible on frames 0-2 of the exported range.
+    assert.match(String(early.result), /^I\|0\|Early\|Early\|loop\|0\|0\|3\|/m);
+    assert.match(String(oneFrame.result), /^I\|0\|Flash\|Flash\|loop\|0\|2\|3\|/m);
+    assert.equal(
+        String(oneFrame.result)
+            .split("\n")
+            .filter((line) => line.startsWith("S|")).length,
+        3,
+    );
+    // A symbol whose local first frame is empty still becomes one instance row and definition.
+    assert.match(String(emptyFirst.result), /^I\|0\|EmptyFirst\|EmptyFirst\|loop\|0\|0\|3\|/m);
+    assert.match(String(emptyFirst.result), /^A\|EmptyFirst\|EmptyFirst\|3\|0\|0$/m);
+    assert.equal(
+        String(emptyFirst.result)
+            .split("\n")
+            .filter((line) => line.startsWith("S|")).length,
+        2,
+    );
+    // One definition, two instance rows on different sibling slots.
+    assert.deepEqual(
+        String(shared.result)
+            .split("\n")
+            .filter((line) => line.startsWith("I|"))
+            .map((line) => line.split("|").slice(0, 3).join("|")),
+        ["I|0|Shared", "I|1|Shared"],
+    );
+    assert.equal(
+        String(shared.result)
+            .split("\n")
+            .filter((line) => line.startsWith("A|")).length,
+        1,
+    );
+});
+
+test("production export_lottie JSFL starts a swapped layer item as its own run on the same slot", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            { name: "First", stageLayer: 0, stageStartFrame: 0, stageEndFrame: 2, contents: [["shape"]] },
+            { name: "Second", stageLayer: 0, stageStartFrame: 3, stageEndFrame: 4, contents: [["shape"]] },
+        ],
+    });
+    assert.equal(error, undefined);
+    // The two runs never share a frame, so both keep the layer's stacking index (sibling indexes
+    // are stacking positions); one row and one definition each.
+    assert.deepEqual(
+        String(result)
+            .split("\n")
+            .filter((line) => line.startsWith("I|"))
+            .map((line) => line.split("|").slice(0, 3).join("|")),
+        ["I|0|First", "I|0|Second"],
+    );
+    assert.match(String(result), /^I\|0\|First\|First\|loop\|0\|0\|3\|/m);
+    assert.match(String(result), /^I\|0\|Second\|Second\|loop\|0\|3\|5\|/m);
+    assert.equal(
+        String(result)
+            .split("\n")
+            .filter((line) => line.startsWith("A|")).length,
+        2,
+    );
+});
+
+test("production export_lottie JSFL keeps a swapped slot off another layer's contour", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            { name: "First", stageLayer: 0, stageStartFrame: 0, stageEndFrame: 2, contents: [["shape"]] },
+            { name: "Second", stageLayer: 0, stageStartFrame: 3, stageEndFrame: 4, contents: [["shape"]] },
+            // A sheared matrix keeps this symbol flattened into a contour on layer 1's slot.
+            {
+                name: "Baked",
+                stageLayer: 1,
+                contents: [["shape"]],
+                matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const stageRows = String(result)
+        .split("\n")
+        .slice(
+            0,
+            String(result)
+                .split("\n")
+                .findIndex((line) => line.startsWith("A|")),
+        );
+    const contourSlots = new Set(stageRows.filter((line) => line.startsWith("S|")).map((line) => line.split("|")[2]));
+    const instanceRows = stageRows.filter((line) => line.startsWith("I|"));
+    assert.equal(instanceRows.length, 2);
+    for (const row of instanceRows) {
+        assert.ok(!contourSlots.has(row.split("|")[1]), `instance row shares a contour slot: ${row}`);
+    }
+    const root = await mkdtemp(join(tmpdir(), "lottie-swap-slot-"));
+    const outputDir = join(root, "out");
+    const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(result));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        // Both swapped items keep their stacking index above layer 1's contour, which stays last.
+        assert.deepEqual(
+            animation.layers.map(({ nm }: { nm: string }) => nm),
+            ["First", "Second", "Rectangle"],
+        );
+        assert.deepEqual(
+            animation.layers.slice(0, 2).map(({ ip, op }: { ip: number; op: number }) => [ip, op]),
+            [
+                [0, 3],
+                [3, 5],
+            ],
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("production export_lottie JSFL reserves a partially exposed layer's sibling slot", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            { name: "Late", stageStartFrame: 2, stageEndFrame: 4, contents: [["shape"]] },
+            // A sheared matrix keeps this symbol flattened into a contour on every frame.
+            { name: "Baked", contents: [["shape"]], matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 } },
+        ],
+    });
+    assert.equal(error, undefined);
+    // Frames 0-1 reserve the late layer's slot, so the baked contour keeps one sibling index
+    // instead of moving onto the instance row's index.
+    const stageRows = String(result)
+        .split("\n")
+        .slice(
+            0,
+            String(result)
+                .split("\n")
+                .findIndex((line) => line.startsWith("A|")),
+        );
+    assert.deepEqual(
+        stageRows.filter((line) => line.startsWith("S|")).map((line) => line.split("|")[2]),
+        ["1", "1", "1", "1", "1"],
+    );
+    assert.match(String(result), /^I\|0\|Late\|Late\|loop\|0\|2\|5\|/m);
+});
+
+test("production export_lottie JSFL bakes a layer that swaps its instance for a raw shape", async () => {
+    /**
+     * Exports the mixed layer and converts the rows.
+     * @param shapeFrames Frames where the layer slot holds a raw shape.
+     * @returns JSFL rows, conversion result and error.
+     */
+    const mixed = async (shapeFrames: number[]) => {
+        const run = await runExportLottieJsfl({
+            parentFrameCount: 5,
+            symbols: [{ name: "Mixed", shapeFrames, contents: [["shape"]] }],
+        });
+        const root = await mkdtemp(join(tmpdir(), "lottie-mixed-layer-"));
+        const outputDir = join(root, "out");
+        try {
+            const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(run.result));
+            return { run, called, outputDir, root };
+        } catch (error) {
+            await rm(root, { recursive: true, force: true });
+            throw error;
+        }
+    };
+    for (const shapeFrames of [
+        [3, 4],
+        [0, 1],
+    ]) {
+        const { run, called, outputDir, root } = await mixed(shapeFrames);
+        try {
+            assert.equal(run.error, undefined);
+            // A layer that also holds a raw shape keeps its contour slot, so the whole layer bakes
+            // instead of writing an instance row on the shape's index.
+            assert.doesNotMatch(String(run.result), /^I\|/m, `mixed layer ${shapeFrames} kept an instance row`);
+            assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+            const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+            assert.ok(animation.layers.length > 0);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+            await rm(called.directory, { recursive: true, force: true });
+        }
+    }
+});
+
+test("production export_lottie JSFL restarts a Graphic run at each keyframe", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 8,
+        symbols: [{ name: "Loop", contents: [["a"], ["b"], ["c"]], keyframes: [6] }],
+    });
+    assert.equal(error, undefined);
+    // Animate restarts a Graphic from its firstFrame on a new keyframe, so the same pose at frame 6
+    // is a second run whose playhead starts over instead of continuing the first run.
+    assert.deepEqual(
+        String(result)
+            .split("\n")
+            .filter((line) => line.startsWith("I|"))
+            .map((line) => line.split("|").slice(0, 2).concat(line.split("|").slice(5, 8)).join("|")),
+        ["I|0|0|0|6", "I|0|0|6|8"],
+    );
+});
+
+test("production export_lottie JSFL keeps a moved MovieClip's playback advancing", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 8,
+        symbols: [{ name: "Move", itemType: "movie clip", contents: [["a"], ["b"], ["c"]], keyframes: [4] }],
+        // A keyframe that only moves the same instance must not restart its published playback.
+        stageMatrices: {
+            "4": { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 0 },
+            "5": { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 0 },
+            "6": { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 0 },
+            "7": { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 0 },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
+    // The moved run continues from the item's continuous exposure instead of restarting at 0.
+    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|1\|4\|8\|.*\|1,2,0,1$/m);
+});
+
+test("production export_lottie JSFL advances a partial run's playback from its keyframe start", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 7,
+        // The range starts three frames into the exposure's keyframe, so its Graphic playhead is
+        // already at local frame 3 and the visible range is range-relative.
+        startFrame: 4,
+        symbols: [{ name: "Advanced", stageStartFrame: 0, stageEndFrame: 6, contents: [["a"], ["b"], ["c"], ["d"]] }],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^I\|0\|Advanced\|Advanced\|loop\|3\|0\|4\|/m);
+});
+
+test("production export_lottie JSFL keeps an ineligible partially exposed Graphic flattened", async () => {
+    const sheared = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Sheared",
+                stageStartFrame: 2,
+                stageEndFrame: 4,
+                contents: [["shape"], ["shape"], ["shape"]],
+                matrix: { a: 1, b: 0, c: 0.5, d: 1, tx: 0, ty: 0 },
+            },
+        ],
+    });
+    assert.equal(sheared.error, undefined);
+    assert.doesNotMatch(String(sheared.result), /^I\|/m);
+    assert.deepEqual(firstXs(sheared.result), [20, 30, 40]);
+});
+
+test("production export_lottie JSFL loops a MovieClip as one instance row", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 5,
         symbolStartFrame: 1,
         symbols: [{ name: "Movie", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
     });
     assert.equal(error, undefined);
-    assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+    // The clip is one row; its definition carries the inner timeline. Playback loops from the
+    // exposure start, so the visible frames 2-5 show inner frames 0, 1, 2, 0.
+    assert.match(String(result), /^I\|0\|Movie\|Movie\|movieclip\|0\|1\|5\|1\|0\|0\|1\|0\|0\|0,1,2,0$/m);
+    assert.match(String(result), /^A\|Movie\|Movie\|3\|0\|0$/m);
+    // No stage contour: the only S rows belong to the MovieClip's own definition section.
+    assert.ok(String(result).indexOf("A|Movie|Movie") < String(result).indexOf("S|"));
+});
+
+test("production export_lottie JSFL shares one MovieClip definition between instances", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                stageLayer: 0,
+                matrix: { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 10 },
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+            {
+                name: "Movie",
+                itemType: "movie clip",
+                stageLayer: 1,
+                matrix: { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 10 },
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result)
+        .split("\n")
+        .filter((line) => line.startsWith("I|") || line.startsWith("A|"));
+    // Both placements reference one definition and carry the same simulated playhead.
+    assert.deepEqual(
+        rows.map((row) => row.split("|").slice(0, 2).join("|")),
+        ["I|0", "I|1", "A|Movie"],
+    );
+    assert.equal(
+        String(result)
+            .split("\n")
+            .filter((line) => line.startsWith("A|")).length,
+        1,
+    );
+    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|10\|10\|0,1,2,0$/m);
+    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|120\|10\|0,1,2,0$/m);
 });
 
 test("production export_lottie JSFL simulates MovieClip keyframe scripts and labels", async () => {
@@ -366,9 +690,10 @@ test("production export_lottie JSFL simulates MovieClip keyframe scripts and lab
     for (const run of [stop, label, loopBack]) {
         assert.equal(run.error, undefined);
     }
-    assert.deepEqual(firstXs(stop.result), [10, 20, 30, 30, 30]);
-    assert.deepEqual(firstXs(label.result), [30, 30, 30, 30]);
-    assert.deepEqual(firstXs(loopBack.result), [10, 20, 10, 20, 10]);
+    // The row carries the runtime playhead per visible frame: a stop() holds, a goto jumps.
+    assert.match(String(stop.result), /\|movieclip\|0\|0\|5\|.*\|0,1,2,2,2$/m);
+    assert.match(String(label.result), /\|movieclip\|2\|0\|4\|.*\|2,2,2,2$/m);
+    assert.match(String(loopBack.result), /\|movieclip\|0\|0\|5\|.*\|0,1,0,1,0$/m);
 });
 
 test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and falls back to its loop", async () => {
@@ -391,7 +716,8 @@ test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and 
         });
         assert.equal(error, undefined);
         assert.match(String(result), /D\|0\|Movie\|frame-script/);
-        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+        // The row still carries simple-loop playback for every visible frame.
+        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
     }
 });
 
@@ -410,7 +736,7 @@ test("production export_lottie JSFL rejects invalid call arguments before playba
         });
         assert.equal(error, undefined);
         assert.match(String(result), /D\|0\|Movie\|frame-script/);
-        assert.deepEqual(firstXs(result), [10, 20, 30, 10, 20]);
+        assert.match(String(result), /\|movieclip\|0\|0\|5\|.*\|0,1,2,0,1$/m);
     }
 });
 
@@ -428,7 +754,7 @@ test("production export_lottie JSFL rejects unreachable jump cycles for the whol
     });
     assert.equal(error, undefined);
     assert.match(String(result), /D\|0\|Movie\|frame-script/);
-    assert.deepEqual(firstXs(result), [10, 20, 30, 40, 10]);
+    assert.match(String(result), /\|movieclip\|0\|0\|5\|.*\|0,1,2,3,0$/m);
 });
 
 test("production export_lottie JSFL chooses simple-loop fallback for the whole MovieClip", async () => {
@@ -443,7 +769,7 @@ test("production export_lottie JSFL chooses simple-loop fallback for the whole M
         });
         assert.equal(error, undefined);
         assert.match(String(result), /D\|0\|Movie\|frame-script/);
-        assert.deepEqual(firstXs(result), [10, 20, 30, 10]);
+        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
     }
 });
 
@@ -461,7 +787,7 @@ test("production export_lottie JSFL accepts newline-delimited calls without semi
     });
     assert.equal(error, undefined);
     assert.doesNotMatch(String(result), /frame-script/);
-    assert.deepEqual(firstXs(result), [10, 20, 20, 20]);
+    assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|0,1,1,1$/m);
 });
 
 test("production export_lottie JSFL rejects frame comments as goto labels", async () => {
@@ -500,28 +826,39 @@ test("production export_lottie JSFL ignores Graphic scripts but diagnoses main-t
     assert.doesNotMatch(String(emptyMain.result), /frame-script/);
 });
 
-test("production export_lottie JSFL ties nested MovieClip playback to the parent's inner frame", async () => {
-    const { result, error } = await runExportLottieJsfl({
-        parentFrameCount: 4,
-        symbols: [
-            {
-                name: "Outer",
-                itemType: "movie clip",
-                contents: [["nested:Child"], ["nested:Child"], ["nested:Child"]],
-                scripts: { 2: "stop();" },
-            },
-            {
-                name: "Child",
-                itemType: "movie clip",
-                onStage: false,
-                contents: [["shape"], ["shape"]],
-                scripts: { 1: "stop();" },
-            },
-        ],
-    });
-    assert.equal(error, undefined);
-    // Known limit: a stopped parent also freezes the child's elapsed inner-frame arithmetic.
-    assert.deepEqual(firstXs(result), [10, 20, 10, 10]);
+test("production export_lottie JSFL flattens a nested MovieClip instead of giving it its own row", async () => {
+    /**
+     * Runs the nested-clip fixture with the given parent symbol type.
+     * @param itemType Outer symbol item type.
+     * @returns JSFL run result.
+     */
+    const wrapper = async (itemType: string) =>
+        runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [
+                { name: "Outer", itemType, contents: [["nested:Child"], ["nested:Child"], ["nested:Child"]] },
+                {
+                    name: "Child",
+                    itemType: "movie clip",
+                    onStage: false,
+                    contents: [["shape"], ["shape"]],
+                    scripts: { 1: "stop();" },
+                },
+            ],
+        });
+    for (const { result, error } of [await wrapper("movie clip"), await wrapper("graphic")]) {
+        assert.equal(error, undefined);
+        // The nested clip keeps playing on its own timeline inside the parent's definition, which a
+        // precomp time remap cannot express, so only the stage-level instance becomes a row.
+        assert.doesNotMatch(String(result), /^I\|[^|]*\|Child\|/m);
+        assert.doesNotMatch(String(result), /^A\|Child\|/m);
+        // Its two-frame timeline stops on frame 1: frames 0, 1 and the hold read as x = 10, 20, 20.
+        assert.deepEqual(firstXs(result), [10, 20, 20]);
+        assert.match(String(result), /^A\|Outer\|Outer\|3\|/m);
+    }
+    // A stage MovieClip still takes its own row with the runtime playhead.
+    const stage = await wrapper("movie clip");
+    assert.match(String(stage.result), /^I\|0\|Outer\|Outer\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
 });
 
 test("production export_lottie JSFL uses instance symbolType for playback and unsupported types", async () => {
@@ -624,8 +961,8 @@ test("production export_lottie JSFL keeps rotated parent and scaled child matric
     assert.equal(error, undefined);
     const rows = String(result).split("\n");
     // Composition now happens in Lottie: each instance row keeps its own matrix, not composed vertices.
-    assert.match(String(result), /^I\|0\|Parent\|Parent\|loop\|0\|0\|1\|-1\|0\|100\|20$/m);
-    assert.match(String(result), /^I\|0\|Child\|Child\|loop\|0\|2\|0\|0\|2\|5\|7$/m);
+    assert.match(String(result), /^I\|0\|Parent\|Parent\|loop\|0\|0\|1\|0\|1\|-1\|0\|100\|20$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|loop\|0\|0\|1\|2\|0\|0\|2\|5\|7$/m);
     const childShape = rows.find((line) => line.startsWith("S|") && line.split("|")[3] === "Inner");
     assert.ok(childShape, rows.join(";"));
     assert.deepEqual(childShape.split("|")[6].split(";")[0].split(",").map(Number), [10, 20, 20, 30]);
@@ -633,7 +970,7 @@ test("production export_lottie JSFL keeps rotated parent and scaled child matric
     assert.match(childShape, /\|#ff0000\|4\|round\|miter\|3/);
 });
 
-test("production export_lottie JSFL exports three-level playback inside the symbol definition", async () => {
+test("production export_lottie JSFL flattens a MovieClip inside a symbol definition", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 6,
         symbols: [
@@ -652,21 +989,14 @@ test("production export_lottie JSFL exports three-level playback inside the symb
         ],
     });
     assert.equal(error, undefined);
-    // Outer is one instance row; its MovieClip child cannot be a definition, so it flattens per
-    // symbol-local frame and the stage loop follows from the instance playback.
-    assert.match(String(result), /^I\|0\|Outer\|Outer\|loop\|0\|/m);
-    assert.match(String(result), /^A\|Outer\|Outer\|4\|0\|0$/m);
-    const rows = String(result)
-        .split("\n")
-        .filter((line) => line.startsWith("S|"));
-    assert.deepEqual(
-        rows.map((row) => [Number(row.split("|")[1]), Number(row.split("|")[6].split(";")[0].split(",")[0])]),
-        [
-            [1, 10],
-            [2, 20],
-            [3, 10],
-        ],
-    );
+    const lines = String(result).split("\n");
+    // Outer is one Graphic instance row; its nested MovieClip follows the parent's definition time,
+    // so it and everything below it flatten into Outer's S rows instead of taking rows of their own.
+    assert.match(lines[1], /^I\|0\|Outer\|Outer\|loop\|0\|0\|6\|/);
+    assert.equal(lines[2], "A|Outer|Outer|4|0|0");
+    assert.doesNotMatch(String(result), /^I\|[^|]*\|Middle\|/m);
+    assert.doesNotMatch(String(result), /^I\|[^|]*\|Leaf\|/m);
+    assert.deepEqual(firstXs(result), [10, 20, 10]);
 });
 
 test("production export_lottie JSFL diagnoses unsupported symbols and unreadable matrices", async () => {
@@ -721,7 +1051,7 @@ test("production export_lottie JSFL scales symbol strokes only for similarity ma
     });
     assert.equal(uniform.error, undefined);
     // The uniform instance is one nested row; its local stroke stays 4 and Lottie scales it with the layer.
-    assert.match(String(uniform.result), /^I\|0\|Uniform\|Uniform\|loop\|0\|0\|2\|-2\|0\|10\|20$/m);
+    assert.match(String(uniform.result), /^I\|0\|Uniform\|Uniform\|loop\|0\|0\|2\|0\|2\|-2\|0\|10\|20$/m);
     assert.match(String(uniform.result), /\|#ff0000\|4\|none\|bevel\|2/);
     assert.match(String(skewed.result), /D\|0\|Skewed\|matrix/);
 });
@@ -776,7 +1106,7 @@ test("production export_lottie JSFL keeps multiple symbol instances in parent la
         ["I|0|Front", "I|1|Back"],
     );
     assert.deepEqual(
-        instanceRows.map((row) => row.split("|").slice(10, 12).map(Number)),
+        instanceRows.map((row) => row.split("|").slice(12, 14).map(Number)),
         [
             [30, 0],
             [0, 0],

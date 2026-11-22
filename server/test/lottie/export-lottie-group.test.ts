@@ -467,8 +467,13 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
 test("Lottie VM retries two grouped layers that lose their slots", async () => {
     const frames = pivotFrames(11, 15);
     const run = await runExportLottieJsfl({
-        // The Cover layer starts at frame 3, so both rotating layers' shape slots move.
-        symbols: [{ name: "Cover", stageStartFrame: 3 }, { name: "MoveA" }, { name: "MoveB" }],
+        // A second element joins layer 0 at frame 3, so both rotating layers' shape slots move.
+        symbols: [
+            { name: "CoverA", stageLayer: 0 },
+            { name: "CoverB", stageLayer: 0, stageStartFrame: 3 },
+            { name: "MoveA", stageLayer: 1 },
+            { name: "MoveB", stageLayer: 2 },
+        ],
         parentFrameCount: 11,
         tweenSpans: [
             { layer: 1, start: 0, end: 10, ease: 0, matrices: frames },
@@ -494,8 +499,12 @@ test("Lottie VM retries two grouped layers that lose their slots", async () => {
 test("Lottie VM bakes a grouped layer when a preceding layer moves its shape slot", async () => {
     const frames = pivotFrames(11, 15);
     const run = await runExportLottieJsfl({
-        // The Cover layer starts at frame 3, so the rotating layer's shape slot moves by one.
-        symbols: [{ name: "Cover", stageStartFrame: 3 }, { name: "Move" }],
+        // A second element joins layer 0 at frame 3, so the rotating layer's shape slot moves by one.
+        symbols: [
+            { name: "CoverA", stageLayer: 0 },
+            { name: "CoverB", stageLayer: 0, stageStartFrame: 3 },
+            { name: "Move", stageLayer: 1 },
+        ],
         parentFrameCount: 11,
         tweenSpan: { layer: 1, start: 0, end: 10, ease: 0, matrices: frames },
     });
@@ -1095,7 +1104,14 @@ test("Lottie VM compacts a late span only when it is complete and its output slo
         [false, true],
     ] as const) {
         const { result, error } = await runExportLottieJsfl({
-            symbols: [...(shift ? [{ name: "Late", stageStartFrame: 2 }] : []), { name: "Move" }],
+            symbols: shift
+                ? [
+                      // A second element joins layer 0 at frame 2, so the moving layer's slot moves.
+                      { name: "LateA", stageLayer: 0 },
+                      { name: "LateB", stageLayer: 0, stageStartFrame: 2 },
+                      { name: "Move", stageLayer: 1 },
+                  ]
+                : [{ name: "Move" }],
             parentFrameCount: 4,
             startFrame: clipped ? 3 : 1,
             tweenSpan: {
@@ -1396,10 +1412,12 @@ test("Lottie export bakes a Classic tween inside a symbol timeline", async () =>
         assert.deepEqual(run.convertCalls, [[-1, 0, 2]]);
         assert.deepEqual(run.editedItems.slice(0, 1), ["Spin"]);
         const rows = String(run.result).split("\n");
-        // A Graphic becomes one instance plus its symbol definition; a MovieClip still bakes on the stage.
-        const layer = itemType === "graphic" ? "Inner" : "Spin";
-        assert.ok(rows.includes(`D|0|${layer}|tween-baked|classic`));
-        assert.ok(rows.includes(`D|1|${layer}|tween-baked|classic`));
+        // A Graphic and a MovieClip are both one instance row, and the definition bakes its inner span.
+        const playback = itemType === "graphic" ? "loop" : "movieclip";
+        assert.ok(rows[1].startsWith(`I|0|Spin|Spin|${playback}|`), rows.join(";"));
+        assert.ok(rows.includes("A|Spin|Spin|3|0|0"));
+        assert.ok(rows.includes("D|0|Inner|tween-baked|classic"));
+        assert.ok(rows.includes("D|1|Inner|tween-baked|classic"));
         assert.ok(!rows.some((row) => row.startsWith("D|2|")));
         assert.deepEqual(
             [0, 1, 2].map((frame) => verticesAt(run.result, frame)?.[0][0]),

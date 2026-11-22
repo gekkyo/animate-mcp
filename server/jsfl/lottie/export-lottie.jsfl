@@ -57,12 +57,14 @@
     var plannedSymbols = {}, plannedOrder = [], plannedTween = false, tweenScanned = {};
     // Symbol instances that could not hold one sibling slot; extraction bakes them instead.
     var nestedDisabled = {};
+    // Symbol type tokens as Animate reports them on an instance.
+    var SYMBOL_GRAPHIC = "graphic", SYMBOL_MOVIE_CLIP = "movie clip";
     // Symbol definitions whose local content bounds were measured for the viewport offset.
     var symbolBoundsCache = {};
     // Non-rotating span decisions: instance placements per item and whether its content is one path.
     var instancePlacements = {}, compactContent = {};
     var usedSymbols = {}, usedOrder = [];
-    // Instance rows already written for the current scope attempt, keyed by scope|layer|element.
+    // Instance rows already written for the current scope attempt, keyed by scope|layer|element|visible start.
     var emittedInstances = {};
     /**
      * Resolves the symbol frame shared by tween preflight and extraction.
@@ -75,8 +77,8 @@
      */
     function symbolFrame(instance, elapsedFrame, item, symbolTimeline, scriptPlans) {
         var symbolType = String(instance.symbolType || item.itemType);
-        var first = symbolType === "graphic" ? Number(instance.firstFrame) : 0;
-        var loop = symbolType === "graphic" ? String(instance.loop || "loop") : "loop";
+        var first = symbolType === SYMBOL_GRAPHIC ? Number(instance.firstFrame) : 0;
+        var loop = symbolType === SYMBOL_GRAPHIC ? String(instance.loop || "loop") : "loop";
         var length = symbolTimeline.frameCount || 1;
         if (!isFinite(first) || first < 0 ||
             (loop !== "loop" && loop !== "play once" && loop !== "single frame")) return null;
@@ -85,12 +87,24 @@
             : loop === "play once"
                 ? Math.min(first + elapsedFrame, length - 1)
                 : Math.min(first, length - 1);
-        if (symbolType === "movie clip") {
-            var playback = movieScriptFrame(symbolTimeline, elapsedFrame, "$" + item.name, scriptPlans);
+        if (symbolType === SYMBOL_MOVIE_CLIP) {
+            var playback = moviePlayhead(item, elapsedFrame, scriptPlans);
             if (playback.kind) return { frame: frame, kind: playback.kind };
             frame = playback.frame;
         }
         return { frame: frame, kind: null };
+    }
+    /**
+     * Returns the inner frame a MovieClip's runtime playback reaches after elapsed frames.
+     * @param item Animate Library item.
+     * @param elapsed Frames since the instance appeared in its parent timeline.
+     * @param scriptPlans Frame-script playback plans to reuse.
+     * @returns Playback frame and diagnostic kind, or the simple-loop fallback frame.
+     */
+    function moviePlayhead(item, elapsed, scriptPlans) {
+        var length = (item.timeline && item.timeline.frameCount) || 1;
+        var playback = movieScriptFrame(item.timeline, elapsed, "$" + item.name, scriptPlans);
+        return playback.kind ? { frame: elapsed % length, kind: playback.kind } : playback;
     }
     /**
      * Checks whether a frame is a span the disposable copy can bake (Classic or Shape; Motion is never baked).
@@ -111,7 +125,7 @@
         var item = instance.libraryItem;
         if (!item) return false;
         var symbolType = String(instance.symbolType || item.itemType);
-        if ((symbolType !== "graphic" && symbolType !== "movie clip") || !item.timeline ||
+        if ((symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) || !item.timeline ||
             (instance.colorMode && instance.colorMode !== "none")) return false;
         var matrix = instance.matrix;
         if (!matrix || !isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
@@ -190,14 +204,16 @@
         return !!symbolTimeline && symbolTimeline.frameCount >= 1 && symbolTimeline.frameCount <= 240;
     }
     /**
-     * Maps an instance's Graphic playback to the wire token.
+     * Maps an instance's playback to the wire token.
      * @param instance Animate symbol instance.
      * @param item Animate Library item.
      * @returns Playback token and first frame, or null for unsupported playback.
      */
     function instancePlayback(instance, item) {
         var symbolType = String(instance.symbolType || (item && item.itemType));
-        if (symbolType !== "graphic") return null;
+        // A MovieClip follows runtime playback; its row carries the simulated playhead per frame.
+        if (symbolType === SYMBOL_MOVIE_CLIP) return { playback: "movieclip", firstFrame: 0 };
+        if (symbolType !== SYMBOL_GRAPHIC) return null;
         var loop = String(instance.loop || "loop");
         var first = Number(instance.firstFrame);
         if (!isFinite(first) || first < 0 || Math.floor(first) !== first) return null;
@@ -229,8 +245,13 @@
     function sameInstance(left, right) {
         if (!left.libraryItem || !right.libraryItem || left.libraryItem.name !== right.libraryItem.name) return false;
         if (String(left.symbolType) !== String(right.symbolType)) return false;
-        if (String(left.loop) !== String(right.loop)) return false;
-        if (Number(left.firstFrame) !== Number(right.firstFrame)) return false;
+        // Animate reports a MovieClip's current inner frame as firstFrame, so it changes every frame
+        // and must not split one run; a MovieClip's playback settings are its own timeline instead.
+        var symbolType = String(left.symbolType || left.libraryItem.itemType);
+        if (symbolType !== SYMBOL_MOVIE_CLIP) {
+            if (String(left.loop) !== String(right.loop)) return false;
+            if (Number(left.firstFrame) !== Number(right.firstFrame)) return false;
+        }
         var leftMatrix = left.matrix, rightMatrix = right.matrix;
         if (!leftMatrix || !rightMatrix) return false;
         var names = ["a", "b", "c", "d", "tx", "ty"];
@@ -242,26 +263,78 @@
         return true;
     }
     /**
-     * Reads an instance whose single-element layer keeps one pose for the whole scope.
-     * @param instance Instance on the first scope frame.
+     * Reads the contiguous frames around one slot where the same instance holds.
+     * @param instance Instance on the current frame.
      * @param layer Scope layer that holds it.
+     * @param frameIndex Current zero-based scope frame.
      * @param from First exported scope frame.
      * @param to Last exported scope frame.
-     * @returns The first frame's instance when the pose holds, else null.
+     * @param allowMovieClip Whether the scope may write a MovieClip row.
+     * @returns The run's instance, frame ends and playback origin, or null when the layer stays baked.
      */
-    function staticInstance(instance, layer, from, to) {
+    function instanceRun(instance, layer, frameIndex, from, to, allowMovieClip) {
         var itemName = instance.libraryItem ? instance.libraryItem.name : "";
-        var first = null;
-        for (var frameIndex = from; frameIndex <= to; frameIndex++) {
-            var frame = layer.frames[frameIndex];
-            if (!frame || (frame.tweenType && frame.tweenType !== "none") ||
-                !frame.elements || frame.elements.length !== 1) return null;
+        var symbolType = String(instance.symbolType || (instance.libraryItem && instance.libraryItem.itemType));
+        var movieClip = symbolType === SYMBOL_MOVIE_CLIP;
+        // Every frame the layer renders must hold one eligible instance. A tweened frame, a raw shape,
+        // an ineligible symbol or a second element writes its own contour slot on that frame, so an
+        // instance row would share a slot with a contour and the converter would refuse the export.
+        // Blank frames only bound the run; the layer reserves their slot (see extractScope).
+        for (var probe = from; probe <= to; probe++) {
+            var probeFrame = layer.frames[probe];
+            if (!probeFrame) continue;
+            var probeElements = probeFrame.elements;
+            if (!probeElements || !probeElements.length) continue;
+            if ((probeFrame.tweenType && probeFrame.tweenType !== "none") || probeElements.length !== 1 ||
+                !instanceRowEligible(probeElements[0], allowMovieClip)) return null;
+        }
+        /**
+         * Reads the slot on one frame when it holds the same item.
+         * @param index Zero-based scope frame.
+         * @returns The frame's instance, or null when the slot is not a static symbol element.
+         */
+        function readSlot(index) {
+            if (index < from || index > to) return null;
+            var frame = layer.frames[index];
+            if (!frame || !frame.elements || frame.elements.length !== 1) return null;
             var element = frame.elements[0];
             if (!symbolElement(element) || !element.libraryItem || element.libraryItem.name !== itemName) return null;
-            if (!first) first = element;
-            else if (!sameInstance(first, element)) return null;
+            return element;
         }
-        return first;
+        /**
+         * Tells whether a frame starts a new keyframe on the layer.
+         * @param index Zero-based scope frame.
+         * @returns True when the frame record starts at this frame.
+         */
+        function startsKeyframe(index) {
+            var frame = layer.frames[index];
+            return !!frame && frame.startFrame === index;
+        }
+        var first = readSlot(frameIndex);
+        if (!first) return null;
+        var start = frameIndex, end = frameIndex, previous, next;
+        // A Graphic restarts from its firstFrame on a keyframe, so its run stays inside the keyframe
+        // that holds the current frame; a MovieClip keeps the item's own playback across keyframes.
+        var limit = movieClip ? from : Math.max(from, Number(layer.frames[frameIndex].startFrame || 0));
+        while (start > limit) {
+            previous = readSlot(start - 1);
+            if (!previous || !sameInstance(first, previous)) break;
+            start--;
+        }
+        while (end < to) {
+            next = readSlot(end + 1);
+            if (!next || !sameInstance(first, next) || (!movieClip && startsKeyframe(end + 1))) break;
+            end++;
+        }
+        // A moved MovieClip is still the same playing instance, so its playhead counts from the frame
+        // where the item first appears without a gap; a Graphic counts from its keyframe start.
+        var origin = start;
+        if (movieClip) {
+            while (origin > from && readSlot(origin - 1)) origin--;
+        } else {
+            origin = Number(layer.frames[start].startFrame || 0);
+        }
+        return { instance: first, start: start, end: end, origin: origin };
     }
     /**
      * Reads the local content bounds of a symbol definition, including nested placements.
@@ -358,16 +431,22 @@
     }
     /**
      * Tells whether an instance can become an instance row in the current scope.
+     * A MovieClip row is limited to the stage: a nested clip would follow its parent's time remap
+     * and wrap or freeze with it, while a published nested clip plays on its own.
+     * A tween on the target still bakes: the group paths only accept a MovieClip-free Graphic.
      * @param instance Animate symbol instance.
-     * @returns True for a planned Graphic instance with a wire matrix and playback.
+     * @param allowMovieClip Whether the scope may write a MovieClip row.
+     * @returns True for a planned Graphic (or allowed MovieClip) with a wire matrix and playback.
      */
-    function nestedInstanceEligible(instance) {
+    function instanceRowEligible(instance, allowMovieClip) {
         var item = instance.libraryItem;
         if (!item || !item.timeline) return false;
-        if (String(instance.symbolType || item.itemType) !== "graphic") return false;
+        var symbolType = String(instance.symbolType || item.itemType);
+        if (symbolType !== SYMBOL_GRAPHIC && !(allowMovieClip && symbolType === SYMBOL_MOVIE_CLIP)) return false;
         if (instance.colorMode && instance.colorMode !== "none") return false;
         if (!plannedSymbols["$" + item.name]) return false;
-        return !!instancePlayback(instance, item) && instanceMatrixOk(instance.matrix);
+        if (!instanceMatrixOk(instance.matrix)) return false;
+        return symbolType === SYMBOL_MOVIE_CLIP || !!instancePlayback(instance, item);
     }
     /**
      * Records a symbol definition for the A sections and returns its planned entry.
@@ -398,16 +477,20 @@
      * @param scopeKey Scope wire key (empty for the stage, else the item name).
      * @param layerIndex Zero-based scope layer index.
      * @param elementIndex Zero-based element index on that layer.
-     * @param slot Sibling slot the instance occupies.
-     * @param elapsed Frames between the scope range start and the instance's exposure start.
+     * @param slot Sibling slot (stacking index) the instance occupies on its visible frames.
+     * @param elapsed Frames between the instance's playback start and its visible-range start.
+     * @param visibleStart First visible scope-local frame, inclusive.
+     * @param visibleEnd Last visible scope-local frame, exclusive.
+     * @param layerName Output layer name for diagnostics.
      * @returns Instance record, or null when the row cannot be written.
      */
-    function registerInstance(instance, scopeKey, layerIndex, elementIndex, slot, elapsed) {
+    function registerInstance(instance, scopeKey, layerIndex, elementIndex, slot, elapsed, visibleStart, visibleEnd,
+        layerName) {
         var item = instance.libraryItem;
-        var key = scopeKey + "|" + layerIndex + "|" + elementIndex;
+        var key = scopeKey + "|" + layerIndex + "|" + elementIndex + "|" + visibleStart;
         var existing = emittedInstances[key];
         if (existing) {
-            // A static instance's slot must stay put on every frame; otherwise bake the layer.
+            // A run's stacking index must hold on every visible frame; otherwise bake the layer.
             if (existing.slot !== slot) {
                 throw { exportKind: "nested-slot", layer: layerIndex, detail: "slot-drift" };
             }
@@ -421,13 +504,29 @@
         // The exported animation starts at the range start, so the row carries the playback position
         // reached by then; the converter remaps elapsed parent frames from there.
         var length = item.timeline.frameCount || 1;
-        var first = Math.min(playback.firstFrame, length - 1);
-        var firstFrame = playback.playback === "single" ? first :
-            playback.playback === "once" ? Math.min(first + elapsed, length - 1) : (first + elapsed) % length;
+        var first, firstFrame, playheads = null;
+        if (playback.playback === "movieclip") {
+            // Runtime playback: simple looping until a stop() holds, as the frame-script plan says.
+            playheads = [];
+            for (var offset = 0; offset < visibleEnd - visibleStart; offset++) {
+                var stepped = moviePlayhead(item, elapsed + offset, movieScriptPlans);
+                if (offset === 0 && stepped.kind) diag(fromFor(scopeKey) + visibleStart, layerName, stepped.kind);
+                playheads.push(stepped.frame);
+            }
+            firstFrame = playheads[0];
+        } else {
+            first = Math.min(playback.firstFrame, length - 1);
+            firstFrame = playback.playback === "single" ? first :
+                playback.playback === "once" ? Math.min(first + elapsed, length - 1) : (first + elapsed) % length;
+        }
         // Field order is defined by server/src/tools/lottie/protocol.ts.
         output.push("I|" + slot + "|" + wireName(item.name) + "|" + wireName(name) + "|" + playback.playback + "|" +
-            firstFrame + "|" + matrix.a + "|" + matrix.b + "|" + matrix.c + "|" + matrix.d + "|" +
-            matrix.tx + "|" + matrix.ty);
+            firstFrame + "|" + visibleStart + "|" + visibleEnd + "|" + matrix.a + "|" + matrix.b + "|" +
+            matrix.c + "|" + matrix.d + "|" + matrix.tx + "|" + matrix.ty +
+            (playheads ? "|" + playheads.join(",") : ""));
+        // A swapped layer item starts its own run with its own visible range; the two runs never share
+        // a frame, so both keep the layer's stacking index. Giving the second run a free index instead
+        // would land it on another layer's contour slot, which the converter refuses.
         emittedInstances[key] = { slot: slot };
         return emittedInstances[key];
     }
@@ -462,7 +561,9 @@
                     if (!symbolElement(element) || !element.libraryItem) continue;
                     var childItem = element.libraryItem;
                     var childType = String(element.symbolType || childItem.itemType);
-                    if (planChildren && childType === "graphic" && symbolEligible(childItem)) {
+                    // A Graphic keeps one shared definition; any other symbol (including a nested
+                    // MovieClip, which must not follow the parent's time remap) flattens.
+                    if (planChildren && childType === SYMBOL_GRAPHIC && symbolEligible(childItem)) {
                         planSymbol(childItem, childAncestors);
                     } else {
                         scanItem(childItem, childAncestors, false);
@@ -488,25 +589,29 @@
         return true;
     }
     /**
-     * Plans the stage's full-exposure Graphic symbols before the copy decision.
+     * Plans the stage's Graphic and MovieClip symbols exposed anywhere in the exported range.
      * @param sourceTimeline Main Animate timeline.
      * @param from First exported frame index.
+     * @param to Last exported frame index.
      */
-    function planStageSymbols(sourceTimeline, from) {
+    function planStageSymbols(sourceTimeline, from, to) {
         for (var layerIndex = 0; layerIndex < sourceTimeline.layers.length; layerIndex++) {
             var layer = sourceTimeline.layers[layerIndex];
             if (layer.layerType === "mask" || layer.layerType === "masked") continue;
-            var frame = layer.frames[from];
-            var elements = frame && frame.elements ? frame.elements : [];
-            for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
-                var element = elements[elementIndex];
-                if (!symbolElement(element) || !element.libraryItem) continue;
-                if (String(element.symbolType || element.libraryItem.itemType) !== "graphic") continue;
-                planSymbol(element.libraryItem, {});
+            for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+                var frame = layer.frames[frameIndex];
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    var element = elements[elementIndex];
+                    if (!symbolElement(element) || !element.libraryItem) continue;
+                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
+                    if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) continue;
+                    planSymbol(element.libraryItem, {});
+                }
             }
         }
     }
-    planStageSymbols(timeline, firstFrame);
+    planStageSymbols(timeline, firstFrame, lastFrame);
     var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame) || plannedTween;
     // A temp copy can lose relative AS3 dependencies; a sibling copy can lose sound source links.
     var skipCopyForSourceLinks = hasTween && originalPathURI && (doc.docClass || doc.as3SourcePath);
@@ -874,7 +979,7 @@
             return [];
         }
         var symbolType = String(instance.symbolType || item.itemType);
-        if ((symbolType !== "graphic" && symbolType !== "movie clip") || !item.timeline) {
+        if ((symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) || !item.timeline) {
             diag(parentFrame, layerName, "nested-symbol");
             return [];
         }
@@ -920,7 +1025,7 @@
         try {
             refreshItem(item);
             symbolTimeline = item.timeline;
-            if (symbolType === "movie clip") {
+            if (symbolType === SYMBOL_MOVIE_CLIP) {
                 if (playback.kind) {
                     diag(parentFrame, layerName, playback.kind);
                 }
@@ -1049,6 +1154,19 @@
                 var slots = {};
                 scopeSlots[scopeMapKey(scopeKey)] = slots;
                 groupSlots[scopeMapKey(scopeKey)] = {};
+                // A layer that only holds content for part of the range reserves its sibling slot on
+                // the frames it is blank: sibling indexes are stacking positions, so without that a
+                // later layer's contour moves its index and an instance row can land on a contour's.
+                var layerReserves = [];
+                for (var reserveIndex = 0; reserveIndex < scopeTimeline.layers.length; reserveIndex++) {
+                    var reserveLayer = scopeTimeline.layers[reserveIndex], reserveContent = false, reserveBlank = false;
+                    for (var reserveFrame = from; reserveFrame <= to; reserveFrame++) {
+                        var reserveData = reserveLayer.frames[reserveFrame];
+                        if (reserveData && reserveData.elements && reserveData.elements.length) reserveContent = true;
+                        else reserveBlank = true;
+                    }
+                    layerReserves[reserveIndex] = reserveContent && reserveBlank;
+                }
                 try {
                     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
                         if (!fl.getDocumentDOM() || fl.getDocumentDOM().pathURI !== targetPathURI) {
@@ -1060,15 +1178,18 @@
                             var layer = scopeTimeline.layers[layerIndex];
                             var layerName = String(layer.name || "Layer " + layerIndex);
                             var layerFrame = layer.frames[frameIndex];
-                            var elements = layerFrame ? layerFrame.elements : null;
+                            var elements = layerFrame && layerFrame.elements && layerFrame.elements.length
+                                ? layerFrame.elements
+                                : null;
                             if (isStage && layerFrame && layerFrame.startFrame === frameIndex &&
                                 /\S/.test(String(layerFrame.actionScript || ""))) {
                                 diag(frameIndex, layerName, "frame-script");
                             }
+                            var isMask = layer.layerType === "mask" || layer.layerType === "masked";
                             if (!elements) {
+                                if (!isMask && layerReserves[layerIndex]) shapes.push({ skip: true });
                                 continue;
                             }
-                            var isMask = layer.layerType === "mask" || layer.layerType === "masked";
                             var groupStartKey = bakeKey(scopeKey, layerIndex, frameIndex);
                             if (isMask) {
                                 diag(frameIndex, layerName, "mask");
@@ -1205,15 +1326,19 @@
      * @param layerIndex Zero-based scope layer index.
      * @param elementIndex Zero-based element index.
      * @param slot Sibling slot the instance occupies.
-     * @returns True when the instance was written as a row.
+     * @param layerName Output layer name for diagnostics.
+     * @returns The instance record, or null when the instance is flattened.
      */
-    function pushInstanceRow(instance, layer, frameIndex, from, to, scopeKey, layerIndex, elementIndex, slot) {
-        if (nestedDisabled[bakeKey(scopeKey, layerIndex, from)]) return false;
-        if (!nestedInstanceEligible(instance)) return false;
-        var held = staticInstance(instance, layer, from, to);
-        if (!held) return false;
-        return !!registerInstance(held, scopeKey, layerIndex, elementIndex, slot,
-            from - Number(layer.frames[from].startFrame || 0));
+    function pushInstanceRow(instance, layer, frameIndex, from, to, scopeKey, layerIndex, elementIndex, slot,
+        layerName) {
+        if (nestedDisabled[bakeKey(scopeKey, layerIndex, from)]) return null;
+        // The stage is the only scope with an empty key; a nested MovieClip stays flattened.
+        var allowMovieClip = scopeKey === "";
+        if (!instanceRowEligible(instance, allowMovieClip)) return null;
+        var run = instanceRun(instance, layer, frameIndex, from, to, allowMovieClip);
+        if (!run) return null;
+        return registerInstance(run.instance, scopeKey, layerIndex, elementIndex, slot,
+            run.start - run.origin, run.start - from, run.end - from + 1, layerName);
     }
     /**
      * Appends one element to the frame's sibling list, preferring an instance row.
@@ -1237,10 +1362,11 @@
             }
             return;
         }
-        if (pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex, fromFor(scopeKey), toFor(scopeKey),
-            scopeKey, layerIndex, elementIndex, shapes.length)) {
+        var info = pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex, fromFor(scopeKey),
+            toFor(scopeKey), scopeKey, layerIndex, elementIndex, shapes.length, layerName);
+        if (info) {
             // registerInstance wrote the row; the sibling slot must still be counted.
-            shapes.push({ instance: emittedInstances[scopeKey + "|" + layerIndex + "|" + elementIndex] });
+            shapes.push({ instance: info });
             return;
         }
         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
@@ -1295,9 +1421,10 @@
     function groupInstanceSlot(elements, layer, from, scopeKey, layerIndex, slot) {
         if (elements.length !== 1 || !symbolElement(elements[0])) return null;
         if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
-        if (!nestedInstanceEligible(elements[0])) return null;
+        if (!instanceRowEligible(elements[0], false)) return null;
         var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
-            from - Number(layer.frames[from].startFrame || 0));
+            from - Number(layer.frames[from].startFrame || 0), 0,
+            toFor(scopeKey) - fromFor(scopeKey) + 1, String(layer.name || "Layer " + layerIndex));
         return info ? { instance: info } : null;
     }
     /**
@@ -1310,7 +1437,7 @@
      * @returns True when the span animates an instance row.
      */
     function instanceSpanTarget(frames, end, startEl) {
-        if (!startEl || !symbolElement(startEl) || !nestedInstanceEligible(startEl)) return false;
+        if (!startEl || !symbolElement(startEl) || !instanceRowEligible(startEl, false)) return false;
         // Animate restarts a Classic-tweened Graphic from each keyframe's firstFrame, which a precomp
         // playhead cannot do, so a multi-frame target bakes instead of taking the instance row.
         if (startEl.libraryItem.timeline.frameCount !== 1) return false;

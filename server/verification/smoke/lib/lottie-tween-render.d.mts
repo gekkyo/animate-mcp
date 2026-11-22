@@ -34,6 +34,7 @@ export function buildTweenRecord(
     lottie: InkMeasurement,
 ): TweenRecord;
 export function assertTweenComparison(records: TweenRecord[], regions: TweenRegion[], clippedRotation?: boolean): void;
+export function authorsTween(fixture: TweenFixture): boolean;
 export function assertTweenReadback(readback: string, fixture: TweenFixture): void;
 export function assertTweenDiagnostics(
     exported: {
