@@ -5,8 +5,7 @@ Before closing each implementation lane, run Biome and ESLint on changed lintabl
 After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list. When a probe disproves a ticket or spec acceptance item, rewrite that item in the same turn.
 
 When briefing an implementation lane, name the `CODING_STANDARDS.md` rules its change touches and require tests that satisfy them; JSFL slot/instance-run tests feed the extraction through `stageLayerNames` (`server/test/lottie/payload.ts`) so collisions fail in `convert`.
-When Lottie export behavior changes, update the user-facing descriptions in the same turn: the tool description in `server/src/tools/lottie/export-lottie.ts`, `TOOLS.md`, `GLOSSARY.md` and the diagnostics table in `docs/lottie-diagnostics.md`.
-In a lane whose edits are docs or comments only, run `npm run lint` plus the touched focused tests; run the full `npm test`, `smoke:replay` and live smoke once in the final round.
+Run the full `npm test`, `smoke:replay` and live smoke once in the final round, not per lane.
 
 ## Commits and standards
 
