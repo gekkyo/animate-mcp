@@ -1,11 +1,12 @@
 ## Commands
 
 Run `npm run lint|build|test` from the repo root. `server/` has no package.json. `npm test` takes about 2 minutes (run it in the background); its summary lines start with `ℹ tests|pass|fail|skipped`.
-Before closing each implementation lane, run Biome and ESLint on changed lintable files and relevant focused tests (`npx tsx --test <file>`; the runner is not vitest).
+Before closing each implementation lane, run Biome, ESLint and `npm run check:diff-noise` on changed lintable files and relevant focused tests (`npx tsx --test <file>`; the runner is not vitest).
 After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list. Only an unprobed edge inside the ticket's scope is `unverified:`; an edge the spec excludes is "out of scope", never `unverified:`. When a probe or a review fix disproves a ticket or spec acceptance item, rewrite that item in the same turn.
 
 When briefing an implementation lane, name the `CODING_STANDARDS.md` rules its change touches and require tests that satisfy them; JSFL slot/instance-run tests feed the extraction through `stageLayerNames` (`server/test/lottie/payload.ts`) so collisions fail in `convert`. A briefing can state current behavior: check it with a focused VM test before building on it, and report a contradiction in the same turn.
 Run the full `npm test`, `smoke:replay` and live smoke once in the final round, not per lane. If JSFL or `convert` changes after that round (review fixes), rerun `smoke:replay` and the live smoke; earlier run evidence is stale.
+Waiting: never `sleep` more than 5 s. Start long commands (`npm test`, live smoke) in the background, do other lane work meanwhile, and detect completion from the `ℹ tests|pass|fail|skipped` line or the run directory's `summary.json`.
 `smoke:replay` takes a recorded run: `npm run smoke:replay -- verification-runs/<run>` (the script adds `--strict`).
 
 ## Commits and standards
