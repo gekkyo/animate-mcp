@@ -957,6 +957,7 @@ try {
                 frames: movieClipResult.frames,
                 tweenBands: movieClipResult.tweenBands,
                 subRange: movieClipResult.subRange,
+                keyframeRange: movieClipResult.keyframeRange,
             },
             null,
             2,

@@ -41,7 +41,7 @@ const SWITCH_BANDS = {
 
 // The edges fixture stacks one live probe band per case above the main fixture's frame, so its stage is
 // taller; the bands themselves are listed where they are measured.
-const EDGE_HEIGHT = 1140;
+const EDGE_HEIGHT = 1240;
 
 const CREATEJS_DEFAULT_PATH =
     "/Applications/Adobe Animate 2027/Adobe Animate 2027.app/Contents/Common/Configuration/Publish/Canvas/libs/1.0.0/createjs.min.js";
@@ -1024,6 +1024,7 @@ ${COLORED_CLIP_JS}
             // A three-frame Graphic on its own Classic span: probes a Graphic's pre-range playhead in
             // the mid-appearance export (its tm must count the range offset once).
             makeColoredGraphic("edge_g_tween", 3);
+            makeColoredGraphic("edge_g_rot", 3);
             // Two same-length clips swapped at a keyframe: probes whether the published playhead
             // continues or restarts when only the MovieClip item changes.
             makeColoredClip("edge_mc_walk", 3);
@@ -1378,6 +1379,29 @@ ${COLORED_CLIP_JS}
                 gsubFrames[0].elements[0].libraryItem.name !== "edge_g_tween") {
                 throw new Error("Graphic pre-range fixture tween readback differs: " + gsubFrames[0].tweenType);
             }
+            // A rotating Graphic Classic span over 0-10: the mid-appearance export starts at 4 inside
+            // it, so the rotated row must count the range offset once and keep the published rotation.
+            var grotProbe = placeProbe("edge_g_rot", "edge_g_rot_layer", 1150);
+            timeline.currentLayer = grotProbe.index;
+            timeline.currentFrame = 10;
+            timeline.insertKeyframe(10);
+            var grotFrames = timeline.layers[grotProbe.index].frames;
+            var grotStart = grotFrames[0].elements[0], grotEnd = grotFrames[10].elements[0];
+            if (!grotStart || !grotEnd || grotFrames[10].startFrame !== 10 ||
+                grotStart.libraryItem.name !== "edge_g_rot") {
+                throw new Error("Rotating Graphic pre-range fixture keyframe readback differs: " +
+                    (grotStart && grotStart.libraryItem.name) + "@" + grotFrames[10].startFrame);
+            }
+            grotEnd.rotation = 20;
+            if (Math.abs(grotEnd.rotation - 20) > 0.01) {
+                throw new Error("Rotating Graphic pre-range fixture rotation readback differs: " + grotEnd.rotation);
+            }
+            timeline.currentLayer = grotProbe.index;
+            timeline.createMotionTween(0, 10);
+            if (grotFrames[0].tweenType !== "motion" ||
+                grotFrames[0].elements[0].libraryItem.name !== "edge_g_rot") {
+                throw new Error("Rotating Graphic pre-range fixture tween readback differs: " + grotFrames[0].tweenType);
+            }
             // The goto-then-stop clip: Canvas stops it, the export's AIR semantics keep the goto playing.
             var gotoProbe = placeProbe("edge_mc_goto", "edge_mc_goto_layer", 960);
             if (gotoProbe.element.libraryItem.timeline.frameCount !== 3) {
@@ -1489,7 +1513,9 @@ ${COLORED_CLIP_JS}
                 "mask\\t" + maskTypes.join(",") + "," + [maskRect.left, maskRect.top, maskRect.right, maskRect.bottom].join(","),
                 "swap\\t" + [swapFrom.libraryItem.name, swapTo.libraryItem.name, swapFrames[4].startFrame,
                     swapFrames[0].tweenType].join(","),
-                "gsub\\t" + [gsubStart.libraryItem.name, gsubFrames[0].tweenType, gsubFrames.length].join(",")
+                "gsub\\t" + [gsubStart.libraryItem.name, gsubFrames[0].tweenType, gsubFrames.length].join(","),
+                "grot\\t" + [grotStart.libraryItem.name, grotFrames[0].tweenType, grotEnd.rotation,
+                    grotFrames.length].join(",")
             ].join("\\n");
         } finally {
             fill.style = originalFillStyle;
@@ -1607,6 +1633,8 @@ const EDGE_BANDS = {
     swap: { top: 990, bottom: 1030 },
     // A three-frame Graphic on its own Classic span, exported from a mid-span range.
     gsub: { top: 1075, bottom: 1105 },
+    // The same span rotating 0 -> 20 deg, exported from the same mid-span range.
+    grot: { top: 1130, bottom: 1200 },
 };
 
 // The z-order bands' overlay covers this stage region, so a sample there separates the two orders.
@@ -1955,6 +1983,23 @@ export async function runMovieClipEdgeComparison(options) {
             `pre-range Graphic band frame ${frame} must match the published movie`,
         );
     }
+    // The same Graphic span rotating 0 -> 20 deg: the exported row carries the published rotation on
+    // every frame, so its centroid follows the published movie.
+    assert.ok(
+        spread(bands.grot.published, "grot published") >= 20,
+        "the rotating pre-range Graphic band moves its pose",
+    );
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.grot.lottie[frame].cx,
+            bands.grot.published[frame].cx,
+            `rotating pre-range Graphic band frame ${frame} must match the published movie`,
+        );
+    }
+    assert.ok(
+        !exported.diagnostics.some(({ layer }) => String(layer) === "edge_g_rot_layer"),
+        `the rotating pre-range Graphic span exports a row, not a bake: ${JSON.stringify(exported.diagnostics)}`,
+    );
     // A clip that vanishes at stage frame 4: both stop drawing it there and show nothing afterwards.
     for (let frame = 0; frame < 4; frame++) {
         assert.ok(bands.gone.published[frame].area > 100, `Animate shows the vanishing clip at frame ${frame}`);
@@ -2031,6 +2076,7 @@ export async function runMovieClipEdgeComparison(options) {
         mcStarts: midAnimation.layers.filter(({ refId }) => refId === "comp_edge_mc").map((layer) => remapStart(layer)),
         longStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_mc_long")),
         graphicStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_g_tween")),
+        graphicRotStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_g_rot")),
     };
     assert.ok(
         midRemaps.mcStarts.includes(4),
@@ -2050,6 +2096,11 @@ export async function runMovieClipEdgeComparison(options) {
         1,
         "the Graphic counts the range offset once (span firstFrame 0 plus elapsed 4)",
     );
+    assert.equal(
+        midRemaps.graphicRotStart,
+        1,
+        "the rotating Graphic counts the range offset once and keeps the rotation",
+    );
     // The edge fixture's render comparison is band-based (the authored z-order behind an overlay is a
     // measured divergence), so the mid-range probe compares the same bands frame by frame instead of
     // raw pixels: the clips' inner frames and poses must follow the published movie.
@@ -2059,6 +2110,11 @@ export async function runMovieClipEdgeComparison(options) {
         late: EDGE_BANDS.late,
         long: EDGE_BANDS.long,
         gsub: EDGE_BANDS.gsub,
+        grot: EDGE_BANDS.grot,
+        // A span inside a nested symbol that began before the stage range: the Graphic's own 0-2
+        // tween is at inner 4 when the range starts at stage frame 4, and its exported definition
+        // keeps the full local span while the row picks the range-start playhead.
+        anim: EDGE_BANDS.anim,
     };
     const midBandRows = Object.fromEntries(Object.keys(midBands).map((name) => [name, { published: [], lottie: [] }]));
     await withLottiePlayer(midAnimation, browserMetadata.playerBytes, browserMetadata.browserPath, async (page) => {
@@ -2110,6 +2166,18 @@ export async function runMovieClipEdgeComparison(options) {
         .split(",");
     assert.deepEqual(gsubRow.slice(0, 2), ["edge_g_tween", "motion"], "the Graphic pre-range band is a Classic span");
     assert.equal(Number(gsubRow[2]), MOVIECLIP_FRAME_COUNT, "the Graphic pre-range layer holds the whole range");
+    // The rotating Graphic band's readback: the same span with an authored 20 deg end pose.
+    const grotRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("grot\t"))
+        .split("\t")[1]
+        .split(",");
+    assert.deepEqual(grotRow.slice(0, 2), ["edge_g_rot", "motion"], "the rotating Graphic band is a Classic span");
+    assert.ok(
+        Math.abs(Number(grotRow[2]) - 20) <= 0.01,
+        `the rotating Graphic band's end pose reads back: ${grotRow[2]}`,
+    );
+    assert.equal(Number(grotRow[3]), MOVIECLIP_FRAME_COUNT, "the rotating Graphic layer holds the whole range");
     assert.equal(swapFromItem, "edge_mc_walk", "the swap band starts on its first clip item");
     assert.equal(swapToItem, "edge_mc_run", "the keyframe swaps to the second clip item");
     assert.equal(swapKeyframe, "4", "the swap sits on its keyframe");
@@ -2661,6 +2729,48 @@ export async function runMovieClipComparison(options) {
         }
     }
     await writeFile(join(outputDir, "tween-bands.json"), `${JSON.stringify(tweenBandRecords, null, 2)}\n`);
+    /**
+     * Compares one exported sub-range's tween bands against the published capture.
+     * @param directory Evidence directory holding the rendered frames.
+     * @param label Failure label for the range.
+     * @param firstFrame 1-based first exported frame.
+     * @param frameCount Exported frame count.
+     * @returns Per-frame band records.
+     */
+    const compareTweenBands = async (directory, label, firstFrame, frameCount) => {
+        const records = [];
+        for (const band of MOVIECLIP_TWEEN_BANDS.filter(({ hidden }) => !hidden)) {
+            const region = { ...band, layer: `mc_tween_${band.name}`, reason: "group" };
+            for (let frame = 0; frame < frameCount; frame++) {
+                const published = PNG.sync.read(await readFile(capture.framePaths[firstFrame - 1 + frame]));
+                const rendered = PNG.sync.read(
+                    await readFile(join(directory, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`)),
+                );
+                const record = buildTweenRecord(
+                    frame,
+                    region,
+                    measureInk(published, band.top, band.bottom),
+                    measureInk(rendered, band.top, band.bottom),
+                );
+                records.push(record);
+                assert.ok(
+                    Math.abs(record.dx) <= 0.5 && Math.abs(record.dy) <= 0.5,
+                    `${label} ${band.name} frame ${frame} position differs by ${record.dx}/${record.dy} px`,
+                );
+                assert.ok(
+                    record.scaleError <= 0.01,
+                    `${label} ${band.name} frame ${frame} scale differs by ${record.scaleError * 100}%`,
+                );
+                if (band.rotation) {
+                    assert.ok(
+                        record.rotationErrorDegrees <= 1,
+                        `${label} ${band.name} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
+                    );
+                }
+            }
+        }
+        return records;
+    };
     // A sub-range that starts inside every tween span: the pre-range spans must take their row/G path
     // (no classic bake) and every exported frame must match the published movie.
     const subRangeDir = join(outputDir, "sub-range");
@@ -2706,37 +2816,7 @@ export async function runMovieClipComparison(options) {
             frameCount: subFrames,
         },
     );
-    const subBandRecords = [];
-    for (const band of MOVIECLIP_TWEEN_BANDS.filter(({ hidden }) => !hidden)) {
-        const region = { ...band, layer: `mc_tween_${band.name}`, reason: "group" };
-        for (let frame = 0; frame < subFrames; frame++) {
-            const published = PNG.sync.read(await readFile(capture.framePaths[subRangeStart - 1 + frame]));
-            const rendered = PNG.sync.read(
-                await readFile(join(subRangeDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`)),
-            );
-            const record = buildTweenRecord(
-                frame,
-                region,
-                measureInk(published, band.top, band.bottom),
-                measureInk(rendered, band.top, band.bottom),
-            );
-            subBandRecords.push(record);
-            assert.ok(
-                Math.abs(record.dx) <= 0.5 && Math.abs(record.dy) <= 0.5,
-                `sub-range ${band.name} frame ${frame} position differs by ${record.dx}/${record.dy} px`,
-            );
-            assert.ok(
-                record.scaleError <= 0.01,
-                `sub-range ${band.name} frame ${frame} scale differs by ${record.scaleError * 100}%`,
-            );
-            if (band.rotation) {
-                assert.ok(
-                    record.rotationErrorDegrees <= 1,
-                    `sub-range ${band.name} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
-                );
-            }
-        }
-    }
+    const subBandRecords = await compareTweenBands(subRangeDir, "sub-range", subRangeStart, subFrames);
     const subRange = {
         startFrame: subRangeStart,
         frames: subFrames,
@@ -2746,6 +2826,61 @@ export async function runMovieClipComparison(options) {
         comparison: subResult.frames,
     };
     await writeFile(join(subRangeDir, "summary.json"), `${JSON.stringify(subRange, null, 2)}\n`);
+    // A range that starts exactly on an existing span keyframe: the two-span layer's first span ends
+    // at that keyframe and its second span starts there, so the boundary is neither pre-range nor
+    // in-range. The published frames at and after the keyframe must still match.
+    const keyframeDir = join(outputDir, "keyframe-range");
+    await Promise.all([
+        mkdir(join(keyframeDir, "lottie"), { recursive: true }),
+        mkdir(join(keyframeDir, "lottie-png"), { recursive: true }),
+        mkdir(join(keyframeDir, "difference-png"), { recursive: true }),
+    ]);
+    const keyframeRangeStart = 7; // 1-based first exported frame: zero-based 6, the two-span mid keyframe
+    const keyframeExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(keyframeDir, "lottie"),
+            startFrame: keyframeRangeStart,
+            endFrame: MOVIECLIP_FRAME_COUNT,
+        }),
+        "export_lottie MovieClip keyframe range",
+    );
+    const keyframeFrames = MOVIECLIP_FRAME_COUNT - keyframeRangeStart + 1;
+    assert.equal(keyframeExport.frameCount, keyframeFrames);
+    assert.ok(
+        !keyframeExport.diagnostics.some(({ layer }) => String(layer).startsWith("mc_layer_tween_")),
+        `a keyframe at the range start exports rows, not bakes: ${JSON.stringify(keyframeExport.diagnostics)}`,
+    );
+    const keyframeAnimation = JSON.parse(await readFile(keyframeExport.path, "utf8"));
+    const keyframeRemap = remapStart(keyframeAnimation.layers.find(({ refId }) => refId === "comp_mc_tween_twospan"));
+    assert.equal(keyframeRemap, 6, "the two-span clip keeps counting through the keyframe at the range start");
+    const keyframeResult = await options.renderAndCompare(
+        keyframeAnimation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+        capture.framePaths.slice(keyframeRangeStart - 1),
+        {
+            outputDir: keyframeDir,
+            renderedDir: join(keyframeDir, "lottie-png"),
+            differenceDir: join(keyframeDir, "difference-png"),
+            logPath: options.logPath,
+            frameCount: keyframeFrames,
+        },
+    );
+    const keyframeBandRecords = await compareTweenBands(
+        keyframeDir,
+        "keyframe-range",
+        keyframeRangeStart,
+        keyframeFrames,
+    );
+    const keyframeRange = {
+        startFrame: keyframeRangeStart,
+        frames: keyframeFrames,
+        remaps: { twospan: keyframeRemap },
+        bytes: Buffer.byteLength(JSON.stringify(keyframeAnimation)),
+        bands: keyframeBandRecords,
+        comparison: keyframeResult.frames,
+    };
+    await writeFile(join(keyframeDir, "summary.json"), `${JSON.stringify(keyframeRange, null, 2)}\n`);
     return {
         htmlPath,
         published: capture.framePaths,
@@ -2754,6 +2889,7 @@ export async function runMovieClipComparison(options) {
         frames: renderResult.frames,
         tweenBands: tweenBandRecords,
         subRange,
+        keyframeRange,
         playerVersion: renderResult.playerVersion,
     };
 }
