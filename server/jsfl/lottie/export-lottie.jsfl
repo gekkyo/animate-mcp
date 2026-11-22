@@ -4,6 +4,7 @@
     if (!doc) {
         throw new Error("No active Animate document.");
     }
+    var isCanvas = doc.type === "htmlcanvas";
     var originalDoc = doc;
     var originalPathURI = doc.pathURI;
     var originalName = doc.name;
@@ -103,7 +104,7 @@
      */
     function moviePlayhead(item, elapsed, scriptPlans) {
         var length = (item.timeline && item.timeline.frameCount) || 1;
-        var playback = movieScriptFrame(item.timeline, elapsed, "$" + item.name, scriptPlans);
+        var playback = movieScriptFrame(item.timeline, elapsed, "$" + item.name, scriptPlans, isCanvas);
         return playback.kind ? { frame: elapsed % length, kind: playback.kind } : playback;
     }
     /**

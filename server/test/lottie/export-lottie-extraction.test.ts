@@ -715,6 +715,52 @@ test("production export_lottie JSFL keeps the last goto on one keyframe", async 
     assert.match(String(result), /\|movieclip\|2\|0\|5\|.*\|2,2,2,2,2$/m);
 });
 
+test("production export_lottie JSFL reads a numeric goto as zero-based on Canvas documents", async () => {
+    /**
+     * Exports the one-clip fixture as the given document type.
+     * @param documentType Animate document type, or undefined for AS3.
+     * @returns The export run result.
+     */
+    const run = (documentType: string | undefined) =>
+        runExportLottieJsfl({
+            documentType,
+            parentFrameCount: 3,
+            symbols: [
+                {
+                    name: "Num",
+                    itemType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                    scripts: { 0: "this.gotoAndStop(1);" },
+                },
+            ],
+        });
+    const as3 = await run(undefined);
+    const canvas = await run("htmlcanvas");
+    assert.equal(as3.error, undefined);
+    assert.equal(canvas.error, undefined);
+    // CreateJS resolves a number as the frame index itself; AS3 counts from 1.
+    assert.match(String(as3.result), /\|movieclip\|0\|0\|3\|.*\|0,0,0$/m);
+    assert.match(String(canvas.result), /\|movieclip\|1\|0\|3\|.*\|1,1,1$/m);
+});
+
+test("production export_lottie JSFL falls back on a Canvas numeric goto past the last frame", async () => {
+    // unverified: what the published Canvas runtime does for an out-of-range goto; the export stays conservative.
+    const { result, error } = await runExportLottieJsfl({
+        documentType: "htmlcanvas",
+        parentFrameCount: 3,
+        symbols: [
+            {
+                name: "Past",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "this.gotoAndStop(3);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /frame-script/);
+});
+
 test("production export_lottie JSFL lets a goto's play state stand over a later stop", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 5,

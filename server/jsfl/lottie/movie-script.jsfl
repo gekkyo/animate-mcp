@@ -10,9 +10,10 @@
  * @param elapsedFrame Frames since the instance appeared in its parent timeline.
  * @param itemKey Library item key for one-export script parsing cache.
  * @param movieScriptPlans Cache for parsed plans keyed by Library item.
+ * @param isCanvas True for an HTML5 Canvas document, where a numeric goto is zero-based.
  * @returns Inner frame, or frame-script when a statement/target/cycle is unsupported.
  */
-function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans) {
+function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans, isCanvas) {
     var length = symbolTimeline.frameCount || 1;
     var plan = movieScriptPlans[itemKey];
     var scripts = null;
@@ -77,7 +78,8 @@ function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlan
                     var target = -1;
                     if (action === "gotoAndPlay" || action === "gotoAndStop") {
                         if (statement[2]) {
-                            target = Number(statement[2]) - 1;
+                            // AS3 frame numbers start at 1; the published Canvas runtime (CreateJS) starts at 0.
+                            target = Number(statement[2]) - (isCanvas ? 0 : 1);
                         } else {
                             var label = statement[3] || statement[4];
                             for (var labelLayer = 0; labelLayer < symbolTimeline.layers.length; labelLayer++) {

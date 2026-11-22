@@ -78,6 +78,7 @@ type TweenSpanFixture = {
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
  * @param options.as3SourcePath AS3 source path.
+ * @param options.documentType Animate document type (`htmlcanvas` for Canvas; absent reads as AS3).
  * @param options.bakedFirstFrames Graphic firstFrame values returned by Animate after conversion.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
@@ -129,6 +130,7 @@ export async function runExportLottieJsfl(options: {
     copyDir?: string;
     docClass?: string;
     as3SourcePath?: string;
+    documentType?: string;
     bakedFirstFrames?: number[];
     symbols?: {
         name: string;
@@ -638,6 +640,7 @@ export async function runExportLottieJsfl(options: {
         pathURI: options.pathURI ?? "file:///movie.fla",
         docClass: options.docClass,
         as3SourcePath: options.as3SourcePath,
+        type: options.documentType,
         name: "movie.fla",
         frameRate: 24,
         width: 100,

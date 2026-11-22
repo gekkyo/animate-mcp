@@ -57,7 +57,7 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
         /** Creates a MovieClip whose frames show distinct colors at distinct offsets.
          * @param name Library item name.
          * @param count Frame count.
-         * @param extra Optional script frame, script source, label frame and palette offset.
+         * @param extra Optional script frame and source, a second script frame and source, label frame and palette offset.
          * @returns Union of the drawn frames' bounds.
          */
         function makeColoredClip(name, count, extra) {
@@ -66,13 +66,15 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
             doc.library.editItem(name);
             var inner = doc.getTimeline();
             var bounds = drawFrames(name, inner, count, extra.paletteShift || 0);
-            if (extra.scriptFrame >= 0) {
-                var scriptKey = inner.layers[0].frames[extra.scriptFrame];
-                if (!scriptKey || scriptKey.startFrame !== extra.scriptFrame) {
-                    throw new Error(name + " script frame is not a keyframe");
+            var scriptSlots = [[extra.scriptFrame, extra.script], [extra.script2Frame, extra.script2]];
+            for (var slot = 0; slot < scriptSlots.length; slot++) {
+                if (!(scriptSlots[slot][0] >= 0)) continue;
+                var scriptKey = inner.layers[0].frames[scriptSlots[slot][0]];
+                if (!scriptKey || scriptKey.startFrame !== scriptSlots[slot][0]) {
+                    throw new Error(name + " script frame " + scriptSlots[slot][0] + " is not a keyframe");
                 }
-                scriptKey.actionScript = extra.script;
-                if (scriptKey.actionScript !== extra.script) throw new Error(name + " script readback differs");
+                scriptKey.actionScript = scriptSlots[slot][1];
+                if (scriptKey.actionScript !== scriptSlots[slot][1]) throw new Error(name + " script readback differs");
             }
             if (extra.labelFrame >= 0) {
                 // A goto script needs a frame label the published movie also publishes.
@@ -419,7 +421,11 @@ async function capturePublishedFrames(
             await writeFile(framePath, Buffer.from(dataUrl.split(",")[1], "base64"));
             framePaths.push(framePath);
         }
-        return { framePaths, size };
+        const scriptLogs = await page.evaluate(() => ({
+            order: globalThis.__order || [],
+            mirrorReached: globalThis.__mirrorReached || 0,
+        }));
+        return { framePaths, size, scriptLogs };
     } finally {
         await browser?.close();
     }
@@ -474,8 +480,22 @@ ${COLORED_CLIP_JS}
             makeColoredClip("edge_mc_bare", 3, {scriptFrame: 1, script: "stop();"});
             // A goto followed by stop(): the Canvas runtime's stop() only sets its paused flag, so the
             // published movie stops on the goto target while the export follows the AIR-measured goto
-            // state. The Canvas source reading is not a live script-order measurement.
-            makeColoredClip("edge_mc_goto", 3, {scriptFrame: 0, script: "this.gotoAndPlay(2); this.stop();"});
+            // state. The probe clips below measure the Canvas script order live.
+            makeColoredClip("edge_mc_goto", 3, {scriptFrame: 0, script: "this.gotoAndPlay(1); this.stop();"});
+            // Off-canvas script probes: the published movie logs to window, so the order of a goto's target
+            // script and the play state after gotoAndStop(n); play() are read without any drawing.
+            makeColoredClip("edge_mc_order", 3, {
+                scriptFrame: 0,
+                script: '(window.__order = window.__order || []).push("S1"); this.gotoAndPlay(1); window.__order.push("S2");',
+                script2Frame: 1,
+                script2: 'window.__order.push("T");'
+            });
+            makeColoredClip("edge_mc_mirror", 3, {
+                scriptFrame: 0,
+                script: "this.gotoAndStop(1); this.play();",
+                script2Frame: 2,
+                script2: "window.__mirrorReached = (window.__mirrorReached || 0) + 1;"
+            });
             // A mask layer over the clip: the exporter omits mask/masked layers, so this measures that
             // known limitation against the published movie instead of leaving it unverified.
             if (!doc.library.addNewItem("graphic", "edge_nest_mask")) throw new Error("Could not create edge_nest_mask");
@@ -769,6 +789,8 @@ ${COLORED_CLIP_JS}
             if (gotoProbe.element.libraryItem.timeline.frameCount !== 3) {
                 throw new Error("edge_mc_goto placement readback differs");
             }
+            placeProbe("edge_mc_order", "edge_mc_order_layer", 1500);
+            placeProbe("edge_mc_mirror", "edge_mc_mirror_layer", 1560);
             // A clip with a bare stop() keeps looping in the published Canvas movie.
             var bareProbe = placeProbe("edge_mc_bare", "edge_mc_bare_layer", 840);
             if (bareProbe.element.libraryItem.timeline.layers[0].frames[1].actionScript !== "stop();" ||
@@ -1214,14 +1236,25 @@ export async function runMovieClipEdgeComparison(options) {
     }
     // A frame script's gotoAndPlay followed by stop(): the Canvas runtime's stop() only sets its paused
     // flag, so the published movie stops on the goto target, while the export follows the AIR-measured
-    // rule that a goto's play state wins and keeps alternating. The Canvas order is read from the
-    // bundled CreateJS source, not measured, so only the visible difference is asserted here.
+    // rule that a goto's play state wins and keeps alternating. The script order itself is asserted
+    // from the published window log below.
+    // Measured in the published movie: the target's script runs inside the goto (S1,T,S2), and
+    // gotoAndStop(1); play() keeps playing (frame 2 reached). AIR runs the target last and stays stopped.
+    assert.deepEqual(
+        capture.scriptLogs.order.slice(0, 3),
+        ["S1", "T", "S2"],
+        "the published goto must run the target script before the remaining source statements",
+    );
+    assert.ok(capture.scriptLogs.mirrorReached > 0, "the published gotoAndStop(1); play() must keep playing");
     const gotoPublished = bands.goto.published[0].cx;
     const gotoFirst = bands.goto.lottie[0].cx;
     assert.ok(
         bands.goto.published.every(({ area }) => area > 100),
         "Animate shows the goto-then-stop clip on every compared frame",
     );
+    // A Canvas numeric goto is the zero-based inner index, so `gotoAndPlay(1)` lands on the same inner
+    // frame in the published movie and the export (the first exported frame).
+    sameCenter(gotoFirst, gotoPublished, "the numeric goto target must match the published inner frame");
     for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
         sameCenter(
             bands.goto.published[frame].cx,
@@ -1235,8 +1268,21 @@ export async function runMovieClipEdgeComparison(options) {
         );
     }
     assert.ok(
-        !exported.diagnostics.some(({ kind }) => kind === "frame-script"),
-        "the goto-then-stop script exports without a frame-script fallback",
+        // The two window-logging probe clips use statements the simulator does not interpret.
+        !exported.diagnostics.some(
+            ({ kind, layer }) =>
+                kind === "frame-script" &&
+                !String(layer).startsWith("edge_mc_order") &&
+                !String(layer).startsWith("edge_mc_mirror"),
+        ),
+        `the goto-then-stop script exports without a frame-script fallback: ${JSON.stringify(exported.diagnostics)}`,
+    );
+    assert.ok(
+        // Guards the exclusion above: the window-logging probe must really fall back, not be silently skipped.
+        exported.diagnostics.some(
+            ({ kind, layer }) => kind === "frame-script" && String(layer).startsWith("edge_mc_order"),
+        ),
+        `the window-logging order probe reports a frame-script fallback: ${JSON.stringify(exported.diagnostics)}`,
     );
     // A mask ancestor: Animate's published movie renders the clipped clip, while the export omits every
     // mask/masked layer with a `mask` diagnostic (a documented limitation, measured here).
