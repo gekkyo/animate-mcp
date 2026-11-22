@@ -14,11 +14,157 @@ export const MOVIECLIP_FRAME_RATE = 24;
 export const MOVIECLIP_WIDTH = 550;
 export const MOVIECLIP_HEIGHT = 400;
 
-// The edges fixture carries one extra band for an animated ancestor, so it is taller than the main one.
-const EDGE_HEIGHT = 480;
+// The edges fixture stacks one live probe band per case above the main fixture's frame, so its stage is
+// taller; the bands themselves are listed where they are measured.
+const EDGE_HEIGHT = 1020;
 
 const CREATEJS_DEFAULT_PATH =
     "/Applications/Adobe Animate 2027/Adobe Animate 2027.app/Contents/Common/Configuration/Publish/Canvas/libs/1.0.0/createjs.min.js";
+
+// Palette clip builders shared by both fixtures: every drawn frame is read back for stroke and bounds,
+// so a clip's inner frame is readable from a pixel and a fixture never trusts the write alone.
+const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle per frame and reads each frame back.
+         * @param name Library item name for failure messages.
+         * @param inner Symbol timeline.
+         * @param count Frame count.
+         * @param paletteShift Palette offset for the first frame.
+         * @returns Union of the drawn frames' bounds.
+         */
+        function drawFrames(name, inner, count, paletteShift) {
+            var union = null;
+            for (var key = 1; key < count; key++) { inner.currentLayer = 0; inner.insertKeyframe(key); }
+            for (var frame = 0; frame < count; frame++) {
+                inner.currentFrame = frame;
+                fill.color = palette[(frame + paletteShift) % palette.length];
+                doc.setCustomFill(fill);
+                doc.addNewRectangle({left: frame * 20, top: 0, right: frame * 20 + 20, bottom: 20}, 0, false, true);
+                var drawn = inner.layers[0].frames[frame].elements[0];
+                assertNoStroke(name + " frame " + frame, drawn);
+                var frameBounds = shapeBounds(name + " frame " + frame, drawn);
+                if (!union) {
+                    union = {left: frameBounds.left, top: frameBounds.top, right: frameBounds.right,
+                        bottom: frameBounds.bottom};
+                } else {
+                    if (frameBounds.left < union.left) union.left = frameBounds.left;
+                    if (frameBounds.top < union.top) union.top = frameBounds.top;
+                    if (frameBounds.right > union.right) union.right = frameBounds.right;
+                    if (frameBounds.bottom > union.bottom) union.bottom = frameBounds.bottom;
+                }
+            }
+            if (inner.frameCount !== count) throw new Error(name + " timeline is " + inner.frameCount + " frames");
+            return union;
+        }
+        /** Creates a MovieClip whose frames show distinct colors at distinct offsets.
+         * @param name Library item name.
+         * @param count Frame count.
+         * @param extra Optional script frame, script source, label frame and palette offset.
+         * @returns Union of the drawn frames' bounds.
+         */
+        function makeColoredClip(name, count, extra) {
+            extra = extra || {};
+            if (!doc.library.addNewItem("movie clip", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var inner = doc.getTimeline();
+            var bounds = drawFrames(name, inner, count, extra.paletteShift || 0);
+            if (extra.scriptFrame >= 0) {
+                var scriptKey = inner.layers[0].frames[extra.scriptFrame];
+                if (!scriptKey || scriptKey.startFrame !== extra.scriptFrame) {
+                    throw new Error(name + " script frame is not a keyframe");
+                }
+                scriptKey.actionScript = extra.script;
+                if (scriptKey.actionScript !== extra.script) throw new Error(name + " script readback differs");
+            }
+            if (extra.labelFrame >= 0) {
+                // A goto script needs a frame label the published movie also publishes.
+                var labelKey = inner.layers[0].frames[extra.labelFrame];
+                if (!labelKey || labelKey.startFrame !== extra.labelFrame) {
+                    throw new Error(name + " label frame is not a keyframe");
+                }
+                labelKey.name = "mid";
+                if (labelKey.name !== "mid" || labelKey.labelType !== "name") {
+                    throw new Error(name + " label readback differs: " + labelKey.name + "/" + labelKey.labelType);
+                }
+            }
+            doc.exitEditMode();
+            return bounds;
+        }
+        /** Creates a Graphic whose frames show distinct colors at distinct offsets.
+         * @param name Library item name.
+         * @param count Frame count.
+         * @returns Union of the drawn frames' bounds.
+         */
+        function makeColoredGraphic(name, count) {
+            if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var bounds = drawFrames(name, doc.getTimeline(), count, 0);
+            doc.exitEditMode();
+            return bounds;
+        }
+`;
+
+// Half-edge walk shared by both fixtures: the stroke readback and the drawn-bounds checks use one
+// traversal, so a fixture never proves one of them with its own copy of the walk.
+const CONTOUR_HELPERS_JS = `        /** Visits every half-edge of one element's contours.
+         * @param element Drawn shape element.
+         * @param label Failure label.
+         * @param visit Called with each half-edge.
+         * @returns Nothing.
+         */
+        function walkContours(element, label, visit) {
+            var rawShape = element && (element.contours ? element : element.shape);
+            if (!rawShape) throw new Error(label + " drew no shape");
+            for (var contourIndex = 0; contourIndex < rawShape.contours.length; contourIndex++) {
+                var edge = rawShape.contours[contourIndex].getHalfEdge();
+                var firstId = edge && edge.id;
+                for (var step = 0; edge && step < 128; step++) {
+                    visit(edge);
+                    edge = edge.getNext();
+                    if (edge && String(edge.id) === String(firstId)) break;
+                }
+            }
+        }
+        /** Asserts every edge of one element carries no stroke.
+         * @param label Failure label.
+         * @param element Drawn shape element.
+         * @returns Nothing.
+         */
+        function assertNoStroke(label, element) {
+            walkContours(element, label, function (edge) {
+                var stroke = edge.getEdge().stroke;
+                if (stroke && stroke.style !== "noStroke") throw new Error(label + " has a stroke: " + stroke.style);
+            });
+        }
+        /** Tells whether two rects agree within a tolerance.
+         * @param left First rect.
+         * @param right Second rect.
+         * @param tolerance Allowed absolute difference per edge.
+         * @returns True when every edge matches.
+         */
+        function sameRect(left, right, tolerance) {
+            return Math.abs(left.left - right.left) <= tolerance && Math.abs(left.top - right.top) <= tolerance &&
+                Math.abs(left.right - right.right) <= tolerance && Math.abs(left.bottom - right.bottom) <= tolerance;
+        }
+        /** Reads one element's drawn bounds in symbol coordinates.
+         * @param label Failure label.
+         * @param element Drawn shape element.
+         * @returns Bounds with left, top, right and bottom.
+         */
+        function shapeBounds(label, element) {
+            var bounds = null;
+            walkContours(element, label, function (edge) {
+                var vertex = edge.getVertex();
+                if (!bounds) {
+                    bounds = {left: vertex.x, top: vertex.y, right: vertex.x, bottom: vertex.y};
+                } else {
+                    if (vertex.x < bounds.left) bounds.left = vertex.x;
+                    if (vertex.y < bounds.top) bounds.top = vertex.y;
+                    if (vertex.x > bounds.right) bounds.right = vertex.x;
+                    if (vertex.y > bounds.bottom) bounds.bottom = vertex.y;
+                }
+            });
+            return bounds;
+        }
+`;
 
 /**
  * Reads the createjs bundle that the published HTML template requests from code.createjs.com.
@@ -54,93 +200,8 @@ async function createMovieClipFixture(runValue, pathURI) {
             doc.setCustomFill(fill);
             doc.setCustomStroke(stroke);
             var palette = ["#FF0000", "#00AA00", "#0000FF", "#FF00FF", "#008080"];
-        /** Draws one distinct-colored rectangle per frame, so the inner frame is readable from a pixel.
-         * @param inner Symbol timeline.
-         * @param count Frame count.
-         * @param paletteShift Palette offset for the first frame.
-         * @returns Nothing.
-         */
-        function drawFrames(inner, count, paletteShift) {
-            for (var key = 1; key < count; key++) { inner.currentLayer = 0; inner.insertKeyframe(key); }
-            for (var frame = 0; frame < count; frame++) {
-                inner.currentFrame = frame;
-                fill.color = palette[(frame + paletteShift) % palette.length];
-                doc.setCustomFill(fill);
-                doc.addNewRectangle({left: frame * 20, top: 0, right: frame * 20 + 20, bottom: 20}, 0, false, true);
-            }
-        }
-        /** Asserts the frames just drawn hold unstroked rectangles on the item's first frame.
-         * @param name Library item name for the failure message.
-         * @param inner Symbol timeline.
-         * @returns Nothing.
-         */
-        function assertUnstroked(name, inner) {
-            // The fixture depends on unstroked rectangles, so read the drawn edges back. A toolbar
-            // noStroke readback is not a reliable check here (the drawn edge is, see lottie-fixtures).
-            var drawn = inner.layers[0].frames[0] && inner.layers[0].frames[0].elements;
-            var drawnShape = drawn && drawn[0] && (drawn[0].contours ? drawn[0] : drawn[0].shape);
-            if (!drawnShape) throw new Error(name + " drew no shape");
-            for (var contourIndex = 0; contourIndex < drawnShape.contours.length; contourIndex++) {
-                var drawnEdge = drawnShape.contours[contourIndex].getHalfEdge(), firstEdgeId = drawnEdge && drawnEdge.id;
-                for (var edgeStep = 0; drawnEdge && edgeStep < 128; edgeStep++) {
-                    var drawnStroke = drawnEdge.getEdge().stroke;
-                    if (drawnStroke && drawnStroke.style !== "noStroke") {
-                        throw new Error(name + " rectangle has a stroke: " + drawnStroke.style);
-                    }
-                    drawnEdge = drawnEdge.getNext();
-                    if (drawnEdge && String(drawnEdge.id) === String(firstEdgeId)) break;
-                }
-            }
-        }
-        /** Creates a MovieClip whose frames show distinct colors at distinct offsets.
-         * @param name Library item name.
-         * @param count Frame count.
-         * @param extra Optional script frame, script source, label frame and palette offset.
-         * @returns Nothing.
-         */
-        function makeClip(name, count, extra) {
-            extra = extra || {};
-            if (!doc.library.addNewItem("movie clip", name)) throw new Error("Could not create " + name);
-            doc.library.editItem(name);
-            var inner = doc.getTimeline();
-            drawFrames(inner, count, extra.paletteShift || 0);
-            assertUnstroked(name, inner);
-            if (inner.frameCount !== count) throw new Error(name + " timeline is " + inner.frameCount + " frames");
-            if (extra.scriptFrame >= 0) {
-                var scriptKey = inner.layers[0].frames[extra.scriptFrame];
-                if (!scriptKey || scriptKey.startFrame !== extra.scriptFrame) {
-                    throw new Error(name + " script frame is not a keyframe");
-                }
-                scriptKey.actionScript = extra.script;
-                if (scriptKey.actionScript !== extra.script) throw new Error(name + " script readback differs");
-            }
-            if (extra.labelFrame >= 0) {
-                // A goto script needs a frame label the published movie also publishes.
-                var labelKey = inner.layers[0].frames[extra.labelFrame];
-                if (!labelKey || labelKey.startFrame !== extra.labelFrame) {
-                    throw new Error(name + " label frame is not a keyframe");
-                }
-                labelKey.name = "mid";
-                if (labelKey.name !== "mid" || labelKey.labelType !== "name") {
-                    throw new Error(name + " label readback differs: " + labelKey.name + "/" + labelKey.labelType);
-                }
-            }
-            doc.exitEditMode();
-        }
-        /** Creates a Graphic whose frames show distinct colors at distinct offsets.
-         * @param name Library item name.
-         * @param count Frame count.
-         * @returns Nothing.
-         */
-        function makeGraphic(name, count) {
-            if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
-            doc.library.editItem(name);
-            var inner = doc.getTimeline();
-            drawFrames(inner, count, 0);
-            assertUnstroked(name, inner);
-            if (inner.frameCount !== count) throw new Error(name + " timeline is " + inner.frameCount + " frames");
-            doc.exitEditMode();
-        }
+${CONTOUR_HELPERS_JS}
+${COLORED_CLIP_JS}
         /** Places one instance and holds it through the exported stage range.
          * @param name Library item name.
          * @param layerName Stage layer name.
@@ -162,27 +223,28 @@ async function createMovieClipFixture(runValue, pathURI) {
             timeline.currentFrame = startFrame;
             if (!doc.library.addItemToDocument({x: x, y: y}, name)) throw new Error("Could not place " + name);
         }
-        /** Finds a stage layer by name: a layer added above the current layer shifts earlier indices.
-         * @param layerName Stage layer name.
+        /** Finds a layer by name: a layer added above the current layer shifts earlier indices.
+         * @param layerName Layer name.
+         * @param targetTimeline Timeline to search, defaulting to the active document's.
          * @returns The layer's index, or -1.
          */
-        function stageLayerIndex(layerName) {
-            var current = doc.getTimeline();
+        function stageLayerIndex(layerName, targetTimeline) {
+            var current = targetTimeline || doc.getTimeline();
             for (var index = 0; index < current.layers.length; index++) {
                 if (current.layers[index].name === layerName) return index;
             }
             return -1;
         }
-        makeClip("mc_loop", 3);
-        makeClip("mc_stop", 5, {scriptFrame: 2, script: "this.stop();"});
-        makeClip("mc_one", 1);
+        makeColoredClip("mc_loop", 3);
+        makeColoredClip("mc_stop", 5, {scriptFrame: 2, script: "this.stop();"});
+        makeColoredClip("mc_one", 1);
         // A blue one-frame clip that overlaps mc_one on a higher layer: z-order between instance rows.
-        makeClip("mc_blue", 1, {paletteShift: 2});
+        makeColoredClip("mc_blue", 1, {paletteShift: 2});
         // Label jumps: the published movie resolves the label, so the exported playhead must too.
-        makeClip("mc_goto_play", 5, {scriptFrame: 0, script: 'this.gotoAndPlay("mid");', labelFrame: 3});
-        makeClip("mc_goto_stop", 5, {scriptFrame: 0, script: 'this.gotoAndStop("mid");', labelFrame: 3});
+        makeColoredClip("mc_goto_play", 5, {scriptFrame: 0, script: 'this.gotoAndPlay("mid");', labelFrame: 3});
+        makeColoredClip("mc_goto_stop", 5, {scriptFrame: 0, script: 'this.gotoAndStop("mid");', labelFrame: 3});
         // A partially exposed three-frame Graphic: stage frames 8-11 play inner 0,1,2 and wrap to 0.
-        makeGraphic("g_wrap", 3);
+        makeColoredGraphic("g_wrap", 3);
         place("mc_loop", "mc_layer_a", 60, 60, 0);
         place("mc_loop", "mc_layer_b", 120, 60, 0);
         place("mc_stop", "mc_layer_stop", 260, 60, 0);
@@ -368,7 +430,7 @@ async function capturePublishedFrames(
  * a one-frame Graphic, and a clip re-created on a keyframe after a blank keyframe (no visible gap).
  * @param runValue Runs fixture JSFL and returns its result.
  * @param pathURI Exact disposable document URI.
- * @returns Tab-delimited readback of the authored frame and firstFrame values.
+ * @returns One tagged readback line per fixture fact (frame counts, scripts, loop modes, drawn rects).
  */
 async function createMovieClipEdgeFixture(runValue, pathURI) {
     const code = `(function () {
@@ -387,17 +449,69 @@ async function createMovieClipEdgeFixture(runValue, pathURI) {
             doc.setCustomFill(fill);
             doc.setCustomStroke(stroke);
             var palette = ["#FF0000", "#00AA00", "#0000FF", "#FF00FF", "#008080"];
-            if (!doc.library.addNewItem("movie clip", "edge_mc")) throw new Error("Could not create edge_mc");
-            doc.library.editItem("edge_mc");
-            var inner = doc.getTimeline();
-            for (var key = 1; key < 5; key++) { inner.currentLayer = 0; inner.insertKeyframe(key); }
-            for (var frame = 0; frame < 5; frame++) {
-                inner.currentFrame = frame;
-                fill.color = palette[frame % palette.length];
-                doc.setCustomFill(fill);
-                doc.addNewRectangle({left: frame * 20, top: 0, right: frame * 20 + 20, bottom: 20}, 0, false, true);
+${CONTOUR_HELPERS_JS}
+            /** Finds a layer by name: a layer added above the current layer shifts earlier indices.
+             * @param layerName Layer name.
+             * @param targetTimeline Timeline to search, defaulting to the active document's.
+             * @returns The layer's index, or -1.
+             */
+            function stageLayerIndex(layerName, targetTimeline) {
+                var current = targetTimeline || doc.getTimeline();
+                for (var index = 0; index < current.layers.length; index++) {
+                    if (current.layers[index].name === layerName) return index;
+                }
+                return -1;
             }
-            if (inner.frameCount !== 5) throw new Error("edge_mc timeline is " + inner.frameCount + " frames");
+${COLORED_CLIP_JS}
+            // A five-frame clip for most probes; its drawn frames span 0..100 x 0..20.
+            var edgeClipBounds = makeColoredClip("edge_mc", 5);
+            if (!sameRect(edgeClipBounds, {left: 0, top: 0, right: 100, bottom: 20}, 0.01)) {
+                throw new Error("edge_mc drawn bounds differ: " + JSON.stringify(edgeClipBounds));
+            }
+            // A seven-frame clip: probes playback past five inner frames under the published capture.
+            makeColoredClip("edge_mc_long", 7);
+            // A clip whose bare stop() publishes as window.stop: the Canvas movie keeps looping.
+            makeColoredClip("edge_mc_bare", 3, {scriptFrame: 1, script: "stop();"});
+            // A goto followed by stop(): the Canvas runtime's stop() only sets its paused flag, so the
+            // published movie stops on the goto target while the export follows the AIR-measured goto
+            // state. The Canvas source reading is not a live script-order measurement.
+            makeColoredClip("edge_mc_goto", 3, {scriptFrame: 0, script: "this.gotoAndPlay(2); this.stop();"});
+            // A mask layer over the clip: the exporter omits mask/masked layers, so this measures that
+            // known limitation against the published movie instead of leaving it unverified.
+            if (!doc.library.addNewItem("graphic", "edge_nest_mask")) throw new Error("Could not create edge_nest_mask");
+            doc.library.editItem("edge_nest_mask");
+            var maskTimeline = doc.getTimeline();
+            maskTimeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 30, y: 10}, "edge_mc")) {
+                throw new Error("Could not nest edge_mc in edge_nest_mask");
+            }
+            var maskClip = maskTimeline.layers[0].frames[0].elements[0];
+            var maskRect = {
+                left: maskClip.x,
+                top: maskClip.y,
+                right: maskClip.x + 20,
+                bottom: maskClip.y + 20
+            };
+            var maskLayer = maskTimeline.addNewLayer("mask", "mask", true);
+            maskTimeline.currentLayer = maskLayer;
+            maskTimeline.currentFrame = 0;
+            fill.color = "#000000";
+            doc.setCustomFill(fill);
+            doc.addNewRectangle(maskRect, 0, false, true);
+            var maskElement = maskTimeline.layers[maskLayer].frames[0].elements[0];
+            assertNoStroke("mask rect", maskElement);
+            var maskBounds = shapeBounds("mask rect", maskElement);
+            if (!sameRect(maskBounds, maskRect, 0.01)) {
+                throw new Error("mask rect bounds differ: " + JSON.stringify(maskBounds));
+            }
+            // The mask layer is inserted above the clip layer, which moves down one index. JSFL does not
+            // mark the layer below as masked, so set and read that type back here.
+            var maskedLayer = maskLayer === 0 ? 1 : 0;
+            maskTimeline.layers[maskedLayer].layerType = "masked";
+            var maskTypes = [maskTimeline.layers[maskLayer].layerType, maskTimeline.layers[maskedLayer].layerType];
+            if (maskTypes[0] !== "mask" || maskTypes[1] !== "masked") {
+                throw new Error("mask layer readback differs: " + maskTypes.join("/"));
+            }
             doc.exitEditMode();
             // A one-frame Graphic holding the clip: an enclosing definition's own frames are what a
             // fold can bake, so this is the case a published movie advances and a static precomp cannot.
@@ -457,18 +571,78 @@ async function createMovieClipEdgeFixture(runValue, pathURI) {
             }
             var animFrameCount = animTimeline.frameCount;
             doc.exitEditMode();
-            var timeline = doc.getTimeline();
-            /** Finds a stage layer by name: a layer added above the current layer shifts earlier indices.
-             * @param layerName Stage layer name.
-             * @returns The layer's index, or -1.
+            // A one-frame overlay shape under/over the clip, so a z-order probe can tell which one wins.
+            /** Creates a one-frame Graphic with the clip and a same-size overlay layer in front or behind.
+             * @param name Library item name.
+             * @param clipInFront Whether the clip sits on the front layer.
+             * @returns Union of the overlay rect and the clip's transform point.
              */
-            function stageLayerIndex(layerName) {
-                var current = doc.getTimeline();
-                for (var index = 0; index < current.layers.length; index++) {
-                    if (current.layers[index].name === layerName) return index;
+            function makeZOrderGraphic(name, clipInFront) {
+                if (!doc.library.addNewItem("graphic", name)) throw new Error("Could not create " + name);
+                doc.library.editItem(name);
+                var zTimeline = doc.getTimeline();
+                zTimeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x: 30, y: 10}, "edge_mc")) {
+                    throw new Error("Could not nest edge_mc in " + name);
                 }
-                return -1;
+                var clipInstance = zTimeline.layers[0].frames[0].elements[0];
+                if (!clipInstance || clipInstance.libraryItem.name !== "edge_mc") {
+                    throw new Error(name + " clip placement readback differs");
+                }
+                // Cover exactly the clip's drawn extent, read from its definition and transform point.
+                var clipX = clipInstance.x, clipY = clipInstance.y;
+                var overlayRect = {
+                    left: clipX + edgeClipBounds.left,
+                    top: clipY + edgeClipBounds.top,
+                    right: clipX + edgeClipBounds.right,
+                    bottom: clipY + edgeClipBounds.bottom
+                };
+                zTimeline.addNewLayer("overlay", "normal", clipInFront ? false : true);
+                zTimeline.currentLayer = stageLayerIndex("overlay", zTimeline);
+                zTimeline.currentFrame = 0;
+                fill.color = "#404040";
+                doc.setCustomFill(fill);
+                doc.addNewRectangle(overlayRect, 0, false, true);
+                var overlayElement = zTimeline.layers[zTimeline.currentLayer].frames[0].elements[0];
+                assertNoStroke(name + " overlay", overlayElement);
+                var overlayBounds = shapeBounds(name + " overlay", overlayElement);
+                if (!sameRect(overlayBounds, overlayRect, 0.01)) {
+                    throw new Error(name + " overlay bounds differ: " + JSON.stringify(overlayBounds));
+                }
+                if (zTimeline.frameCount !== 1 || zTimeline.layers.length !== 2) {
+                    throw new Error(name + " must be one frame with two layers: " + zTimeline.frameCount +
+                        "/" + zTimeline.layers.length);
+                }
+                doc.exitEditMode();
+                return {clipX: clipX, clipY: clipY, rect: overlayBounds};
             }
+            var zFront = makeZOrderGraphic("edge_z_front", true);
+            var zBack = makeZOrderGraphic("edge_z_back", false);
+            // A three-frame Graphic holding the clip on every frame, so a play-once ancestor can stop on
+            // its last frame while the clip is still visible.
+            if (!doc.library.addNewItem("graphic", "edge_nest_once")) {
+                throw new Error("Could not create edge_nest_once");
+            }
+            doc.library.editItem("edge_nest_once");
+            var onceTimeline = doc.getTimeline();
+            if (!doc.library.addItemToDocument({x: 30, y: 10}, "edge_mc")) {
+                throw new Error("Could not nest edge_mc in edge_nest_once");
+            }
+            for (var onceKey = 1; onceKey < 3; onceKey++) {
+                onceTimeline.currentFrame = onceKey;
+                onceTimeline.insertKeyframe(onceKey);
+            }
+            var onceFrames = [];
+            for (var onceFrame = 0; onceFrame < 3; onceFrame++) {
+                var onceElement = onceTimeline.layers[0].frames[onceFrame];
+                onceFrames.push(onceElement.startFrame + ":" +
+                    (onceElement.elements.length ? onceElement.elements[0].libraryItem.name : "empty"));
+            }
+            if (onceTimeline.frameCount !== 3 || onceFrames.join(",") !== "0:edge_mc,1:edge_mc,2:edge_mc") {
+                throw new Error("edge_nest_once readback differs: " + onceFrames.join(","));
+            }
+            doc.exitEditMode();
+            var timeline = doc.getTimeline();
             var nestLayer = timeline.addNewLayer("edge_nest_layer", "normal", true);
             timeline.currentLayer = nestLayer;
             var nestFrames = timeline.layers[nestLayer].frames.length;
@@ -521,6 +695,85 @@ async function createMovieClipEdgeFixture(runValue, pathURI) {
             if (!animPlaced || animPlaced.libraryItem.name !== "edge_anim" ||
                 animPlaced.libraryItem.timeline.frameCount !== 3) {
                 throw new Error("edge_anim placement readback differs");
+            }
+            // Z-order probes: the same overlay with the clip in front and behind it.
+            /** Places one probe Graphic on its own layer and holds it through the range.
+             * @param itemName Library item name.
+             * @param layerName Stage layer name.
+             * @param y Stage y of the symbol center.
+             * @returns The placed instance at frame 0.
+             */
+            function placeProbe(itemName, layerName, y) {
+                timeline = doc.getTimeline();
+                var probeLayer = timeline.addNewLayer(layerName, "normal", true);
+                timeline.currentLayer = probeLayer;
+                var probeFrames = timeline.layers[probeLayer].frames.length;
+                if (probeFrames < ${MOVIECLIP_FRAME_COUNT}) {
+                    timeline.insertFrames(${MOVIECLIP_FRAME_COUNT} - probeFrames, false, 0);
+                }
+                timeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x: 80, y: y}, itemName)) {
+                    throw new Error("Could not place " + itemName);
+                }
+                var probeIndex = stageLayerIndex(layerName);
+                var placed = timeline.layers[probeIndex].frames[0].elements[0];
+                if (!placed || placed.libraryItem.name !== itemName) {
+                    throw new Error(itemName + " placement readback differs");
+                }
+                return { index: probeIndex, element: placed };
+            }
+            var zFrontProbe = placeProbe("edge_z_front", "edge_z_front_layer", 480);
+            var zBackProbe = placeProbe("edge_z_back", "edge_z_back_layer", 540);
+            // Both items must place the clip at the same origin and draw the same overlay rect.
+            if (Math.abs(zFront.clipX - zBack.clipX) > 0.5 || Math.abs(zFront.clipY - zBack.clipY) > 0.5 ||
+                !sameRect(zFront.rect, zBack.rect, 0.01)) {
+                throw new Error("z-order overlay readback differs: " + JSON.stringify(zFront) + "/" +
+                    JSON.stringify(zBack));
+            }
+            var singleProbe = placeProbe("edge_nest", "edge_nest_single_layer", 600);
+            singleProbe.element.loop = "single frame";
+            if (singleProbe.element.loop !== "single frame") {
+                throw new Error("single-frame loop readback differs: " + singleProbe.element.loop);
+            }
+            var onceProbe = placeProbe("edge_nest_once", "edge_nest_once_layer", 660);
+            onceProbe.element.loop = "play once";
+            if (onceProbe.element.loop !== "play once" || onceProbe.element.libraryItem.timeline.frameCount !== 3) {
+                throw new Error("play-once loop readback differs: " + onceProbe.element.loop + "/" +
+                    (onceProbe.element.libraryItem.timeline && onceProbe.element.libraryItem.timeline.frameCount));
+            }
+            // The clip sits under a mask layer, which the export omits with a mask diagnostic.
+            var maskProbe = placeProbe("edge_nest_mask", "edge_nest_mask_layer", 900);
+            if (maskProbe.element.libraryItem.timeline.layers[0].layerType !== "mask") {
+                throw new Error("mask probe placement readback differs");
+            }
+            // The seven-frame clip advances and wraps past five inner frames in the published capture.
+            var longProbe = placeProbe("edge_mc_long", "edge_mc_long_layer", 720);
+            if (longProbe.element.libraryItem.timeline.frameCount !== 7) {
+                throw new Error("edge_mc_long placement readback differs");
+            }
+            // A clip that vanishes at stage frame 4 keeps frames 0-3 and is blank from 4 on.
+            var goneProbe = placeProbe("edge_mc", "edge_mc_gone_layer", 780);
+            timeline.currentLayer = goneProbe.index;
+            timeline.currentFrame = 4;
+            timeline.insertBlankKeyframe(4);
+            timeline.currentFrame = 3;
+            var goneLast = timeline.layers[goneProbe.index].frames[3].elements[0];
+            timeline.currentFrame = 4;
+            var goneBlank = timeline.layers[goneProbe.index].frames[4];
+            if (!goneLast || goneLast.libraryItem.name !== "edge_mc" || !goneBlank || goneBlank.elements.length ||
+                goneBlank.startFrame !== 4) {
+                throw new Error("vanishing clip exposure readback differs");
+            }
+            // The goto-then-stop clip: Canvas stops it, the export's AIR semantics keep the goto playing.
+            var gotoProbe = placeProbe("edge_mc_goto", "edge_mc_goto_layer", 960);
+            if (gotoProbe.element.libraryItem.timeline.frameCount !== 3) {
+                throw new Error("edge_mc_goto placement readback differs");
+            }
+            // A clip with a bare stop() keeps looping in the published Canvas movie.
+            var bareProbe = placeProbe("edge_mc_bare", "edge_mc_bare_layer", 840);
+            if (bareProbe.element.libraryItem.timeline.layers[0].frames[1].actionScript !== "stop();" ||
+                bareProbe.element.libraryItem.timeline.frameCount !== 3) {
+                throw new Error("edge_mc_bare placement readback differs");
             }
             // An ancestor Graphic moved on a stage keyframe: the published clip keeps its playhead through
             // the move, so the hoisted runs must continue it instead of restarting at the new pose.
@@ -600,8 +853,25 @@ async function createMovieClipEdgeFixture(runValue, pathURI) {
             if (stageFrames !== ${MOVIECLIP_FRAME_COUNT}) {
                 throw new Error("MovieClip edges timeline is " + stageFrames + " frames");
             }
-            return [nestTimeline.frameCount, String(oldElement.firstFrame), String(newElement.firstFrame),
-                String(loopNestTimeline.frameCount), String(loopElement.firstFrame), String(animFrameCount)].join("\\t");
+            // Tagged rows: the smoke records them as evidence; each line names the fixture fact it carries.
+            return [
+                "nest\\t" + nestTimeline.frameCount,
+                "recreate\\t" + String(oldElement.firstFrame) + "," + String(newElement.firstFrame),
+                "loopNest\\t" + String(loopNestTimeline.frameCount) + "," + String(loopElement.firstFrame),
+                "anim\\t" + String(animFrameCount),
+                "zfront\\t" + [zFront.clipX, zFront.clipY, zFront.rect.left, zFront.rect.right].join(","),
+                "zback\\t" + [zBack.clipX, zBack.clipY, zBack.rect.left, zBack.rect.right].join(","),
+                "once\\t" + onceFrames.join(","),
+                "singleLoop\\t" + singleProbe.element.loop,
+                "onceLoop\\t" + onceProbe.element.loop,
+                "long\\t" + longProbe.element.libraryItem.timeline.frameCount,
+                "gone\\t3:" + goneLast.libraryItem.name + ",4:" + goneBlank.elements.length,
+                "bare\\t" + bareProbe.element.libraryItem.timeline.frameCount + "," +
+                    bareProbe.element.libraryItem.timeline.layers[0].frames[1].actionScript,
+                "goto\\t" + gotoProbe.element.libraryItem.timeline.frameCount + "," +
+                    gotoProbe.element.libraryItem.timeline.layers[0].frames[0].actionScript,
+                "mask\\t" + maskTypes.join(",") + "," + [maskRect.left, maskRect.top, maskRect.right, maskRect.bottom].join(",")
+            ].join("\\n");
         } finally {
             fill.style = originalFillStyle;
             fill.color = originalFillColor;
@@ -614,7 +884,34 @@ async function createMovieClipEdgeFixture(runValue, pathURI) {
 }
 
 /**
- * Measures one band's dark-ink coverage and centroid, using the darkest channel so red, green and
+ * Measures the mean RGB colour of one rectangular region, composited over white.
+ * @param png Decoded image.
+ * @param region Row band and column bounds.
+ * @param region.top First row.
+ * @param region.bottom Row after the band.
+ * @param region.left First column.
+ * @param region.right Column after the region.
+ * @returns Mean red, green and blue values.
+ */
+function measureRegionColor(png, { top, bottom, left, right }) {
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    let count = 0;
+    for (let y = top; y < bottom; y++) {
+        for (let x = left; x < right; x++) {
+            const offset = (y * png.width + x) * 4;
+            const alpha = png.data[offset + 3] / 255;
+            red += png.data[offset] * alpha + 255 * (1 - alpha);
+            green += png.data[offset + 1] * alpha + 255 * (1 - alpha);
+            blue += png.data[offset + 2] * alpha + 255 * (1 - alpha);
+            count++;
+        }
+    }
+    return { red: red / count, green: green / count, blue: blue / count };
+}
+
+/** Measures one band's dark-ink coverage and centroid, using the darkest channel so red, green and
  * blue frames all read as ink (measureInk in the tween runner weights the red channel only).
  * @param png Decoded image.
  * @param top First row of the band.
@@ -649,7 +946,25 @@ const EDGE_BANDS = {
     loop: { top: 275, bottom: 305 },
     move: { top: 345, bottom: 375 },
     anim: { top: 405, bottom: 435 },
+    // z-order, single-frame and play-once probes: `zf`/`zb` share the geometry, one with the clip in
+    // front of the overlay and one behind it.
+    zf: { top: 465, bottom: 495 },
+    zb: { top: 525, bottom: 555 },
+    single: { top: 585, bottom: 615 },
+    once: { top: 645, bottom: 675 },
+    // A seven-frame clip, a clip that vanishes at stage frame 4, and a clip whose bare stop() is a
+    // Canvas no-op.
+    long: { top: 705, bottom: 735 },
+    gone: { top: 765, bottom: 795 },
+    bare: { top: 825, bottom: 855 },
+    // A clip under a mask layer: the export omits masked content.
+    mask: { top: 885, bottom: 915 },
+    // gotoAndPlay followed by stop(): Canvas stops, the AIR-measured export keeps playing.
+    goto: { top: 945, bottom: 975 },
 };
+
+// The z-order bands' overlay covers this stage region, so a sample there separates the two orders.
+const EDGE_Z_REGION = { left: 30, right: 130 };
 
 // The clip draws one 20 px rectangle per inner frame, so consecutive inner frames shift the centroid.
 const EDGE_INNER_PITCH = 20;
@@ -706,6 +1021,8 @@ export async function runMovieClipEdgeComparison(options) {
         height: EDGE_HEIGHT,
     });
     const bands = Object.fromEntries(Object.keys(EDGE_BANDS).map((name) => [name, { published: [], lottie: [] }]));
+    // The z-order probes need a colour, not a centroid: their overlay covers this region completely.
+    const zColors = { zf: { published: [], lottie: [] }, zb: { published: [], lottie: [] } };
     await withLottiePlayer(animation, browserMetadata.playerBytes, browserMetadata.browserPath, async (page) => {
         for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
             const rendered = await renderLottieFrame(page, frame);
@@ -717,6 +1034,11 @@ export async function runMovieClipEdgeComparison(options) {
             for (const [name, band] of Object.entries(EDGE_BANDS)) {
                 bands[name].published.push(measureBand(expected, band.top, band.bottom));
                 bands[name].lottie.push(measureBand(rendered, band.top, band.bottom));
+            }
+            for (const [name, band] of Object.entries({ zf: EDGE_BANDS.zf, zb: EDGE_BANDS.zb })) {
+                const region = { top: band.top, bottom: band.bottom, ...EDGE_Z_REGION };
+                zColors[name].published.push(measureRegionColor(expected, region));
+                zColors[name].lottie.push(measureRegionColor(rendered, region));
             }
         }
     });
@@ -823,6 +1145,160 @@ export async function runMovieClipEdgeComparison(options) {
             `animated ancestor frame ${frame} must match the published movie`,
         );
     }
+    /** Compares two measured region colours by their largest channel difference.
+     * @param left First colour.
+     * @param right Second colour.
+     * @returns Largest absolute channel difference.
+     */
+    const colorError = (left, right) =>
+        Math.max(Math.abs(left.red - right.red), Math.abs(left.green - right.green), Math.abs(left.blue - right.blue));
+    /** Tells whether a region colour is neutral grey (no hue), within the given tolerance.
+     * @param color Measured colour.
+     * @param tolerance Allowed channel spread.
+     * @returns True when the channels are within the tolerance of each other.
+     */
+    const isNeutral = (color, tolerance) =>
+        Math.max(color.red, color.green, color.blue) - Math.min(color.red, color.green, color.blue) <= tolerance;
+    // Z-order (a): with the clip on the ancestor's front layer it draws above the ancestor's other
+    // content in both renders. With it behind, the export's single row still draws in front: the
+    // published movie keeps the authoring order, so the two differ (measured limitation, below).
+    // 6/255 covers the capture's cross-renderer rounding: the same fixture measures within 1 (run
+    // 03-18-34) and a 3 px boundary tolerance in compareLottieFrames.
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        assert.ok(
+            colorError(zColors.zf.published[frame], zColors.zf.lottie[frame]) <= 6,
+            `clip in front of its ancestor's content must match at frame ${frame}: ` +
+                `${JSON.stringify(zColors.zf.published[frame])} vs ${JSON.stringify(zColors.zf.lottie[frame])}`,
+        );
+        // A palette colour differs by at least 17 per channel in this region; the grey overlay by none.
+        assert.ok(
+            !isNeutral(zColors.zf.published[frame], 4),
+            `clip in front must show the clip's colour at frame ${frame}: ` +
+                JSON.stringify(zColors.zf.published[frame]),
+        );
+        // The #404040 overlay over white keeps every channel within 1, so 3 separates it from a hue.
+        assert.ok(
+            isNeutral(zColors.zb.published[frame], 3),
+            `the published clip authored behind the overlay must be hidden at frame ${frame}: ` +
+                JSON.stringify(zColors.zb.published[frame]),
+        );
+        // The two orders differ by roughly 25 per channel, far above the 3/255 capture noise.
+        assert.ok(
+            colorError(zColors.zb.published[frame], zColors.zb.lottie[frame]) >= 5,
+            `a clip authored behind its ancestor's content still draws in front in the export at frame ` +
+                `${frame} (known limitation): ${JSON.stringify(zColors.zb.published[frame])} vs ` +
+                `${JSON.stringify(zColors.zb.lottie[frame])}`,
+        );
+    }
+    // Playhead origin (b): a single-frame and a play-once ancestor both start the clip at inner frame 0
+    // on its first visible stage frame and keep it advancing while it stays visible. The play-once
+    // ancestor stops on its last frame at stage frame 3, which must not restart the clip.
+    for (const [name, label] of [
+        ["single", "single-frame ancestor"],
+        ["once", "play-once ancestor"],
+    ]) {
+        const origin = bands[name].published[0].cx;
+        assert.ok(spread(bands[name].published, `${name} published`) >= 30, `${label} lets the clip advance`);
+        for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+            sameCenter(
+                bands[name].published[frame].cx,
+                origin + (frame % 5) * EDGE_INNER_PITCH,
+                `${label} frame ${frame} must show inner frame ${frame % 5}`,
+            );
+            sameCenter(
+                bands[name].lottie[frame].cx,
+                bands[name].published[frame].cx,
+                `${label} frame ${frame} must match the published movie`,
+            );
+        }
+    }
+    // A frame script's gotoAndPlay followed by stop(): the Canvas runtime's stop() only sets its paused
+    // flag, so the published movie stops on the goto target, while the export follows the AIR-measured
+    // rule that a goto's play state wins and keeps alternating. The Canvas order is read from the
+    // bundled CreateJS source, not measured, so only the visible difference is asserted here.
+    const gotoPublished = bands.goto.published[0].cx;
+    const gotoFirst = bands.goto.lottie[0].cx;
+    assert.ok(
+        bands.goto.published.every(({ area }) => area > 100),
+        "Animate shows the goto-then-stop clip on every compared frame",
+    );
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.goto.published[frame].cx,
+            gotoPublished,
+            `the published Canvas clip must stay on the goto target at frame ${frame}`,
+        );
+        sameCenter(
+            bands.goto.lottie[frame].cx,
+            gotoFirst + (frame % 2) * EDGE_INNER_PITCH,
+            `the AIR-measured export must alternate two inner frames at frame ${frame}`,
+        );
+    }
+    assert.ok(
+        !exported.diagnostics.some(({ kind }) => kind === "frame-script"),
+        "the goto-then-stop script exports without a frame-script fallback",
+    );
+    // A mask ancestor: Animate's published movie renders the clipped clip, while the export omits every
+    // mask/masked layer with a `mask` diagnostic (a documented limitation, measured here).
+    assert.ok(
+        bands.mask.published.some(({ area }) => area > 100),
+        "Animate renders the masked clip",
+    );
+    assert.ok(
+        bands.mask.lottie.every(({ area }) => area < 1),
+        "the export omits the masked clip",
+    );
+    assert.ok(
+        exported.diagnostics.some(({ kind }) => kind === "mask"),
+        "the export reports the mask diagnostic for the masked layer",
+    );
+    // A seven-frame clip: the published capture advances past five inner frames and wraps at seven, and
+    // the exported remap follows it.
+    const longOrigin = bands.long.published[0].cx;
+    assert.ok(
+        spread(bands.long.published, "long published") >= 100,
+        "the seven-frame clip advances past five inner frames",
+    );
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.long.published[frame].cx,
+            longOrigin + (frame % 7) * EDGE_INNER_PITCH,
+            `seven-frame clip frame ${frame} must show inner frame ${frame % 7}`,
+        );
+        sameCenter(
+            bands.long.lottie[frame].cx,
+            bands.long.published[frame].cx,
+            `seven-frame clip frame ${frame} must match the published movie`,
+        );
+    }
+    // A clip that vanishes at stage frame 4: both stop drawing it there and show nothing afterwards.
+    for (let frame = 0; frame < 4; frame++) {
+        assert.ok(bands.gone.published[frame].area > 100, `Animate shows the vanishing clip at frame ${frame}`);
+        sameCenter(
+            bands.gone.lottie[frame].cx,
+            bands.gone.published[frame].cx,
+            `vanishing clip frame ${frame} must match the published movie`,
+        );
+    }
+    for (let frame = 4; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        assert.ok(bands.gone.published[frame].area < 1, `Animate hides the vanished clip at frame ${frame}`);
+        assert.ok(bands.gone.lottie[frame].area < 1, `the export hides the vanished clip at frame ${frame}`);
+    }
+    // A bare stop(): the Canvas runtime resolves it to window.stop, so the published clip keeps looping
+    // while the export follows Flash semantics and holds on the script frame (known divergence).
+    const bareOrigin = bands.bare.published[0].cx;
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.bare.published[frame].cx,
+            bareOrigin + (frame % 3) * EDGE_INNER_PITCH,
+            `published bare stop frame ${frame} must keep looping`,
+        );
+        sameCenter(
+            bands.bare.lottie[frame].cx,
+            bareOrigin + Math.min(frame, 1) * EDGE_INNER_PITCH,
+            `export bare stop frame ${frame} must hold inner frame 1`,
+        );
+    }
     // A clip inside a three-frame Graphic whose own playhead starts at local frame 2 first appears on
     // the first stage frame where that definition's frame actually holds it (stage frame 5, not the
     // exposure start 4), and each separate appearance restarts at inner frame 0.
@@ -858,7 +1334,16 @@ export async function runMovieClipEdgeComparison(options) {
             },
             move: { firstVisibleStageFrame: 0, movedAtStageFrame: 4, shiftPixels: 100 },
             anim: { ancestorTweenPixels: 60, ancestorFrames: 3 },
+            // Earlier-open probes: a clip past five inner frames, one vanishing mid-range, and one whose
+            // bare stop() the Canvas runtime ignores.
+            long: { innerFrames: 7, wrapsAtStageFrame: 7 },
+            gone: { lastVisibleStageFrame: 3 },
+            bare: { publishedLoops: true, exportHoldsInnerFrame: 1 },
+            goto: { publishedStopsOnGotoTarget: true, exportKeepsAirGotoState: true },
+            mask: { publishedRenders: true, exportOmits: true, diagnostic: "mask" },
         },
+        // Z-order probe readings: the mean region colour with the clip in front and behind.
+        zOrder: zColors,
         bands: Object.fromEntries(
             Object.entries(bands).map(([name, { published: expected, lottie }]) => [
                 name,
