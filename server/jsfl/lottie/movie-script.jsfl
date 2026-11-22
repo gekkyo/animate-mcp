@@ -1,5 +1,11 @@
 /**
  * Simulates a MovieClip playhead from its exposure start through the requested parent frame.
+ * Runtime semantics measured on AIR 51.3.1 (`adl`, docs/animate-quirks.md): a keyframe's statements
+ * run in order, a goto sets the pending frame and its play state (the last goto wins, and a later
+ * stop()/play() in the same script does not override it), the target keyframe's statements then run,
+ * and a goto to the frame already playing does not re-enter it (only the last goto on a keyframe takes
+ * effect, and an intermediate target's script never runs). Goto cycles are detected here, before
+ * playback, so the whole symbol falls back instead of switching modes mid-playhead.
  * @param symbolTimeline MovieClip timeline.
  * @param elapsedFrame Frames since the instance appeared in its parent timeline.
  * @param itemKey Library item key for one-export script parsing cache.
@@ -9,9 +15,46 @@
 function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans) {
     var length = symbolTimeline.frameCount || 1;
     var plan = movieScriptPlans[itemKey];
+    var scripts = null;
+    /**
+     * Applies one keyframe's statements to a playback state. Only the last goto on a keyframe takes
+     * effect (the AIR probe saw the intermediate target's script never run), so a path of more than
+     * one frame per step cannot do better than the depth bound below.
+     * @param frameIndex Zero-based keyframe whose statements run.
+     * @param state Playback position and play flag, updated in place.
+     * @param depth Goto nesting depth, bounded by the symbol length to detect cycles.
+     * @returns True when the depth bound tripped (a goto cycle), so the symbol falls back.
+     */
+    function applyStatements(frameIndex, state, depth) {
+        if (depth > length) return true;
+        var commands = scripts[frameIndex] || [];
+        var target = -1;
+        var targetPlaying = state.playing;
+        for (var commandIndex = 0; commandIndex < commands.length; commandIndex++) {
+            var command = commands[commandIndex];
+            if (command.action === "stop" || command.action === "play") {
+                // The runtime commits a pending goto's play state, so a later stop()/play() here does
+                // not override it; without a goto it applies normally.
+                if (target < 0) state.playing = command.action === "play";
+                continue;
+            }
+            target = command.target;
+            targetPlaying = command.action === "gotoAndPlay";
+        }
+        if (target >= 0 && target !== frameIndex) {
+            // The target keyframe's statements run after this keyframe's, then its goto state commits.
+            var next = { current: target, playing: targetPlaying };
+            if (applyStatements(target, next, depth + 1)) return true;
+            state.current = next.current;
+            state.playing = next.playing;
+        } else if (target >= 0) {
+            // A goto to the frame already playing does not re-enter it, so its script does not re-run.
+            state.playing = targetPlaying;
+        }
+        return false;
+    }
     if (!plan) {
-        var scripts = [];
-        var jump = [];
+        scripts = [];
         // Parse every keyframe before playback so an unreachable unsupported statement still falls back for the whole symbol.
         for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
             var frames = symbolTimeline.layers[layerIndex].frames;
@@ -52,23 +95,22 @@ function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlan
                         if (!isFinite(target) || target < 0 || target >= length) {
                             return movieScriptPlans[itemKey] = { kind: "frame-script" };
                         }
-                        if (jump[scriptFrame] === undefined) jump[scriptFrame] = target;
                     }
                     (scripts[scriptFrame] || (scripts[scriptFrame] = [])).push({ action: action, target: target });
                 }
             }
         }
+        // A cycle can run through statements a per-keyframe jump map does not follow, so dry-run every
+        // keyframe once here: a fallback must apply to the whole symbol before any playhead is written.
         for (var startFrame = 0; startFrame < length; startFrame++) {
-            var followed = startFrame;
-            for (var hop = 0; jump[followed] !== undefined; hop++) {
-                if (hop >= length) return movieScriptPlans[itemKey] = { kind: "frame-script" };
-                followed = jump[followed];
+            if (applyStatements(startFrame, { current: startFrame, playing: true }, 0)) {
+                return movieScriptPlans[itemKey] = { kind: "frame-script" };
             }
         }
-        plan = movieScriptPlans[itemKey] = { scripts: scripts, jump: jump };
+        plan = movieScriptPlans[itemKey] = { scripts: scripts };
     }
     if (plan.kind) return plan;
-    var scripts = plan.scripts;
+    scripts = plan.scripts;
     var current = 0;
     var playing = true;
     for (var tick = 0; tick <= elapsedFrame; tick++) {
@@ -77,22 +119,12 @@ function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlan
             current = (current + 1) % length;
             entered = true;
         }
-        while (entered) {
-            entered = false;
-            var commands = scripts[current] || [];
-            for (var commandIndex = 0; commandIndex < commands.length; commandIndex++) {
-                var command = commands[commandIndex];
-                var action = command.action;
-                if (action === "stop" || action === "play") {
-                    playing = action === "play";
-                } else {
-                    current = command.target;
-                    playing = action === "gotoAndPlay";
-                    entered = true;
-                    break;
-                }
-            }
-        }
+        if (!entered) continue;
+        // The plan-time dry run already rejected every cycle, so the result is not needed here.
+        var state = { current: current, playing: playing };
+        applyStatements(current, state, 0);
+        current = state.current;
+        playing = state.playing;
     }
     return { frame: current };
 }

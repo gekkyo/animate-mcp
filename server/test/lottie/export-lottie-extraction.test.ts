@@ -696,13 +696,102 @@ test("production export_lottie JSFL simulates MovieClip keyframe scripts and lab
     assert.match(String(loopBack.result), /\|movieclip\|0\|0\|5\|.*\|0,1,0,1,0$/m);
 });
 
+test("production export_lottie JSFL keeps the last goto on one keyframe", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Last",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "this.gotoAndStop(2); this.gotoAndStop(3);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // AIR 51.3.1 probe (`air-probe5`): the runtime commits only the last goto's target and the
+    // intermediate target's script never runs (`order=SAE`, `midRan=0`, `endRan=1`), so index 1 is
+    // never visible.
+    assert.match(String(result), /\|movieclip\|2\|0\|5\|.*\|2,2,2,2,2$/m);
+});
+
+test("production export_lottie JSFL lets a goto's play state stand over a later stop", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Stand",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "this.gotoAndPlay(2); stop();" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // AIR 51.3.1 probe: a stop() after a goto in the same script does not override the goto's state, so
+    // the clip keeps playing from index 1; each wrap through frame 0 re-applies the goto.
+    assert.match(String(result), /\|movieclip\|1\|0\|5\|.*\|1,2,1,2,1$/m);
+});
+
+test("production export_lottie JSFL does not re-run a goto to the frame already playing", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Self",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "this.gotoAndStop(1);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // AIR 51.3.1 probe (`air-probe5`): a goto to the current frame from inside its own script is not a
+    // re-entry (`entries=1` after several ticks), so the script runs once and the clip stays stopped
+    // instead of falling back as a cycle.
+    assert.match(String(result), /\|movieclip\|0\|0\|5\|.*\|0,0,0,0,0$/m);
+    assert.doesNotMatch(String(result), /frame-script/);
+});
+
+test("production export_lottie JSFL runs the target keyframe's script after the source statements", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Target",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 0: "this.gotoAndPlay(3);", 2: "stop();" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // The target frame's stop() runs after the source script, so the clip holds at index 2.
+    assert.match(String(result), /\|movieclip\|2\|0\|5\|.*\|2,2,2,2,2$/m);
+});
+
+test("production export_lottie JSFL falls back for a cycle that only playback would reach", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        symbols: [
+            {
+                name: "Cycle",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"], ["shape"]],
+                // A per-keyframe first-goto map sees only 0 -> 2 and 3 -> 0; the loop runs through the
+                // second goto (0 -> 3 -> 0) and appears only when the statements are applied.
+                scripts: { 0: "gotoAndPlay(3); gotoAndPlay(4);", 3: "gotoAndPlay(1);" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // The cycle is detected before playback, so the whole symbol falls back to simple looping.
+    assert.match(String(result), /D\|0\|Cycle\|frame-script/);
+    assert.match(String(result), /\|movieclip\|0\|0\|5\|.*\|0,1,2,3,0$/m);
+});
+
 test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and falls back to its loop", async () => {
-    for (const script of [
-        "if (ready) { stop(); }",
-        "gotoAndPlay(current);",
-        'gotoAndStop("missing");',
-        "gotoAndPlay(1);",
-    ]) {
+    for (const script of ["if (ready) { stop(); }", "gotoAndPlay(current);", 'gotoAndStop("missing");']) {
         const { result, error } = await runExportLottieJsfl({
             parentFrameCount: 4,
             symbols: [
