@@ -7,7 +7,7 @@
 - **One wire format**: when JSFL output gains a richer row format, migrate every case to it and delete the old encoding and its special branches; two encodings for one concept double every later change. Add a test that feeds the new rows straight to `callExportLottie`; the JSFL smoke alone does not prove the TS decoding.
 - **No dead guards, no silent assumptions**: do not re-check what the caller already guarantees (cite the guarantor if unsure); when code leans on a shared invariant (e.g. all paths share one stroke object, so a loop `break`s), state it in a one-line comment or pin it with a test.
 - **Failures stay visible**: a JSFL `catch` turns the failure into a diagnostic with a reason token (e.g. `tween` + `convert-failed`), or carries a one-line comment naming why it is dropped. A guard that refuses or skips gets one test per branch that bypasses it (e.g. refuse-on-unsaved vs the no-copy path).
-- **Export invariants**: cache DOM reads that stay constant during one export instead of repeating them for each frame or instance; a documented invariant (such as whole-symbol fallback) needs a test that asserts it.
+- **Export invariants**: cache DOM reads that stay constant during one export instead of repeating them for each frame or instance; cache derived timeline scans (a playhead origin walked per output frame) the same way, per scope, and clear the cache between scopes; a documented invariant (such as whole-symbol fallback) needs a test that asserts it.
 - **Least exposure**: a local server or file reader exposes only what the feature needs (allowlisted extensions, no dot-segments, realpath checks); never a whole directory by default.
 - **JSFL**: keep it ES3/ES5-compatible with no `JSON` global; key lookup maps by prefixed strings (`'$' + name`), never plain `{}` keys; check `docs/animate-quirks.md` before relying on an Animate API.
 - **JSFL regexes**: use only regex forms proven by real-Animate smoke; mark unproven syntax `unverified`.
@@ -23,8 +23,23 @@
 - **Range-dependent conversion**: a conversion that branches on the exported frame range (spans, group transform, ease) is tested with a span at the range start, the end, the middle, and several spans in one slot, plus a range that starts inside a hold or leading frame (an offset computed from the range start must fail the test when zeroed); a whole-range-only path is labelled `shortcut:`.
 - **Smoke fixtures**: a real-Animate fixture drawing shapes sets toolbar fill and stroke explicitly and restores both in `finally`. It varies what the code branches on: more than one color, keyframes starting after frame 0, several elements in one layer. Raw shapes whose export is checked separately go on separate layers: overlapping raw shapes in one layer merge into one compound shape (`docs/animate-quirks.md`). A fixture that exercises only the default case hides bugs. Read back every drawing state the fixture depends on (noStroke, selection, color) right after writing it and assert it; locate exported layers by every coordinate the fixtures differ on (`findShapeLayer`); tag each readback row (`join\t...`) and select rows by tag. After moving or merging a fixture, re-check that real smoke still covers each tween branch (e.g. stage rotating Classic lost coverage when its span moved into tween_nested).
 - **Assertion relaxations**: a smoke or test option that weakens an assertion (skip flag, wider tolerance) ships with the fixture region that uses it and a test of its bypass; delete it in the same change that stops using it. Before a new fixture's first live run, run its expectations through `npm run smoke:replay` or a VM test, and check Animate-coerced values (e.g. turn counts stored as uint16) against `docs/animate-quirks.md`; an expectation only real Animate can answer comes from a probe, never a guess.
-- **Instance runs and slots**: a change to how JSFL groups frames into instance runs or assigns sibling slots ships VM tests for a layer that switches kind mid-range (Graphic ↔ raw shape, eligible ↔ ineligible), a keyframe boundary inside one run, and several layers sharing sibling slots; each test also feeds the rows through `convert` so a slot collision fails there. Once a layer's frames are suppressed as a group, a run that later turns ineligible cancels to a diagnosed bake; it never `return null`s back to the shape path, which would leave a frozen frame with no diagnostic.
+- **Instance runs and slots**: a change to how JSFL groups frames into instance runs or assigns sibling slots ships VM tests for a layer that switches kind mid-range (Graphic ↔ raw shape, eligible ↔ ineligible), a keyframe boundary inside one run, and several layers sharing sibling slots; each test also feeds the rows through `convert` so a slot collision fails there. Once a layer's frames are suppressed as a group, a run that later turns ineligible cancels to a diagnosed bake; it never `return null`s back to the shape path, which would leave a frozen frame with no diagnostic. An admitted run must hold on every frame of the run, not only its first: a frame that plays the target as another behavior cancels the group, and a playback origin stops at that behavior change.
 - **Range operations**: a test for an operation over a frame/layer range includes a case with an element strictly between the endpoints (the fake's default fixtures only have keyframes at the ends). Likewise, a feature emitting per-frame keyed data includes a case where element or vertex count changes between frames.
+
+## Which rules a change touches
+
+Name these in a lane brief; the rule text above is the single source.
+
+| Change touches | Rules |
+|---|---|
+| Any `*.jsfl` | 6, 8, 9, 10, 12, 13, 16, 17 |
+| Lottie JSFL frame/span/range logic (`export-lottie.jsfl`, `tween-group.jsfl`) | 23, 26, 27 |
+| Wire row format (JSFL output or `convert`) | 7 |
+| Tool file, TS server code | 5, 6, 11, 14, 15, 16 |
+| `server/test/**` | 9, 16, 23, 26, 27 |
+| Smoke fixtures and runners (`server/verification/**`) | 24, 25 |
+| Docs, ADRs, `GLOSSARY.md`, `TOOLS*.md` | 19, 20, 21, 22 |
+| Reviewing Animate/AIR behavior | 17, 18 |
 
 ## What each test layer proves
 
