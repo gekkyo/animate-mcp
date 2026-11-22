@@ -16,6 +16,7 @@ type TweenSpanFixture = {
     motionTweenRotate?: string;
     motionTweenRotateTimes?: number;
     libraryItem?: string;
+    symbolType?: string;
 };
 
 /**
@@ -60,6 +61,7 @@ type TweenSpanFixture = {
  * @param options.tweenSpan.motionTweenRotate Animate Classic rotation mode.
  * @param options.tweenSpan.motionTweenRotateTimes Animate Classic rotation turn count.
  * @param options.tweenSpan.libraryItem Library item name for this span's stage element.
+ * @param options.tweenSpan.symbolType Instance behavior (`symbolType`) for this span's stage element.
  * @param options.tweenSpans Several spans over the same stage layers; defaults to `[tweenSpan]`.
  * @param options.stageMatrices Per-frame element matrices for non-span frames on the first
  *   span's `layer` (default 0); the harness applies them to that one stage layer only.
@@ -72,6 +74,7 @@ type TweenSpanFixture = {
  * @param options.symbols[].innerEase Numeric Classic ease for the inner span.
  * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
  * @param options.symbols[].childSymbolTypes Per inner frame instance behavior override, keyed by frame.
+ * @param options.symbols[].symbolTypes Per stage frame instance behavior override, keyed by frame.
  * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
  * @param options.symbols[].stageEndFrame Last zero-based stage exposure frame for this symbol.
  * @param options.symbols[].stageLayer Zero-based stage layer shared with other symbols (defaults to one layer per symbol).
@@ -152,6 +155,8 @@ export async function runExportLottieJsfl(options: {
         childSymbolType?: string;
         /** Per inner frame instance behavior (`symbolType`) override, keyed by inner frame. */
         childSymbolTypes?: Record<number, string>;
+        /** Per stage frame instance behavior (`symbolType`) override, keyed by stage frame. */
+        symbolTypes?: Record<number, string>;
         contents?: string[][];
         scripts?: Record<number, string>;
         labels?: Record<number, string>;
@@ -558,13 +563,17 @@ export async function runExportLottieJsfl(options: {
                                 .sort(([left], [right]) => Number(left) - Number(right))
                                 .at(-1)?.[1];
                             const positioned = keyframeMatrix ? { ...instance, matrix: keyframeMatrix } : instance;
+                            // A behavior switch on an unchanged placement: the item keeps its type,
+                            // while this frame's instance plays as the override (e.g. Graphic lead).
+                            const frameType = symbol.symbolTypes?.[frameIndex];
+                            const typed = frameType ? { ...positioned, symbolType: frameType } : positioned;
                             // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
                             // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
                             const symbolType = String(symbol.symbolType || symbolTimelines.get(symbol.name)?.itemType);
                             if (symbolType !== "movie clip") {
-                                return positioned;
+                                return typed;
                             }
-                            return { ...positioned, firstFrame: frameIndex - exposureStart(symbol) };
+                            return { ...typed, firstFrame: frameIndex - exposureStart(symbol) };
                         }),
                     };
                 }),
@@ -591,6 +600,11 @@ export async function runExportLottieJsfl(options: {
         if (span.libraryItem && !spanItem) {
             throw new Error(`fixture span names an unknown library item: ${span.libraryItem}`);
         }
+        if (span.matrices.length !== span.end - span.start + 1) {
+            throw new Error(
+                `fixture span ${span.start}-${span.end} needs ${span.end - span.start + 1} matrices, got ${span.matrices.length}`,
+            );
+        }
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
             const inSpan = frameIndex < span.end || span.motionObject;
             layers[spanLayer].frames[frameIndex] = {
@@ -605,6 +619,7 @@ export async function runExportLottieJsfl(options: {
                     {
                         ...instance,
                         ...(spanItem ? { libraryItem: spanItem } : {}),
+                        ...(span.symbolType ? { symbolType: span.symbolType } : {}),
                         matrix: span.matrices[inSpan ? 0 : span.end - span.start],
                         colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
                     },
@@ -718,6 +733,14 @@ export async function runExportLottieJsfl(options: {
                     if (!activeSpan) {
                         continue;
                     }
+                    const spanMatrix =
+                        options.convertedFrameMatrices?.[frameIndex] ??
+                        activeSpan.matrices[frameIndex - activeSpan.start];
+                    if (!spanMatrix) {
+                        throw new Error(
+                            `fixture span ${activeSpan.start}-${activeSpan.end} has no matrix for frame ${frameIndex}`,
+                        );
+                    }
                     copyFrames[frameIndex] = {
                         ...copyFrames[frameIndex],
                         startFrame: frameIndex,
@@ -726,9 +749,7 @@ export async function runExportLottieJsfl(options: {
                         elements: [
                             {
                                 ...copyFrames[frameIndex].elements[0],
-                                matrix:
-                                    options.convertedFrameMatrices?.[frameIndex] ??
-                                    activeSpan.matrices[frameIndex - activeSpan.start],
+                                matrix: spanMatrix,
                                 ...(options.bakedFirstFrames
                                     ? { firstFrame: options.bakedFirstFrames[frameIndex - activeSpan.start] }
                                     : {}),

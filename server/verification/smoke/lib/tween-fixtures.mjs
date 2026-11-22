@@ -883,8 +883,9 @@ export const TWEEN_FIXTURES = {
                 top: 440,
                 bottom: 550,
                 type: "motion",
-                // A rotating multi-frame target is outside the instance-row path and keeps the bake.
-                reason: "classic",
+                // An auto/zero-turn rotating multi-frame target now takes the instance-row path with
+                // the same G rotation; the Graphic still restarts its playhead at each keyframe.
+                reason: "group",
             },
         ],
         instanceRuns: [
@@ -892,8 +893,13 @@ export const TWEEN_FIXTURES = {
             { asset: "comp_tween_single3", runs: 2 },
             { asset: "comp_tween_first3", runs: 2 },
             { asset: "comp_tween_twospan3", runs: 3 },
+            { asset: "comp_tween_rotating3", runs: 2 },
         ],
-        groupRotations: [],
+        // Each run of the rotating Graphic carries the same G keys, so two layers report it.
+        groupRotations: [
+            { start: 0, end: 20 },
+            { start: 0, end: 20 },
+        ],
         includeShapeMotion: false,
     },
     // Five instances of one symbol (two rotating): one shared precomp asset is referenced by all five.

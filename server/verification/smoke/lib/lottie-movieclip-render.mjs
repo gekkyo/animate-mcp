@@ -8,11 +8,21 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 
 import { renderLottieFrame, withLottiePlayer } from "./lottie-render.mjs";
+import { buildTweenRecord, measureInk } from "./lottie-tween-render.mjs";
 
 export const MOVIECLIP_FRAME_COUNT = 12;
 export const MOVIECLIP_FRAME_RATE = 24;
 export const MOVIECLIP_WIDTH = 550;
-export const MOVIECLIP_HEIGHT = 400;
+export const MOVIECLIP_HEIGHT = 720;
+
+// Bands the MovieClip-tween fixture adds below the original 400 px layout. Each band is measured from
+// the published and rendered frames, so the band must stay clear of its neighbours.
+export const MOVIECLIP_TWEEN_BANDS = [
+    { name: "move", top: 390, bottom: 470, rotation: false },
+    { name: "rotate", top: 478, bottom: 558, rotation: true },
+    { name: "twospan", top: 566, bottom: 646, rotation: false },
+    { name: "order", top: 650, bottom: MOVIECLIP_HEIGHT, rotation: false, hidden: true },
+];
 
 // The edges fixture stacks one live probe band per case above the main fixture's frame, so its stage is
 // taller; the bands themselves are listed where they are measured.
@@ -28,16 +38,20 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
          * @param inner Symbol timeline.
          * @param count Frame count.
          * @param paletteShift Palette offset for the first frame.
+         * @param bar Draw a wide 40x14 black bar at a 12 px per-frame offset instead of a square: its
+         *     rotation axis is readable and its dark ink is measurable in a pixel band.
          * @returns Union of the drawn frames' bounds.
          */
-        function drawFrames(name, inner, count, paletteShift) {
+        function drawFrames(name, inner, count, paletteShift, bar) {
             var union = null;
+            var width = bar ? 40 : 20, height = bar ? 14 : 20, pitch = bar ? 12 : 20;
             for (var key = 1; key < count; key++) { inner.currentLayer = 0; inner.insertKeyframe(key); }
             for (var frame = 0; frame < count; frame++) {
                 inner.currentFrame = frame;
-                fill.color = palette[(frame + paletteShift) % palette.length];
+                fill.color = bar ? "#000000" : palette[(frame + paletteShift) % palette.length];
                 doc.setCustomFill(fill);
-                doc.addNewRectangle({left: frame * 20, top: 0, right: frame * 20 + 20, bottom: 20}, 0, false, true);
+                doc.addNewRectangle({left: frame * pitch, top: 0, right: frame * pitch + width, bottom: height},
+                    0, false, true);
                 var drawn = inner.layers[0].frames[frame].elements[0];
                 assertNoStroke(name + " frame " + frame, drawn);
                 var frameBounds = shapeBounds(name + " frame " + frame, drawn);
@@ -57,7 +71,8 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
         /** Creates a MovieClip whose frames show distinct colors at distinct offsets.
          * @param name Library item name.
          * @param count Frame count.
-         * @param extra Optional script frame and source, a second script frame and source, label frame and palette offset.
+         * @param extra Optional script frame and source, a second script frame and source, label frame,
+         *     palette offset and a wide-bar drawing.
          * @returns Union of the drawn frames' bounds.
          */
         function makeColoredClip(name, count, extra) {
@@ -65,7 +80,7 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
             if (!doc.library.addNewItem("movie clip", name)) throw new Error("Could not create " + name);
             doc.library.editItem(name);
             var inner = doc.getTimeline();
-            var bounds = drawFrames(name, inner, count, extra.paletteShift || 0);
+            var bounds = drawFrames(name, inner, count, extra.paletteShift || 0, extra.bar === true);
             var scriptSlots = [[extra.scriptFrame, extra.script], [extra.script2Frame, extra.script2]];
             for (var slot = 0; slot < scriptSlots.length; slot++) {
                 if (!(scriptSlots[slot][0] >= 0)) continue;
@@ -87,6 +102,33 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
                     throw new Error(name + " label readback differs: " + labelKey.name + "/" + labelKey.labelType);
                 }
             }
+            doc.exitEditMode();
+            return bounds;
+        }
+        /** Creates one-frame MovieClip holding a solid rectangle, used as an unscaled overlay so z-order
+         * edges stay crisp instead of anti-aliased by a large scale factor.
+         * @param name Library item name.
+         * @param width Drawn width.
+         * @param height Drawn height.
+         * @param color Solid fill color.
+         * @returns Union of the drawn frame's bounds.
+         */
+        function makeRectClip(name, width, height, color) {
+            if (!doc.library.addNewItem("movie clip", name)) throw new Error("Could not create " + name);
+            doc.library.editItem(name);
+            var inner = doc.getTimeline();
+            fill.color = color;
+            doc.setCustomFill(fill);
+            doc.addNewRectangle({left: 0, top: 0, right: width, bottom: height}, 0, false, true);
+            var drawn = inner.layers[0].frames[0].elements[0];
+            assertNoStroke(name, drawn);
+            var bounds = shapeBounds(name, drawn);
+            if (Math.abs(bounds.right - bounds.left - width) > 0.5 ||
+                Math.abs(bounds.bottom - bounds.top - height) > 0.5) {
+                throw new Error(name + " bounds differ: " + bounds.left + "," + bounds.top + "," +
+                    bounds.right + "," + bounds.bottom);
+            }
+            if (inner.frameCount !== 1) throw new Error(name + " timeline is " + inner.frameCount + " frames");
             doc.exitEditMode();
             return bounds;
         }
@@ -237,6 +279,53 @@ ${COLORED_CLIP_JS}
             }
             return -1;
         }
+        /** Authors one Classic tween and asserts its keyframes and keyframe poses.
+         * @param layerName Stage layer name.
+         * @param keys Later keyframes, each with a frame and an x delta plus optional scale/rotation.
+         * @param spans Start/end frame pairs in authoring order.
+         * @returns Nothing.
+         */
+        function authorTween(layerName, keys, spans) {
+            var index = stageLayerIndex(layerName);
+            if (index < 0) throw new Error("Tween layer missing: " + layerName);
+            var startElement = timeline.layers[index].frames[0].elements[0];
+            var startX = startElement.x;
+            for (var key = 0; key < keys.length; key++) {
+                timeline.currentLayer = index;
+                timeline.currentFrame = keys[key].frame;
+                timeline.insertKeyframe(keys[key].frame);
+                var keyElement = timeline.layers[index].frames[keys[key].frame].elements[0];
+                keyElement.x = startX + keys[key].x;
+                if (keys[key].scale) { keyElement.scaleX = keys[key].scale; keyElement.scaleY = keys[key].scale; }
+                if (keys[key].rotation) keyElement.rotation = keys[key].rotation;
+            }
+            for (var span = 0; span < spans.length; span++) {
+                timeline.currentLayer = index;
+                timeline.createMotionTween(spans[span][0], spans[span][1]);
+            }
+            var frames = timeline.layers[index].frames;
+            if (frames[0].tweenType !== "motion") throw new Error(layerName + " did not create a Classic tween");
+            for (var check = 0; check < keys.length; check++) {
+                var keyFrame = frames[keys[check].frame];
+                if (!keyFrame || keyFrame.startFrame !== keys[check].frame) {
+                    throw new Error(layerName + " keyframe " + keys[check].frame + " startFrame moved");
+                }
+                var endElement = keyFrame.elements[0];
+                // A multi-frame clip's x readback follows the inner frame's bounds, so the authored
+                // 200 px move reads back a few px short; the published capture is the pose reference.
+                if (keys[check].x > 0 && endElement.x <= startX + keys[check].x / 2) {
+                    throw new Error(layerName + " keyframe did not move: " + endElement.x);
+                }
+                // Authored-value readback, not the 1 % render tolerance: Animate stores scale exactly,
+                // while rotation is compared at 0.01 deg for its coarser stored precision.
+                if (keys[check].scale && Math.abs(endElement.scaleX - keys[check].scale) > 0.001) {
+                    throw new Error(layerName + " keyframe scale readback differs: " + endElement.scaleX);
+                }
+                if (keys[check].rotation && Math.abs(endElement.rotation - keys[check].rotation) > 0.01) {
+                    throw new Error(layerName + " keyframe rotation readback differs: " + endElement.rotation);
+                }
+            }
+        }
         makeColoredClip("mc_loop", 3);
         makeColoredClip("mc_stop", 5, {scriptFrame: 2, script: "this.stop();"});
         makeColoredClip("mc_one", 1);
@@ -245,6 +334,14 @@ ${COLORED_CLIP_JS}
         // Label jumps: the published movie resolves the label, so the exported playhead must too.
         makeColoredClip("mc_goto_play", 5, {scriptFrame: 0, script: 'this.gotoAndPlay("mid");', labelFrame: 3});
         makeColoredClip("mc_goto_stop", 5, {scriptFrame: 0, script: 'this.gotoAndStop("mid");', labelFrame: 3});
+        // A seven-frame wide-bar clip: the bar keeps a readable rotation axis, and seven inner frames
+        // make a tween-keyframe restart (inner 0) differ from a continued playhead.
+        makeColoredClip("mc_tween_move", 7, {bar: true});
+        makeColoredClip("mc_tween_rotate", 7, {bar: true});
+        makeColoredClip("mc_tween_twospan", 7, {bar: true});
+        makeColoredClip("mc_tween_z", 7, {bar: true});
+        // An unscaled wide block for the tween z-order probe: crisp edges in both renders.
+        makeRectClip("mc_overlay", 400, 50, "#FF0000");
         // A partially exposed three-frame Graphic: stage frames 8-11 play inner 0,1,2 and wrap to 0.
         makeColoredGraphic("g_wrap", 3);
         place("mc_loop", "mc_layer_a", 60, 60, 0);
@@ -257,6 +354,42 @@ ${COLORED_CLIP_JS}
         place("mc_goto_stop", "mc_layer_goto_stop", 340, 160, 0);
         place("mc_one", "mc_layer_z_under", 200, 340, 0);
         place("mc_blue", "mc_layer_z_over", 200, 340, 0);
+        // Three Classic tween shapes on the MovieClip: the bands below are measured against the
+        // published capture, so a restart at a tween keyframe would move the measured ink.
+        place("mc_tween_move", "mc_layer_tween_move", 150, 430, 0);
+        place("mc_tween_rotate", "mc_layer_tween_rotate", 150, 520, 0);
+        place("mc_tween_twospan", "mc_layer_tween_twospan", 150, 610, 0);
+        // A tweened clip under a wide static overlay: the published movie keeps the authoring order,
+        // so the export must draw the overlay in front on every frame.
+        place("mc_tween_z", "mc_layer_tween_z_under", 150, 690, 0);
+        place("mc_overlay", "mc_layer_tween_z_over", 280, 690, 0);
+        authorTween("mc_layer_tween_move", [{frame: 10, x: 200, scale: 1.4}], [[0, 10]]);
+        authorTween("mc_layer_tween_rotate", [{frame: 10, x: 200, rotation: 20}], [[0, 10]]);
+        authorTween("mc_layer_tween_twospan", [{frame: 6, x: 100}, {frame: 10, x: 200}], [[0, 6], [6, 10]]);
+        authorTween("mc_layer_tween_z_under", [{frame: 10, x: 200}], [[0, 10]]);
+        // The overlay is wide and flat enough to cover the tweened clip's whole path, so the frame
+        // comparison reads which row wins the z-order.
+        var tweenOverIndex = stageLayerIndex("mc_layer_tween_z_over");
+        var tweenUnderIndex = stageLayerIndex("mc_layer_tween_z_under");
+        if (tweenOverIndex < 0 || tweenUnderIndex < 0 || tweenOverIndex !== tweenUnderIndex - 1) {
+            throw new Error("Tween z-order layers differ: " + tweenOverIndex + "/" + tweenUnderIndex);
+        }
+        var tweenOverElement = timeline.layers[tweenOverIndex].frames[0].elements[0];
+        if (tweenOverElement.libraryItem.name !== "mc_overlay") {
+            throw new Error("Tween overlay item differs: " + tweenOverElement.libraryItem.name);
+        }
+        // The move band's playhead advances frame by frame; a static stage read would hold the start x.
+        var tweenMoveFrames = timeline.layers[stageLayerIndex("mc_layer_tween_move")].frames;
+        var tweenMoveStart = tweenMoveFrames[0].elements[0].x;
+        for (var tweenFrame = 1; tweenFrame <= 10; tweenFrame++) {
+            if (tweenMoveFrames[tweenFrame].elements[0].x < tweenMoveStart - 0.01) {
+                throw new Error("Tween move band x is not monotonic at frame " + tweenFrame);
+            }
+        }
+        // A MovieClip exposes no playhead readback on a tween keyframe either.
+        if (tweenMoveFrames[10].elements[0].firstFrame !== undefined) {
+            throw new Error("Tween MovieClip firstFrame readback appeared: " + tweenMoveFrames[10].elements[0].firstFrame);
+        }
         timeline.currentFrame = 8;
         var wrapLayerIndex = stageLayerIndex("mc_layer_wrap");
         if (wrapLayerIndex < 0) throw new Error("Wrap Graphic layer missing");
@@ -271,7 +404,7 @@ ${COLORED_CLIP_JS}
         }
         timeline.currentFrame = 0;
         var underLayerIndex = stageLayerIndex("mc_layer_z_under"), overLayerIndex = stageLayerIndex("mc_layer_z_over");
-        if (underLayerIndex !== 1 || overLayerIndex !== 0) {
+        if (underLayerIndex < 0 || overLayerIndex !== underLayerIndex - 1) {
             throw new Error("Overlap layer order differs: " + underLayerIndex + "/" + overLayerIndex);
         }
         var underElement = timeline.layers[underLayerIndex].frames[0].elements[0];
@@ -339,6 +472,174 @@ ${COLORED_CLIP_JS}
         }
     })()`;
     assert.equal(await runValue(code, "create MovieClip fixture"), true);
+}
+
+/**
+ * Creates a two-layer fixture for the MovieClip-tween size comparison: one eligible move+scale row,
+ * and the same span with an unsupported rotation mode, which bakes. The baked twin keeps the same
+ * clip and span length, so the two layer sizes are comparable.
+ * @param runValue Executes fixture JSFL and returns its result.
+ * @param pathURI Exact disposable document URI.
+ * @returns Resolves when Animate confirms the saved fixture.
+ */
+async function createMovieClipSizeFixture(runValue, pathURI) {
+    const code = `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected MovieClip size document");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar");
+        if (!fill || !stroke) throw new Error("Could not record toolbar styles");
+        var originalFillStyle = fill.style, originalFillColor = fill.color, originalStrokeStyle = stroke.style;
+        try {
+            doc.backgroundColor = "#FFFFFF";
+            doc.frameRate = ${MOVIECLIP_FRAME_RATE};
+            fill.style = "solid";
+            stroke.style = "noStroke";
+            doc.setCustomFill(fill);
+            doc.setCustomStroke(stroke);
+            var palette = ["#FF0000", "#00AA00", "#0000FF", "#FF00FF", "#008080"];
+${CONTOUR_HELPERS_JS}
+${COLORED_CLIP_JS}
+            makeColoredClip("mc_size", 7, {bar: true});
+            var timeline = doc.getTimeline();
+            /** Adds one empty ten-frame layer and returns its index.
+             * @param name Stage layer name.
+             * @returns The new layer index.
+             */
+            function addLayer(name) {
+                timeline = doc.getTimeline();
+                var index = timeline.addNewLayer(name, "normal", true);
+                timeline.currentLayer = index;
+                if (timeline.layers[index].frames.length < 11) {
+                    timeline.insertFrames(11 - timeline.layers[index].frames.length, false, 0);
+                }
+                return index;
+            }
+            /** Places the clip and authors one 0-10 Classic move+scale span.
+             * @param layerName Stage layer name.
+             * @param endRotation Rotation to hold or ease at the end keyframe.
+             * @param rotationMode Rotation mode to write on the start keyframe, if any.
+             * @returns The authored layer index.
+             */
+            function authorLayer(layerName, endRotation, rotationMode) {
+                var index = addLayer(layerName);
+                timeline.currentLayer = index;
+                timeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x: 120, y: 100}, "mc_size")) throw new Error("Place failed");
+                var startEl = timeline.layers[index].frames[0].elements[0];
+                var startX = startEl.x;
+                timeline.currentLayer = index;
+                timeline.currentFrame = 10;
+                timeline.insertKeyframe(10);
+                var endEl = timeline.layers[index].frames[10].elements[0];
+                endEl.rotation = endRotation;
+                endEl.x = startX + 200;
+                endEl.scaleX = 1.4;
+                endEl.scaleY = 1.4;
+                timeline.currentLayer = index;
+                timeline.createMotionTween(0, 10);
+                var frames = timeline.layers[index].frames;
+                if (frames[0].tweenType !== "motion") throw new Error(layerName + " did not create a Classic tween");
+                if (frames[10].elements[0].x <= startX + 100) {
+                    throw new Error(layerName + " end keyframe did not move: " + frames[10].elements[0].x);
+                }
+                if (Math.abs(frames[10].elements[0].scaleX - 1.4) > 0.01) {
+                    throw new Error(layerName + " end scale readback differs: " + frames[10].elements[0].scaleX);
+                }
+                if (rotationMode) {
+                    frames[0].motionTweenRotate = rotationMode;
+                    if (frames[0].motionTweenRotate !== rotationMode) {
+                        throw new Error(layerName + " rotation mode readback differs: " + frames[0].motionTweenRotate);
+                    }
+                }
+                return index;
+            }
+            authorLayer("size_row", 0);
+            authorLayer("size_baked", 20, "none");
+            return true;
+        } finally {
+            fill.style = originalFillStyle;
+            fill.color = originalFillColor;
+            stroke.style = originalStrokeStyle;
+            doc.setCustomFill(fill);
+            doc.setCustomStroke(stroke);
+        }
+    })()`;
+    assert.equal(await runValue(code, "create MovieClip tween size fixture"), true);
+}
+
+/**
+ * Measures the MovieClip tween row against the same span baked by an unsupported rotation mode.
+ * @param options Size comparison settings.
+ * @param options.document Saved disposable AS3 document.
+ * @param options.outputDir Evidence directory.
+ * @param options.runValue Fixture JSFL runner.
+ * @param options.runExportLottie Lottie tool handler.
+ * @param options.requireToolSuccess MCP success assertion.
+ * @returns Sizes of the row (asset plus layer) and the baked layer.
+ */
+export async function runMovieClipTweenSizeComparison({
+    document,
+    outputDir,
+    runValue,
+    runExportLottie,
+    requireToolSuccess,
+}) {
+    await createMovieClipSizeFixture(runValue, document.pathURI);
+    // The toolbar restore after authoring leaves the document marked modified; save it before export.
+    assert.equal(
+        await runValue(saveDocumentCode(document.pathURI, "size"), "save MovieClip size fixture"),
+        false,
+        "saved MovieClip size fixture is no longer modified",
+    );
+    const lottieDir = join(outputDir, "tween-size-lottie");
+    await mkdir(lottieDir, { recursive: true });
+    const exported = requireToolSuccess(
+        await runExportLottie({ outputDir: lottieDir }),
+        "export_lottie MovieClip tween size fixture",
+    );
+    const animation = JSON.parse(await readFile(exported.path, "utf8"));
+    /**
+     * Lists one layer's diagnostics as kind:reason.
+     * @param layerName Exported layer name.
+     * @returns Diagnostic tokens for that layer.
+     */
+    const reasons = (layerName) =>
+        exported.diagnostics.filter(({ layer }) => layer === layerName).map(({ kind, reason }) => `${kind}:${reason}`);
+    assert.deepEqual(reasons("size_row"), [], "the eligible MovieClip tween exports no bake diagnostic");
+    const bakedReasons = reasons("size_baked");
+    assert.ok(
+        bakedReasons.length > 0 && bakedReasons.every((reason) => reason === "tween-baked:rotation-mode"),
+        `the rotation-mode twin bakes every span frame: ${bakedReasons.join(",")}`,
+    );
+    /**
+     * Measures the JSON bytes of one set of root layers plus the shared clip asset.
+     * @param layers Root layers to include.
+     * @param withAsset Whether to include the MovieClip's shared asset.
+     * @returns Serialized byte count.
+     */
+    const sizeOf = (layers, withAsset) =>
+        Buffer.byteLength(
+            JSON.stringify({
+                layers,
+                assets: withAsset ? animation.assets.filter(({ id }) => id === "comp_mc_size") : [],
+            }),
+        );
+    const rowLayers = animation.layers.filter(({ refId }) => refId === "comp_mc_size");
+    const bakedLayers = animation.layers.filter(({ refId }) => !refId);
+    assert.equal(rowLayers.length, 1, "the eligible tween exports one instance row");
+    assert.equal(bakedLayers.length, 1, "the rotation-mode twin exports one baked shape layer");
+    const rowBytes = sizeOf(rowLayers, true);
+    const bakedBytes = sizeOf(bakedLayers, false);
+    const result = {
+        frames: 11,
+        rowBytes,
+        bakedBytes,
+        ratio: rowBytes / bakedBytes,
+        rowLayers: rowLayers.length,
+        bakedLayers: bakedLayers.length,
+    };
+    await writeFile(join(outputDir, "tween-size.json"), `${JSON.stringify(result, null, 2)}\n`);
+    return result;
 }
 
 /**
@@ -992,6 +1293,16 @@ const EDGE_Z_REGION = { left: 30, right: 130 };
 const EDGE_INNER_PITCH = 20;
 
 /**
+ * Builds the JSFL that saves the active fixture document and returns its dirty flag.
+ * @param pathURI Expected document URI.
+ * @param label Fixture label for the error message ("size" or "smoke").
+ * @returns JSFL expression that saves the document and reads its dirty flag.
+ */
+function saveDocumentCode(pathURI, label) {
+    return `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected MovieClip ${label} document"); if (fl.saveDocument(doc) !== true) throw new Error("fl.saveDocument returned false"); return doc.isModified(); })()`;
+}
+
+/**
  * Exports the MovieClip edge fixtures and checks each against its published capture: the hoisted
  * nested clips match the published movie (including their playhead origin, ticket 01), and the
  * re-created clip keeps its playhead exactly as the export does.
@@ -1419,6 +1730,12 @@ export async function runMovieClipComparison(options) {
     const { document, outputDir, browserMetadata, runValue, runExportLottie, requireToolSuccess, publishDocument } =
         options;
     await createMovieClipFixture(runValue, document.pathURI);
+    // The Classic tween spans need a saved document; publish also reads the saved fixture.
+    assert.equal(
+        await runValue(saveDocumentCode(document.pathURI, "smoke"), "save MovieClip fixture"),
+        false,
+        "saved MovieClip fixture is no longer modified",
+    );
     const published = requireToolSuccess(await publishDocument({ document: document.name }), "publish Canvas movie");
     assert.equal(published.ok, true, "Canvas publish did not report ok:true");
     const stem = (document.pathURI.split("/").at(-1) ?? "").replace(/\.fla$/i, "");
@@ -1486,12 +1803,84 @@ export async function runMovieClipComparison(options) {
             frameCount: MOVIECLIP_FRAME_COUNT,
         },
     );
+    // The tween bands: measured in the published capture and the lottie render of the same band, so a
+    // tween-keyframe restart or a wrong G pose shows as px, scale or rotation error.
+    const tweenLayers = animation.layers.filter(({ refId }) => String(refId).startsWith("comp_mc_tween_"));
+    assert.equal(tweenLayers.length, 4, "three tween bands plus the z-under band export as instance rows");
+    for (const layer of tweenLayers) {
+        assert.equal(
+            animation.assets.filter(({ id }) => id === layer.refId).length,
+            1,
+            `${layer.refId} has one shared precomp`,
+        );
+    }
+    assert.ok(
+        !exported.diagnostics.some(({ layer }) => String(layer).startsWith("mc_layer_tween_")),
+        `tweened MovieClips export without diagnostics: ${JSON.stringify(exported.diagnostics)}`,
+    );
+    // The two-span band is the only tween row with more than its endpoint keys.
+    const twospanLayer = tweenLayers.find(({ refId }) => refId === "comp_mc_tween_twospan");
+    const twospanRemap = remapFrames(twospanLayer);
+    /** Reads the remap's inner frame at one parent frame.
+     * @param frame Zero-based parent frame.
+     * @returns Inner frame, or undefined when the remap has no key there.
+     */
+    const innerAt = (frame) => twospanRemap?.find(([time]) => time === frame)?.[1];
+    assert.deepEqual(
+        [0, 6, 7, 11].map(innerAt),
+        [0, 6, 0, 4],
+        "the two-span tween keeps one 7-frame playhead through its mid keyframe",
+    );
+    const rotateLayer = tweenLayers.find(({ refId }) => refId === "comp_mc_tween_rotate");
+    const rotationValues = [0, 1].map((index) => {
+        const value = rotateLayer?.ks?.r?.k?.[index]?.s;
+        return Array.isArray(value) ? value[0] : value;
+    });
+    assert.ok(
+        Math.abs(rotationValues[0]) <= 0.5 && Math.abs(rotationValues[1] - 20) <= 0.5,
+        `the rotating tween exports one G rotation 0 -> 20, got ${rotationValues.join(" -> ")}`,
+    );
+    assert.ok((twospanLayer?.ks?.p?.k?.length ?? 0) >= 3, "the two-span tween exports one G key per keyframe");
+    const tweenBandRecords = [];
+    for (const band of MOVIECLIP_TWEEN_BANDS.filter(({ hidden }) => !hidden)) {
+        const region = { ...band, layer: `mc_tween_${band.name}`, reason: "group" };
+        for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+            const published = PNG.sync.read(await readFile(capture.framePaths[frame]));
+            const rendered = PNG.sync.read(
+                await readFile(join(outputDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`)),
+            );
+            const record = buildTweenRecord(
+                frame,
+                region,
+                measureInk(published, band.top, band.bottom),
+                measureInk(rendered, band.top, band.bottom),
+            );
+            tweenBandRecords.push(record);
+            assert.ok(
+                Math.abs(record.dx) <= 0.5 && Math.abs(record.dy) <= 0.5,
+                `${band.name} frame ${frame} position differs by ${record.dx}/${record.dy} px`,
+            );
+            assert.ok(
+                record.scaleError <= 0.01,
+                `${band.name} frame ${frame} scale differs by ${record.scaleError * 100}%`,
+            );
+            if (band.rotation) {
+                assert.ok(record.inkInsideBand, `${band.name} frame ${frame} ink leaves its band`);
+                assert.ok(
+                    record.rotationErrorDegrees <= 1,
+                    `${band.name} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
+                );
+            }
+        }
+    }
+    await writeFile(join(outputDir, "tween-bands.json"), `${JSON.stringify(tweenBandRecords, null, 2)}\n`);
     return {
         htmlPath,
         published: capture.framePaths,
         animationPath: exported.path,
         diagnostics: exported.diagnostics,
         frames: renderResult.frames,
+        tweenBands: tweenBandRecords,
         playerVersion: renderResult.playerVersion,
     };
 }

@@ -50,7 +50,8 @@
     var bakeResults = {};
     var scopeEase = {}, scopeGroups = {};
     // Authoring keyframe starts per "$scope" and layer, captured before conversion turns every
-    // tween frame into a keyframe; a multi-frame instance target restarts its playhead at each.
+    // tween frame into a keyframe; a multi-frame Graphic restarts its playhead at each, a MovieClip
+    // keeps playing across them.
     var scopeKeyframes = {};
     var groupStarts = {}, groupSuppress = {}, groupSlots = {}, scopeSlots = {};
     // Per-scope transform spans mutated by the shared group helpers (lottie/tween-group.jsfl).
@@ -70,6 +71,8 @@
     var usedSymbols = {}, usedOrder = [];
     // Instance rows already written for the current scope attempt, keyed by scope|layer|element|visible start.
     var emittedInstances = {};
+    // Origin frames already walked in the current scope attempt, keyed by behavior, layer and start.
+    var instanceOrigins = {};
     /**
      * Resolves the symbol frame shared by tween preflight and extraction.
      * @param instance Animate symbol instance.
@@ -259,16 +262,52 @@
         return sameHoistMatrix(left.matrix, right.matrix);
     }
     /**
+     * Finds the frame a run's playhead counts from.
+     * ADR 0008: a MovieClip counts from the first frame of its continuous appearance, which can lie
+     * before the exported range, and a keyframe that only moves it does not restart it; a Graphic
+     * restarts at the keyframe that holds the run. A frame whose instance plays as another behavior
+     * starts a new appearance. Results are cached per extraction attempt: the walk otherwise runs
+     * again for every output frame of one appearance.
+     * @param layer Layer that holds the instance.
+     * @param layerIndex Zero-based scope layer index (cache key).
+     * @param frameIndex Zero-based scope frame the run starts on.
+     * @param itemName Library item name the appearance must keep.
+     * @param movieClip Whether the run plays as a MovieClip.
+     * @returns Zero-based origin frame.
+     */
+    function instanceOrigin(layer, layerIndex, frameIndex, itemName, movieClip) {
+        var key = (movieClip ? "m" : "g") + ":" + layerIndex + ":" + frameIndex;
+        if (instanceOrigins[key] !== undefined) return instanceOrigins[key];
+        var origin;
+        if (!movieClip) {
+            origin = Number(layer.frames[frameIndex].startFrame || 0);
+        } else {
+            origin = frameIndex;
+            while (origin > 0) {
+                var frame = layer.frames[origin - 1];
+                var element = frame && frame.elements && frame.elements.length === 1 && frame.elements[0];
+                // A blank frame, a raw shape, another item or another playback behavior ends it.
+                if (!element || !symbolElement(element) || !element.libraryItem ||
+                    element.libraryItem.name !== itemName ||
+                    String(element.symbolType || element.libraryItem.itemType) !== SYMBOL_MOVIE_CLIP) break;
+                origin--;
+            }
+        }
+        instanceOrigins[key] = origin;
+        return origin;
+    }
+    /**
      * Reads the contiguous frames around one slot where the same instance holds.
      * @param instance Instance on the current frame.
      * @param layer Scope layer that holds it.
+     * @param layerIndex Zero-based scope layer index (origin cache key).
      * @param frameIndex Current zero-based scope frame.
      * @param from First exported scope frame.
      * @param to Last exported scope frame.
      * @param allowMovieClip Whether the scope may write a MovieClip row.
      * @returns The run's instance, frame ends and playback origin, or null when the layer stays baked.
      */
-    function instanceRun(instance, layer, frameIndex, from, to, allowMovieClip) {
+    function instanceRun(instance, layer, layerIndex, frameIndex, from, to, allowMovieClip) {
         var itemName = instance.libraryItem ? instance.libraryItem.name : "";
         var symbolType = String(instance.symbolType || (instance.libraryItem && instance.libraryItem.itemType));
         var movieClip = symbolType === SYMBOL_MOVIE_CLIP;
@@ -323,13 +362,9 @@
             end++;
         }
         // A moved MovieClip is still the same playing instance, so its playhead counts from the frame
-        // where the item first appears without a gap; a Graphic counts from its keyframe start.
-        var origin = start;
-        if (movieClip) {
-            while (origin > from && readSlot(origin - 1)) origin--;
-        } else {
-            origin = Number(layer.frames[start].startFrame || 0);
-        }
+        // where the item first appears without a gap, across the range start (instanceOrigin); a
+        // Graphic counts from its keyframe start.
+        var origin = instanceOrigin(layer, layerIndex, start, itemName, movieClip);
         return { instance: first, start: start, end: end, origin: origin };
     }
     /**
@@ -429,7 +464,8 @@
      * Tells whether an instance can become an instance row in the current scope.
      * A MovieClip row is limited to the stage: a nested clip would follow its parent's time remap
      * and wrap or freeze with it, while a published nested clip plays on its own.
-     * A tween on the target still bakes: the group paths only accept a MovieClip-free Graphic.
+     * A tween on the target keeps the row: a Classic tween leaves the playback unchanged
+     * ("Ticket 01 MovieClip across a Classic tween" in docs/animate-quirks.md).
      * @param instance Animate symbol instance.
      * @param allowMovieClip Whether the scope may write a MovieClip row.
      * @returns True for a planned Graphic (or allowed MovieClip) with a wire matrix and playback.
@@ -657,6 +693,8 @@
      */
     function bakeSpans(spanTimeline, scope, from, to) {
         var mapKey = scopeMapKey(scope);
+        // The stage is the only scope with an empty key, so it alone may write a MovieClip row.
+        var stageScope = scope === "";
         var easeSpans = scopeEase[mapKey] || (scopeEase[mapKey] = []);
         var groupSpans = scopeGroups[mapKey] || (scopeGroups[mapKey] = []);
         var keyframeStarts = scopeKeyframes[mapKey] || (scopeKeyframes[mapKey] = {});
@@ -734,14 +772,23 @@
                     // endpoints actually rotate; a translate/scale-only span takes the decisions below.
                     if (endpoints && !eligible && Math.abs(rawDelta) > 0.001) result = "rotation-mode";
                     else if (total !== null && Math.abs(total) > 0.001) {
+                        var rotateTarget = instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope);
+                        // Recorded slice: only an auto/zero-turn span admits a multi-frame target (the
+                        // live-probed rotation; docs/adr/0008). Another mode on such a target keeps the
+                        // rotation-mode bake, and the record keeps instanceTarget false so the layer
+                        // still fits its rotation pivot instead of assuming the origin.
+                        if (rotateTarget && rotateMode !== "auto" && !groupTargetFits(startEl.libraryItem, false)) {
+                            result = "rotation-mode";
+                        } else {
+                            result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
+                                ease, customEase, total, rotateTarget ? "rotation" : "shape", startEl);
+                        }
+                    } else if (instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope)) {
+                        // A non-rotating span on a nested Graphic or a stage MovieClip keeps one shared
+                        // precomp instead of flattening the target per frame; the compact E path stays
+                        // only for the single E-compactable placement (see keepsCompactPath).
                         result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
-                            ease, customEase, total, false, startEl);
-                    } else if (instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl)) {
-                        // A non-rotating span on a nested Graphic keeps one shared precomp instead of
-                        // flattening the target per frame; the compact E path stays only for the single
-                        // E-compactable placement (see keepsCompactPath).
-                        result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
-                            ease, customEase, 0, true, startEl);
+                            ease, customEase, 0, "instance", startEl);
                     } else if (spanIndex <= to) {
                         var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
                         if (fallback) result = fallback;
@@ -1173,6 +1220,7 @@
             while (!extracted) {
                 output.length = resetTo;
                 emittedInstances = {};
+                instanceOrigins = {};
                 var usedCount = usedOrder.length;
                 var slots = {};
                 scopeSlots[scopeMapKey(scopeKey)] = slots;
@@ -1365,7 +1413,7 @@
         // The stage is the only scope with an empty key; a nested MovieClip stays flattened.
         var allowMovieClip = scopeKey === "";
         if (!instanceRowEligible(instance, allowMovieClip)) return null;
-        var run = instanceRun(instance, layer, frameIndex, from, to, allowMovieClip);
+        var run = instanceRun(instance, layer, layerIndex, frameIndex, from, to, allowMovieClip);
         if (!run) return null;
         return registerInstance(run.instance, scopeKey, layerIndex, elementIndex, slot,
             run.start - run.origin, run.start - from, run.end - from + 1, layerName);
@@ -1449,7 +1497,8 @@
     }
     /**
      * Reads a grouped layer's instance rows: one for a one-frame target, one per tween keyframe for
-     * a multi-frame Graphic, whose playhead restarts there.
+     * a multi-frame Graphic, whose playhead restarts there, and one for a MovieClip, which keeps
+     * playing across its keyframes.
      * @param elements Layer elements.
      * @param layer Layer that holds the instance.
      * @param from First exported scope frame.
@@ -1460,13 +1509,16 @@
      */
     function groupInstanceSlot(elements, layer, from, scopeKey, layerIndex, slot) {
         var name = String(layer.name || "Layer " + layerIndex);
+        // The stage is the only scope with an empty key, like pushInstanceRow.
+        var allowMovieClip = scopeKey === "";
         var runs = groupInstanceRuns(scopeKey, layerIndex, from);
         if (!runs) {
             if (elements.length !== 1 || !symbolElement(elements[0])) return null;
             if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
-            if (!instanceRowEligible(elements[0], false)) return null;
+            if (!instanceRowEligible(elements[0], allowMovieClip)) return null;
+            var movieClip = String(elements[0].symbolType || elements[0].libraryItem.itemType) === SYMBOL_MOVIE_CLIP;
             var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
-                from - Number(layer.frames[from].startFrame || 0), 0,
+                from - instanceOrigin(layer, layerIndex, from, elements[0].libraryItem.name, movieClip), 0,
                 toFor(scopeKey) - fromFor(scopeKey) + 1, name);
             return info ? { instance: info } : null;
         }
@@ -1481,11 +1533,25 @@
             var run = runs[runIndex], runFrame = layer.frames[run.start];
             var runElement = runFrame && runFrame.elements && runFrame.elements.length === 1 &&
                 symbolElement(runFrame.elements[0]) ? runFrame.elements[0] : null;
-            if (!runElement || !instanceRowEligible(runElement, false)) {
+            if (!runElement || !instanceRowEligible(runElement, allowMovieClip)) {
                 throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
             }
-            // A held keyframe before the range keeps its own start; a converted frame starts at itself.
-            var elapsed = run.start - Number(runFrame.startFrame || 0);
+            // One run carries one playback token, so every visible frame of it must play the admitted
+            // target: a Graphic tail or span on the same item restarts at its keyframe and cannot
+            // share the row. Ineligible frames cancel the group (never return to the shape path).
+            for (var runFrameIndex = run.start; runFrameIndex < run.end; runFrameIndex++) {
+                var frame = layer.frames[runFrameIndex];
+                var frameElement = frame && frame.elements && frame.elements.length === 1 && frame.elements[0];
+                if (!frameElement || !symbolElement(frameElement) ||
+                    String(frameElement.symbolType || (frameElement.libraryItem && frameElement.libraryItem.itemType)) !==
+                        run.symbolType) {
+                    throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+                }
+            }
+            // ADR 0008 origin: a MovieClip run counts from its appearance start, even before the
+            // exported range; a Graphic run keeps the keyframe that holds it.
+            var elapsed = run.start - instanceOrigin(layer, layerIndex, run.start, runElement.libraryItem.name,
+                run.symbolType === SYMBOL_MOVIE_CLIP);
             var registered = registerInstance(runElement, scopeKey, layerIndex, 0, slot, elapsed,
                 run.start - fromFor(scopeKey), run.end - fromFor(scopeKey), name);
             // instanceRowEligible repeats registerInstance's own gates; a future drift still bakes.
@@ -1515,13 +1581,16 @@
         return starts;
     }
     /**
-     * Lists the separate runs a grouped multi-frame Graphic target needs in the exported range.
-     * Its playhead restarts at each keyframe, so the layer needs one row per keyframe; a one-frame
-     * target needs the single row groupInstanceSlot writes.
+     * Lists the separate runs a grouped multi-frame instance target needs in the exported range.
+     * A Graphic restarts its playhead at each tween keyframe, so the layer needs one row per
+     * keyframe; a MovieClip keeps playing across its keyframes (probe, docs/animate-quirks.md), so
+     * one run covers its continuous appearance, the whole grouped range. A one-frame target needs
+     * the single row groupInstanceSlot writes.
      * @param scopeKey Scope wire key.
      * @param layerIndex Zero-based scope layer index.
      * @param from First exported scope frame.
-     * @returns Run boundaries in absolute frames, or null when one row covers the range.
+     * @returns Run boundaries in absolute frames (each with the admitted target's symbol type), or
+     *     null when one row covers the range.
      */
     function groupInstanceRuns(scopeKey, layerIndex, from) {
         var spans = [], storedSpans = scopeGroups[scopeMapKey(scopeKey)] || [];
@@ -1529,15 +1598,19 @@
             if (storedSpans[spanIndex].layer === layerIndex) spans.push(storedSpans[spanIndex]);
         }
         if (!spans.length || spans[0].multiFrame !== true) return null;
+        var to = toFor(scopeKey), symbolType = String(spans[0].symbolType || "");
+        // commitGroupSpans' hold checks require the same instance on every exported frame outside the
+        // spans, so a MovieClip's appearance has no gap inside [from, to] and one run can cover it.
+        if (symbolType === SYMBOL_MOVIE_CLIP) return [{ start: from, end: to + 1, symbolType: symbolType }];
         var starts = (scopeKeyframes[scopeMapKey(scopeKey)] || {})[layerIndex] || [];
-        var to = toFor(scopeKey), bounds = [from];
+        var bounds = [from];
         for (var startIndex = 0; startIndex < starts.length; startIndex++) {
             if (starts[startIndex] > from && starts[startIndex] <= to) bounds.push(starts[startIndex]);
         }
         bounds.push(to + 1);
         var runs = [];
         for (var boundIndex = 0; boundIndex + 1 < bounds.length; boundIndex++) {
-            runs.push({ start: bounds[boundIndex], end: bounds[boundIndex + 1] });
+            runs.push({ start: bounds[boundIndex], end: bounds[boundIndex + 1], symbolType: symbolType });
         }
         return runs;
     }
@@ -1545,16 +1618,20 @@
      * Tells whether a non-rotating span animates its target's instance row.
      * A nested Graphic shares one precomp with a G span; the compact E path stays only for the
      * single E-compactable placement, whose flattened path is smaller than an instance row.
+     * A MovieClip takes the same row on the stage only, where a MovieClip row exists; its Classic
+     * tween only moves it, so the row's playback is the untweened one (docs/animate-quirks.md).
      * @param frames Converted layer frames.
      * @param end Terminal keyframe.
      * @param startEl Span start element.
+     * @param allowMovieClip Whether the scope may write a MovieClip row.
      * @returns True when the span animates an instance row.
      */
-    function instanceSpanTarget(frames, end, startEl) {
-        if (!startEl || !symbolElement(startEl) || !instanceRowEligible(startEl, false)) return false;
+    function instanceSpanTarget(frames, end, startEl, allowMovieClip) {
+        if (!startEl || !symbolElement(startEl) || !instanceRowEligible(startEl, allowMovieClip)) return false;
         // A Classic tween does not change a Graphic's playback, and each tween keyframe restarts it at
         // that keyframe's own firstFrame (probe, docs/animate-quirks.md), so a multi-frame target takes
         // the row too: groupInstanceRuns writes one run per keyframe, which the wire grammar allows.
+        // A MovieClip keeps playing across those keyframes, so it takes one run for the appearance.
         var endEl = frames[end].elements.length === 1 && frames[end].elements[0];
         if (!endEl || !endEl.libraryItem || endEl.libraryItem.name !== startEl.libraryItem.name) return false;
         return !keepsCompactPath(startEl);

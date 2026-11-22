@@ -24,6 +24,7 @@ import {
     movieClipSummary,
     runMovieClipComparison,
     runMovieClipEdgeComparison,
+    runMovieClipTweenSizeComparison,
 } from "../lib/lottie-movieclip-render.mjs";
 import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie-render.mjs";
 import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
@@ -953,12 +954,33 @@ try {
                 publishedFrames: movieClipResult.published,
                 ...movieClipSummary(JSON.parse(await readFile(movieClipResult.animationPath, "utf8"))),
                 frames: movieClipResult.frames,
+                tweenBands: movieClipResult.tweenBands,
             },
             null,
             2,
         )}\n`,
     );
     console.log(`MovieClip runtime playback compared from the published Canvas capture (${movieClipDir}).`);
+
+    // Size only (not gated): the MovieClip row against the same span baked by an unsupported rotation mode.
+    const sizeDir = join(movieClipDir, "tween-size");
+    await mkdir(sizeDir, { recursive: true });
+    const sizeDocument = await createSavedAs3Document(
+        runJsfl,
+        pathToFileURL(join(sizeDir, "lottie-movieclip-tween-size.fla")).href,
+        "",
+    );
+    movieClipDocuments.push(sizeDocument);
+    const tweenSize = await runMovieClipTweenSizeComparison({
+        document: sizeDocument,
+        outputDir: sizeDir,
+        runValue: (code, operation) => runValue(runJsfl, code, operation),
+        runExportLottie,
+        requireToolSuccess,
+    });
+    console.log(
+        `MovieClip tween size: ${tweenSize.rowBytes} B row against ${tweenSize.bakedBytes} B baked (${Math.round(tweenSize.ratio * 100)}%).`,
+    );
 
     // Every edges case is asserted to match the published capture, including the hoisted nested clips.
     const edgeDir = join(movieClipDir, "edges");

@@ -81,8 +81,9 @@ function groupChannelErrors(actual, expected, positionError) {
 }
 /**
  * Tells whether a span target keeps the group path's one-frame assumption.
- * A multi-frame item fits only for an admitted instance target, whose per-keyframe rows carry its
- * playback `tm` (see `instanceSpanTarget` in the entry).
+ * A multi-frame item fits only for an admitted instance target, whose rows carry its playback `tm`
+ * (one per tween keyframe for a Graphic, one for a MovieClip's continuous appearance; see
+ * `instanceSpanTarget` in the entry).
  * @param item Animate Library item, possibly missing.
  * @param multiFrame Whether an admitted multi-frame instance target is allowed.
  * @returns True for a one-frame item, or an admitted multi-frame item.
@@ -100,7 +101,7 @@ function groupTargetFits(item, multiFrame) {
  * @param total Unwrapped endpoint rotation delta from the span's rotate mode and turn count;
  *     the caller only passes it when its magnitude exceeds 0.001, so a non-rotating span
  *     never reaches this function with a turn total, and an instance span passes 0.
- * @param multiFrame Whether an instance target may hold a multi-frame Graphic (its rows carry `tm`).
+ * @param multiFrame Whether an instance target may hold a multi-frame Graphic or MovieClip (its rows carry `tm`).
  * @returns Fallback reason or the start and end transforms.
  */
 function groupSpanEndpoints(frames, start, end, ease, customEase, total, multiFrame) {
@@ -125,19 +126,24 @@ function groupSpanEndpoints(frames, start, end, ease, customEase, total, multiFr
  * @param ease Numeric Classic ease.
  * @param customEase Whether the span uses unsupported ease settings.
  * @param total Unwrapped endpoint rotation delta; a non-rotating instance span passes 0.
- * @param instanceTarget Whether the span animates an instance row.
+ * @param mode Instance-row admission: `shape` for a flattened group, `instance` for a non-rotating
+ *     instance span, `rotation` for a rotating instance span, which still fits its rotation pivot.
  * @param startEl Span start element.
  * @returns `group` when the candidate was added, else the bake reason.
  */
-function addGroupSpan(groups, frames, layer, start, end, ease, customEase, total, instanceTarget, startEl) {
+function addGroupSpan(groups, frames, layer, start, end, ease, customEase, total, mode, startEl) {
     var item = startEl.libraryItem;
-    // Fits only when the multi-frame admission is allowed: that flag decides the per-keyframe rows.
-    var multiFrame = !!instanceTarget && !groupTargetFits(item, false);
+    var instanceTarget = mode === "instance";
+    // A rotating instance span (mode "rotation") admits a multi-frame target too, while staying out
+    // of `instanceTarget` so the layer still fits its pivot rather than assuming the origin.
+    var multiFrame = (mode === "instance" || mode === "rotation") && !groupTargetFits(item, false);
     var endpoints = groupSpanEndpoints(frames, start, end, ease, customEase, total, multiFrame);
     if (!(endpoints instanceof Array)) return endpoints;
     // groupSpanEndpoints proved both endpoints' items exist, so the name read below is safe.
     groups.push({ layer: layer, start: start, end: end, ease: ease, customEase: customEase,
         first: endpoints[0], last: endpoints[1], item: item.name,
+        // The entry picks per-keyframe runs or one appearance run from this token.
+        symbolType: String(startEl.symbolType || item.itemType),
         instanceTarget: instanceTarget, multiFrame: multiFrame });
     return "group";
 }
@@ -297,7 +303,7 @@ function adjacentSpansAgree(previous, next) {
  * @param last Last frame index (inclusive).
  * @param expected Decomposed transform the frames must keep.
  * @param itemName Library item name the frames must keep.
- * @param multiFrame Whether the target is an admitted multi-frame Graphic instance row.
+ * @param multiFrame Whether the target is an admitted multi-frame instance row.
  * @returns -1 when the pose holds, else the first frame that differs.
  */
 function holdsPose(frames, first, last, expected, itemName, multiFrame) {
@@ -345,16 +351,17 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     for (var targetIndex = 0; targetIndex < candidates.length; targetIndex++) {
         if (!candidates[targetIndex].instanceTarget) everyInstanceTarget = false;
     }
-    // A multi-frame Graphic instance row restarts its playhead per keyframe, so the held frames
-    // around the spans are verified like a one-frame target's.
-    var multiFrameTarget = everyInstanceTarget && candidates[0].multiFrame === true;
+    // A multi-frame instance row carries playback, so the held frames around the spans are verified
+    // like a one-frame target's: a Graphic restarts at each keyframe, a MovieClip keeps playing.
+    // Each hold is checked against the target of the span whose pose it holds.
     for (var index = 0; index < candidates.length; index++) {
         var candidate = candidates[index];
         if (candidate.item !== itemName) return "classic;group=item";
         var holdFrom = index === 0 ? from : candidates[index - 1].end;
         if (holdFrom <= candidate.start - 1) {
             var holdFrame = holdsPose(layerFrames, holdFrom, candidate.start - 1,
-                index === 0 ? candidate.first : candidates[index - 1].last, itemName, multiFrameTarget);
+                index === 0 ? candidate.first : candidates[index - 1].last, itemName,
+                candidate.multiFrame === true);
             if (holdFrame >= 0) {
                 return "classic;group=hold:" + (index === 0 ? "lead" : "gap") + "@" + (holdFrame + 1);
             }
@@ -362,7 +369,8 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     }
     var lastSpan = candidates[candidates.length - 1];
     if (lastSpan.end <= to) {
-        var tailFrame = holdsPose(layerFrames, lastSpan.end, to, lastSpan.last, itemName, multiFrameTarget);
+        var tailFrame = holdsPose(layerFrames, lastSpan.end, to, lastSpan.last, itemName,
+            lastSpan.multiFrame === true);
         if (tailFrame >= 0) return "classic;group=hold:tail@" + (tailFrame + 1);
     }
     // Adjacent spans share one keyframe; the converter collapses that key only when both

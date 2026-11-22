@@ -817,7 +817,7 @@ test("non-rotating fixture covers a held lead and a multi-frame instance-row twe
     assert.match(code, /"spans":\[\{"start":3,"end":8,/);
 });
 
-test("multiframe-modes fixture covers every reproducible mode and a baked rotation", () => {
+test("multiframe-modes fixture covers every reproducible mode and a rotating instance row", () => {
     const fixture = TWEEN_FIXTURES["multiframe-modes"];
     // Each mode band authors its playback on the tween target, which the fixture JSFL reads back.
     assert.deepEqual(
@@ -831,7 +831,7 @@ test("multiframe-modes fixture covers every reproducible mode and a baked rotati
         ],
     );
     assert.equal(fixture.specs[3].spans?.length, 2, "the two-span layer starts a keyframe mid-range");
-    // Only the rotating multi-frame target bakes; every reproducible mode keeps instance rows.
+    // Every band keeps instance rows; a rotating auto/zero-turn target takes the G rotation too.
     assert.deepEqual(
         fixture.regions.map(({ layer, reason }) => [layer, reason]),
         [
@@ -839,7 +839,7 @@ test("multiframe-modes fixture covers every reproducible mode and a baked rotati
             ["smoke_multiframe_single", "group"],
             ["smoke_multiframe_first", "group"],
             ["smoke_multiframe_twospan", "group"],
-            ["smoke_multiframe_rotating", "classic"],
+            ["smoke_multiframe_rotating", "group"],
         ],
     );
     assert.deepEqual(fixture.instanceRuns, [
@@ -847,6 +847,12 @@ test("multiframe-modes fixture covers every reproducible mode and a baked rotati
         { asset: "comp_tween_single3", runs: 2 },
         { asset: "comp_tween_first3", runs: 2 },
         { asset: "comp_tween_twospan3", runs: 3 },
+        { asset: "comp_tween_rotating3", runs: 2 },
+    ]);
+    // Each per-keyframe run of the rotating Graphic carries the same G rotation.
+    assert.deepEqual(fixture.groupRotations, [
+        { start: 0, end: 20 },
+        { start: 0, end: 20 },
     ]);
     const code = buildTweenFixtureCode(
         "file:///fixture.fla",
