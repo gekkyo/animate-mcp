@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { convert } from "../../src/tools/lottie/convert.js";
 import { registerExportLottie } from "../../src/tools/lottie/export-lottie.js";
 
 /**
@@ -37,6 +38,16 @@ export const extractionWithRows = (path: string, rows: string[], start = 0, end 
         `META|${encodeURIComponent(path)}|${encodeURIComponent(path ? (path.split("/").at(-1) ?? "movie.fla") : "Untitled")}|24|550|400|${total}|${start}|${end}`,
         ...rows,
     ].join("\n");
+
+/**
+ * Converts one harness extraction and names its stage layers in array order.
+ * Slot or kind collisions throw here, so tests that change instance runs or slots call it.
+ * @param payload Raw JSFL extraction.
+ * @returns Layer names, top first.
+ */
+export function stageLayerNames(payload: unknown): string[] {
+    return convert(String(payload)).animation.layers.map((layer) => layer.nm ?? "unnamed");
+}
 
 /**
  * Reads the first x coordinate from each extracted shape row.

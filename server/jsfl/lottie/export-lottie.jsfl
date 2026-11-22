@@ -245,22 +245,14 @@
     function sameInstance(left, right) {
         if (!left.libraryItem || !right.libraryItem || left.libraryItem.name !== right.libraryItem.name) return false;
         if (String(left.symbolType) !== String(right.symbolType)) return false;
-        // Animate reports a MovieClip's current inner frame as firstFrame, so it changes every frame
-        // and must not split one run; a MovieClip's playback settings are its own timeline instead.
+        // Animate returns undefined for a MovieClip's firstFrame and loop (live-probed), and NaN !== NaN
+        // would split every run, so they are not compared; its playback is its own timeline instead.
         var symbolType = String(left.symbolType || left.libraryItem.itemType);
         if (symbolType !== SYMBOL_MOVIE_CLIP) {
             if (String(left.loop) !== String(right.loop)) return false;
             if (Number(left.firstFrame) !== Number(right.firstFrame)) return false;
         }
-        var leftMatrix = left.matrix, rightMatrix = right.matrix;
-        if (!leftMatrix || !rightMatrix) return false;
-        var names = ["a", "b", "c", "d", "tx", "ty"];
-        for (var nameIndex = 0; nameIndex < names.length; nameIndex++) {
-            if (Math.abs(Number(leftMatrix[names[nameIndex]]) - Number(rightMatrix[names[nameIndex]])) > 0.000001) {
-                return false;
-            }
-        }
-        return true;
+        return sameHoistMatrix(left.matrix, right.matrix);
     }
     /**
      * Reads the contiguous frames around one slot where the same instance holds.
@@ -559,14 +551,15 @@
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if (!symbolElement(element) || !element.libraryItem) continue;
-                    var childItem = element.libraryItem;
-                    var childType = String(element.symbolType || childItem.itemType);
-                    // A Graphic keeps one shared definition; any other symbol (including a nested
-                    // MovieClip, which must not follow the parent's time remap) flattens.
-                    if (planChildren && childType === SYMBOL_GRAPHIC && symbolEligible(childItem)) {
-                        planSymbol(childItem, childAncestors);
+                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
+                    // Graphic children keep one shared definition, and a MovieClip is planned too so the
+                    // hoist pass can reference it as a definition; a MovieClip below a MovieClip stays
+                    // flattened and never takes a row, so planning it only costs a scan.
+                    if (planChildren && (symbolType === SYMBOL_GRAPHIC || symbolType === SYMBOL_MOVIE_CLIP) &&
+                        symbolEligible(element.libraryItem)) {
+                        planSymbol(element.libraryItem, childAncestors);
                     } else {
-                        scanItem(childItem, childAncestors, false);
+                        scanItem(element.libraryItem, childAncestors, false);
                     }
                 }
             }
@@ -614,7 +607,16 @@
     planStageSymbols(timeline, firstFrame, lastFrame);
     var hasTween = hasTweenInRange(timeline, firstFrame, lastFrame) || plannedTween;
     // A temp copy can lose relative AS3 dependencies; a sibling copy can lose sound source links.
-    var skipCopyForSourceLinks = hasTween && originalPathURI && (doc.docClass || doc.as3SourcePath);
+    // HTML5 Canvas documents do not expose the AS3-only members; treat them as having none.
+    var sourceDocClass = "", sourceAs3Path = "";
+    try {
+        sourceDocClass = doc.docClass || "";
+        sourceAs3Path = doc.as3SourcePath || "";
+    } catch (sourceError) {
+        sourceDocClass = "";
+        sourceAs3Path = "";
+    }
+    var skipCopyForSourceLinks = hasTween && originalPathURI && (sourceDocClass || sourceAs3Path);
     var needsCopy = hasTween && originalPathURI && !skipCopyForSourceLinks;
     if (needsCopy) {
         if (typeof originalDoc.isModified !== "function") {
@@ -911,24 +913,46 @@
      * @returns True if the tween could not be exported.
      */
     function skipTweenFrame(frame, key, frameIndex, layerName) {
+        var outcome = tweenFrameOutcome(frame, key);
         var result = bakeResults[key];
-        if (result && typeof result === "object") {
-            diag(frameIndex, layerName, "tween-baked", result.detail ? result.reason + ";" + result.detail : result.reason);
+        if (outcome === "baked") {
+            // Object results carry a reason (and optional detail); plain strings are the reason itself.
+            var bakedReason = result && typeof result === "object"
+                ? (result.detail ? result.reason + ";" + result.detail : result.reason)
+                : result;
+            diag(frameIndex, layerName, "tween-baked", bakedReason);
             return false;
         }
-        if (result === "group") return false;
+        if (outcome !== "omitted") return false;
+        // Motion conversion left property keys and a stale matrix in the Animate probe.
+        diag(frameIndex, layerName, "tween", result || (frame.tweenType === "motion object" ? "motion-not-supported" : ""));
+        return true;
+    }
+    /**
+     * Classifies one tween frame's bake result.
+     * @param frame Frame record.
+     * @param key Bake lookup key for the frame.
+     * @returns "baked" for an informational bake, "omitted" when extraction drops the frame, else "".
+     */
+    function tweenFrameOutcome(frame, key) {
+        var result = bakeResults[key];
+        if (result && typeof result === "object") return "baked";
+        if (result === "group") return "";
         // Some reasons carry a layer-scoped ";detail" suffix (e.g. classic;group=hold:gap@6, one-based).
         var token = typeof result === "string" ? result.split(";")[0] : result;
         if (token === "classic" || token === "shape" || token === "unsupported-ease" ||
             token === "ease-out-of-tolerance" || token === "rotation-mode" ||
-            token === "skew" || token === "group-out-of-tolerance") {
-            diag(frameIndex, layerName, "tween-baked", result);
-        } else if (result || (frame.tweenType && frame.tweenType !== "none")) {
-            // Motion conversion left property keys and a stale matrix in the Animate probe.
-            diag(frameIndex, layerName, "tween", result || (frame.tweenType === "motion object" ? "motion-not-supported" : ""));
-            return true;
-        }
-        return false;
+            token === "skew" || token === "group-out-of-tolerance") return "baked";
+        return result || (frame.tweenType && frame.tweenType !== "none") ? "omitted" : "";
+    }
+    /**
+     * Tells whether extraction omits one tween frame's content, without reporting it.
+     * @param frame Frame record.
+     * @param key Bake lookup key for the frame.
+     * @returns True when the frame stays unexported.
+     */
+    function tweenFrameOmitted(frame, key) {
+        return tweenFrameOutcome(frame, key) === "omitted";
     }
     /**
      * Tells whether an element is a raw shape that readRectangle can inspect.
@@ -989,22 +1013,8 @@
         }
         var matrix;
         try {
-            matrix = instance.matrix;
+            matrix = composeInstanceMatrix(parentMatrix, instance.matrix);
             if (!matrix) {
-                throw new Error("invalid matrix");
-            }
-            if (parentMatrix) {
-                matrix = {
-                    a: parentMatrix.a * matrix.a + parentMatrix.c * matrix.b,
-                    b: parentMatrix.b * matrix.a + parentMatrix.d * matrix.b,
-                    c: parentMatrix.a * matrix.c + parentMatrix.c * matrix.d,
-                    d: parentMatrix.b * matrix.c + parentMatrix.d * matrix.d,
-                    tx: parentMatrix.a * matrix.tx + parentMatrix.c * matrix.ty + parentMatrix.tx,
-                    ty: parentMatrix.b * matrix.tx + parentMatrix.d * matrix.ty + parentMatrix.ty
-                };
-            }
-            if (!isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
-                !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty)) {
                 throw new Error("invalid composed matrix");
             }
             // Animate's scaleX=0 readback is a small nonzero matrix value, not exact zero.
@@ -1046,6 +1056,13 @@
                         diag(parentFrame, layerName, "mask");
                     } else if (symbolElement(child)) {
                         var childElapsed = innerFrame - Number(frame.startFrame || 0);
+                        if (String(child.symbolType || (child.libraryItem && child.libraryItem.itemType)) ===
+                            SYMBOL_MOVIE_CLIP) {
+                            var childKey = "$" + (child.libraryItem ? child.libraryItem.name : "");
+                            // A hoisted clip is a stage row of its own, so this definition drops it.
+                            if (hoistPlan[childKey] === true) continue;
+                            diag(parentFrame, layerName, "nested-movieclip");
+                        }
                         var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix, localOnly);
                         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
                             extracted.push(descendants[descendantIndex]);
@@ -1177,6 +1194,9 @@
                         for (var layerIndex = 0; layerIndex < scopeTimeline.layers.length; layerIndex++) {
                             var layer = scopeTimeline.layers[layerIndex];
                             var layerName = String(layer.name || "Layer " + layerIndex);
+                            // A hoisted clip takes its sibling slot where its ancestor layer sits in this
+                            // frame, so its stacking stays inside that layer's band.
+                            if (isStage) emitHoistLayerRuns(layerIndex, frameIndex, shapes);
                             var layerFrame = layer.frames[frameIndex];
                             var elements = layerFrame && layerFrame.elements && layerFrame.elements.length
                                 ? layerFrame.elements
@@ -1289,10 +1309,13 @@
                     emitScopeSpans(scopeKey, slots);
                     extracted = true;
                 } catch (slotError) {
-                    if (!slotError || (slotError.exportKind !== "group-slot" && slotError.exportKind !== "nested-slot")) {
+                    if (!slotError || (slotError.exportKind !== "group-slot" && slotError.exportKind !== "nested-slot" &&
+                        slotError.exportKind !== "hoist-slot")) {
                         throw slotError;
                     }
-                    retries++;
+                    // A hoist-slot retry drops one clip's plan each time, so it cannot loop forever and
+                    // must not use up the grouped-layer retry budget.
+                    if (slotError.exportKind !== "hoist-slot") retries++;
                     if (retries > scopeTimeline.layers.length) {
                         throw new Error("Lottie export could not bake a grouped layer after " + retries +
                             " slot retries (layer " + (slotError.layer + 1) + ", " + slotError.detail +
@@ -1300,9 +1323,10 @@
                     }
                     if (slotError.exportKind === "group-slot") {
                         cancelGroupLayer(groupState, scopeKey, slotError.layer, slotError.detail, from, to);
-                    } else {
+                    } else if (slotError.exportKind === "nested-slot") {
                         nestedDisabled[bakeKey(scopeKey, slotError.layer, from)] = true;
                     }
+                    // hoist-slot: emitHoistRun already dropped that clip's plan, so the retry flattens it.
                     for (var addedIndex = usedOrder.length - 1; addedIndex >= usedCount; addedIndex--) {
                         delete usedSymbols["$" + usedOrder[addedIndex].name];
                         usedOrder.length = addedIndex;
@@ -1361,6 +1385,15 @@
                 diag(frameIndex, layerName, elementKind(element));
             }
             return;
+        }
+        var symbolType = String(element.symbolType || (element.libraryItem && element.libraryItem.itemType));
+        if (symbolType === SYMBOL_MOVIE_CLIP && scopeKey !== "") {
+            var clipKey = "$" + (element.libraryItem ? element.libraryItem.name : "");
+            // A hoisted clip is a stage row; the definition must not also flatten its content.
+            if (hoistPlan[clipKey] === true) return;
+            // Otherwise it stays flattened: its inner frame follows the definition's own time, not the
+            // published MovieClip's, so say so instead of drifting silently.
+            diag(frameIndex, layerName, "nested-movieclip");
         }
         var info = pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex, fromFor(scopeKey),
             toFor(scopeKey), scopeKey, layerIndex, elementIndex, shapes.length, layerName);
@@ -1579,9 +1612,326 @@
         }
         return null;
     }
+    // Hoisted nested MovieClips: which clip items may become stage rows, their visible runs per stage
+    // layer, and the continuous appearance each run continues from.
+    var clipReach = {}, hoistPlan = {}, hoistRuns = [], hoistLayerRuns = {};
+    /**
+     * Composes a parent matrix with a child instance matrix.
+     * @param parent Composed parent matrix, or null for the stage.
+     * @param matrix Child instance matrix.
+     * @returns Composed matrix, or null when a component is unreadable.
+     */
+    function composeInstanceMatrix(parent, matrix) {
+        if (!matrix) return null;
+        var values = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+        for (var valueIndex = 0; valueIndex < values.length; valueIndex++) {
+            if (!isFinite(values[valueIndex])) return null;
+        }
+        if (!parent) return { a: matrix.a, b: matrix.b, c: matrix.c, d: matrix.d, tx: matrix.tx, ty: matrix.ty };
+        return {
+            a: parent.a * matrix.a + parent.c * matrix.b,
+            b: parent.b * matrix.a + parent.d * matrix.b,
+            c: parent.a * matrix.c + parent.c * matrix.d,
+            d: parent.b * matrix.c + parent.d * matrix.d,
+            tx: parent.a * matrix.tx + parent.c * matrix.ty + parent.tx,
+            ty: parent.b * matrix.tx + parent.d * matrix.ty + parent.ty
+        };
+    }
+    /**
+     * Records where each Library item reachable from the stage is placed, so one shared definition is
+     * hoisted only when every placement allows it.
+     * @param instance Animate symbol instance.
+     * @param underMovie Whether an ancestor instance is a MovieClip.
+     * @param seen Reached (item, ancestor kind) pairs already walked.
+     */
+    function collectClipReach(instance, underMovie, seen) {
+        if (!instance || !symbolElement(instance)) return;
+        var item = instance.libraryItem;
+        if (!item || !item.timeline) return;
+        var key = "$" + item.name;
+        var reach = clipReach[key] ||
+            (clipReach[key] = { graphic: false, movie: false, omitted: false, item: item });
+        if (underMovie) reach.movie = true;
+        else reach.graphic = true;
+        // A color effect omits the whole subtree, so a clip below one must not also render as a row.
+        if (instance.colorMode && instance.colorMode !== "none") {
+            reach.omitted = true;
+            return;
+        }
+        var visit = key + (underMovie ? "|m" : "|g");
+        if (seen[visit]) return;
+        seen[visit] = true;
+        var symbolTimeline = item.timeline;
+        var childUnderMovie = underMovie || String(instance.symbolType || item.itemType) === SYMBOL_MOVIE_CLIP;
+        for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
+            var layer = symbolTimeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            for (var frameIndex = 0; frameIndex < symbolTimeline.frameCount; frameIndex++) {
+                var frame = layer.frames[frameIndex];
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    collectClipReach(elements[elementIndex], childUnderMovie, seen);
+                }
+            }
+        }
+    }
+    /**
+     * Decides which nested MovieClips may become stage rows: every placement below Graphics only, no
+     * omitted placement, and a supported item. Others stay flattened and are diagnosed where read.
+     */
+    function decideHoistedClips() {
+        var seen = {};
+        for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+            var layer = timeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            for (var frameIndex = firstFrame; frameIndex <= lastFrame && frameIndex < layer.frames.length; frameIndex++) {
+                var frame = layer.frames[frameIndex];
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                    collectClipReach(elements[elementIndex], false, seen);
+                }
+            }
+        }
+        for (var key in clipReach) {
+            var reach = clipReach[key];
+            if (!reach.graphic || reach.movie || reach.omitted) continue;
+            // The copy's item is the baked one when it exists; the walked item is the same name otherwise.
+            var item = libraryItemByName(key.slice(1)) || reach.item;
+            if (!item || String(item.itemType) !== SYMBOL_MOVIE_CLIP || !symbolEligible(item)) continue;
+            hoistPlan[key] = true;
+        }
+    }
+    /**
+     * Walks one stage instance's nested content and records hoist candidates on one stage frame.
+     * @param instance Animate symbol instance.
+     * @param parentMatrix Composed ancestor matrix, or null.
+     * @param elapsed Frames since this instance's exposure began.
+     * @param path Placement path below the stage layer.
+     * @param layerIndex Stage layer holding the outermost instance.
+     * @param layerName Stage layer name.
+     * @param records Candidate records for this stage frame.
+     */
+    function collectHoistFrame(instance, parentMatrix, elapsed, path, layerIndex, layerName, records) {
+        var item = instance && instance.libraryItem;
+        if (!item || !item.timeline || !symbolElement(instance)) return;
+        var symbolType = String(instance.symbolType || item.itemType);
+        if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) return;
+        if (instance.colorMode && instance.colorMode !== "none") return;
+        var matrix = composeInstanceMatrix(parentMatrix, instance.matrix);
+        if (!matrix) return;
+        // Reading a definition's own frames must see the saved (or baked) timeline, like extraction does.
+        refreshItem(item);
+        var symbolTimeline = item.timeline;
+        var playback = symbolFrame(instance, elapsed, item, symbolTimeline, movieScriptPlans);
+        if (!playback) return;
+        var innerFrame = playback.frame;
+        for (var innerLayerIndex = 0; innerLayerIndex < symbolTimeline.layers.length; innerLayerIndex++) {
+            var innerLayer = symbolTimeline.layers[innerLayerIndex];
+            if (innerLayer.layerType === "mask" || innerLayer.layerType === "masked") continue;
+            var frame = innerLayer.frames[innerFrame];
+            // A frame whose tween extraction omits cannot be hoisted either; its content is not exported.
+            if (frame && tweenFrameOmitted(frame, bakeKey(item.name, innerLayerIndex, innerFrame))) continue;
+            var elements = frame && frame.elements ? frame.elements : [];
+            var frameStart = Number((frame && frame.startFrame) || 0);
+            // Reverse order keeps the front element first, so its hoisted row takes the lower slot.
+            for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                var child = elements[elementIndex];
+                if (!child || !symbolElement(child) || !child.libraryItem) continue;
+                var childType = String(child.symbolType || child.libraryItem.itemType);
+                var childPath = path + "/" + innerLayerIndex + ":" + elementIndex;
+                if (childType === SYMBOL_MOVIE_CLIP) {
+                    if (hoistPlan["$" + child.libraryItem.name] !== true) continue;
+                    records.push({
+                        path: layerIndex + "|" + childPath,
+                        itemName: child.libraryItem.name,
+                        item: child.libraryItem,
+                        name: String(child.name || child.libraryItem.name),
+                        matrix: composeInstanceMatrix(matrix, child.matrix),
+                        layerIndex: layerIndex,
+                        layerName: layerName
+                    });
+                } else if (childType === SYMBOL_GRAPHIC) {
+                    collectHoistFrame(child, matrix, innerFrame - frameStart, childPath, layerIndex, layerName,
+                        records);
+                }
+            }
+        }
+    }
+    /**
+     * Tells whether two composed clip matrices are the same pose.
+     * @param left First matrix.
+     * @param right Second matrix.
+     * @returns True when every component matches.
+     */
+    function sameHoistMatrix(left, right) {
+        if (!left || !right) return false;
+        var names = ["a", "b", "c", "d", "tx", "ty"];
+        for (var nameIndex = 0; nameIndex < names.length; nameIndex++) {
+            if (Math.abs(Number(left[names[nameIndex]]) - Number(right[names[nameIndex]])) > 0.000001) return false;
+        }
+        return true;
+    }
+    /**
+     * Collects the hoisted clips' visible runs over the exported stage frames.
+     * @param from First exported stage frame.
+     * @param to Last exported stage frame.
+     */
+    function collectHoistRuns(from, to) {
+        // Nothing to hoist: skip the whole walk.
+        var hasPlan = false;
+        for (var planKey in hoistPlan) {
+            hasPlan = true;
+            break;
+        }
+        if (!hasPlan) return;
+        var perPath = {}, layerPathOrder = {}, veto = {}, pathSerial = 0;
+        for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+            timeline.currentFrame = frameIndex;
+            var records = [];
+            for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+                var layer = timeline.layers[layerIndex];
+                if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+                var frame = layer.frames[frameIndex];
+                // A stage frame whose tween is omitted cannot host a hoisted clip's ancestor content.
+                if (frame && tweenFrameOmitted(frame, bakeKey("", layerIndex, frameIndex))) continue;
+                var elements = frame && frame.elements ? frame.elements : [];
+                for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                    var element = elements[elementIndex];
+                    if (!element || !symbolElement(element) || !element.libraryItem) continue;
+                    // A stage MovieClip's children have a MovieClip ancestor, so they never hoist.
+                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
+                    if (symbolType !== SYMBOL_GRAPHIC) continue;
+                    collectHoistFrame(element, null, frameIndex - Number(frame.startFrame || 0),
+                        layerIndex + "|" + elementIndex, layerIndex, String(layer.name || "Layer " + layerIndex), records);
+                }
+            }
+            for (var recordIndex = 0; recordIndex < records.length; recordIndex++) {
+                var record = records[recordIndex];
+                var entry = perPath[record.path];
+                if (!entry) {
+                    entry = perPath[record.path] =
+                        { record: record, frames: [], appear: frameIndex, serial: pathSerial++ };
+                    // Keep the stacking order the frame that introduces the path shows: insert it before
+                    // the first already-known path of the same layer that sits behind it here. Records
+                    // arrive front to back, so a path first seen later can still land in front.
+                    var layerOrder = layerPathOrder[record.layerIndex] ||
+                        (layerPathOrder[record.layerIndex] = []);
+                    var insertAt = layerOrder.length;
+                    for (var laterIndex = recordIndex + 1; laterIndex < records.length; laterIndex++) {
+                        var laterRecord = records[laterIndex];
+                        if (laterRecord.layerIndex !== record.layerIndex) continue;
+                        var laterOrder = -1;
+                        for (var scanIndex = 0; scanIndex < layerOrder.length; scanIndex++) {
+                            if (layerOrder[scanIndex].record.path === laterRecord.path) {
+                                laterOrder = scanIndex;
+                                break;
+                            }
+                        }
+                        if (laterOrder >= 0) {
+                            insertAt = laterOrder;
+                            break;
+                        }
+                    }
+                    layerOrder.splice(insertAt, 0, entry);
+                }
+                // A row needs a usable layer transform and a planned definition; otherwise the clip must
+                // keep rendering through the flatten, so it is vetoed instead of silently disappearing.
+                if (!instanceMatrixOk(record.matrix) || !plannedSymbols["$" + record.itemName]) {
+                    veto["$" + record.itemName] = true;
+                }
+                // The playhead counts from the first frame of a continuous appearance, not from the run:
+                // a run split by an ancestor move continues it, a reappearance restarts it.
+                if (entry.frames.length && frameIndex !== entry.frames[entry.frames.length - 1].frame + 1) {
+                    entry.appear = frameIndex;
+                }
+                entry.frames.push({ frame: frameIndex, matrix: record.matrix, appear: entry.appear });
+            }
+        }
+        // A clip that cannot take a row on any visible frame stays flattened everywhere.
+        for (var vetoKey in veto) delete hoistPlan[vetoKey];
+        for (var orderLayer = 0; orderLayer < timeline.layers.length; orderLayer++) {
+            var layerOrder = layerPathOrder[orderLayer];
+            if (!layerOrder) continue;
+            for (var orderIndex = 0; orderIndex < layerOrder.length; orderIndex++) {
+                var pathEntry = layerOrder[orderIndex];
+                if (hoistPlan["$" + pathEntry.record.itemName] !== true) continue;
+                var frames = pathEntry.frames, startIndex = 0;
+                for (var runIndex = 1; runIndex <= frames.length; runIndex++) {
+                    var current = runIndex < frames.length ? frames[runIndex] : null;
+                    if (current && current.frame === frames[runIndex - 1].frame + 1 &&
+                        sameHoistMatrix(frames[startIndex].matrix, current.matrix)) {
+                        continue;
+                    }
+                    var runStart = frames[startIndex].frame;
+                    hoistRuns.push({
+                        itemName: pathEntry.record.itemName,
+                        item: pathEntry.record.item,
+                        name: pathEntry.record.name,
+                        layerIndex: pathEntry.record.layerIndex,
+                        layerName: pathEntry.record.layerName,
+                        matrix: frames[startIndex].matrix,
+                        start: runStart,
+                        end: frames[runIndex - 1].frame,
+                        elapsed: runStart - frames[startIndex].appear,
+                        pathIndex: pathEntry.serial
+                    });
+                    var layerRuns = hoistLayerRuns[pathEntry.record.layerIndex] ||
+                        (hoistLayerRuns[pathEntry.record.layerIndex] = []);
+                    layerRuns.push(hoistRuns.length - 1);
+                    startIndex = runIndex;
+                }
+            }
+        }
+        timeline.currentFrame = from;
+    }
+    /**
+     * Writes one hoisted clip row at the sibling slot it occupies in the stage's stacking order.
+     * @param run Hoisted run record.
+     * @param slot Stage sibling slot for this frame.
+     * @returns Instance record, or null when the row cannot be written.
+     */
+    function emitHoistRun(run, slot) {
+        var item = libraryItemByName(run.itemName) || run.item;
+        if (!item) return null;
+        try {
+            return registerInstance({
+                libraryItem: item,
+                symbolType: SYMBOL_MOVIE_CLIP,
+                name: run.name,
+                matrix: run.matrix
+            }, "", run.layerIndex, 100000 + run.pathIndex, slot, run.elapsed, run.start - firstFrame,
+            run.end - firstFrame + 1, run.layerName);
+        } catch (error) {
+            if (!error || error.exportKind !== "nested-slot") throw error;
+            // The ancestor's stacking moved between frames: drop this clip back to the flatten path.
+            delete hoistPlan["$" + run.itemName];
+            throw { exportKind: "hoist-slot", layer: run.layerIndex, detail: "hoist-slot" };
+        }
+    }
+    /**
+     * Appends one hoisted clip's row or a slot placeholder for every stage frame of its layer, so the
+     * clip occupies a stable sibling slot inside its ancestor layer's stacking band.
+     * @param layerIndex Stage layer holding the ancestor.
+     * @param frameIndex Stage frame being read.
+     * @param shapes Frame sibling list.
+     */
+    function emitHoistLayerRuns(layerIndex, frameIndex, shapes) {
+        var runs = hoistLayerRuns[layerIndex];
+        if (!runs) return;
+        for (var index = 0; index < runs.length; index++) {
+            var run = hoistRuns[runs[index]];
+            if (hoistPlan["$" + run.itemName] !== true) continue;
+            var info = frameIndex >= run.start && frameIndex <= run.end ? emitHoistRun(run, shapes.length) : null;
+            shapes.push(info ? { instance: info } : { skip: true });
+        }
+    }
     var scopeBounds = {};
     var scopeTimelines = {};
     try {
+        // Nested MovieClips below Graphic-only ancestors become stage rows: decide which items qualify,
+        // then collect their visible runs before the stage pass writes the rows.
+        decideHoistedClips();
+        collectHoistRuns(firstFrame, lastFrame);
         // Stage rows first; the A sections follow once the stage pass finished.
         scopeBounds[scopeMapKey("")] = { from: firstFrame, to: lastFrame };
         extractScope("", timeline, firstFrame, lastFrame, true, metaRowCount);

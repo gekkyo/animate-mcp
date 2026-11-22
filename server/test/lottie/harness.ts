@@ -160,6 +160,8 @@ export async function runExportLottieJsfl(options: {
         shapeFrames?: number[];
         /** Zero-based frames that start a new keyframe on this symbol's stage layer. */
         keyframes?: number[];
+        /** Matrix each stage keyframe's exposure holds, keyed by its zero-based start frame. */
+        keyframeMatrices?: Record<number, { a: number; b: number; c: number; d: number; tx: number; ty: number }>;
         edgeOverrides?: {
             isLine?: number;
             stroke?: unknown;
@@ -432,8 +434,8 @@ export async function runExportLottieJsfl(options: {
             for (const element of frame.elements) {
                 if ("nestedName" in element) {
                     element.libraryItem = symbolTimelines.get(String(element.nestedName));
-                    // Animate reports a MovieClip's current inner frame as firstFrame, which changes
-                    // every parent frame; a Graphic keeps its authored setting.
+                    // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
+                    // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
                     const symbolType = String(element.symbolType || element.libraryItem?.itemType);
                     if (symbolType === "movie clip") {
                         element.firstFrame = frameIndex - Number(frame.startFrame || 0);
@@ -539,13 +541,19 @@ export async function runExportLottieJsfl(options: {
                                 return shape;
                             }
                             const instance = symbolInstances[index];
-                            // Animate reports a MovieClip's current inner frame as firstFrame, which
-                            // changes every parent frame; a Graphic keeps its authored setting.
+                            // A keyframe whose exposure starts on an earlier frame holds its own matrix.
+                            const keyframeMatrix = Object.entries(symbol.keyframeMatrices ?? {})
+                                .filter(([keyframe]) => Number(keyframe) <= frameIndex)
+                                .sort(([left], [right]) => Number(left) - Number(right))
+                                .at(-1)?.[1];
+                            const positioned = keyframeMatrix ? { ...instance, matrix: keyframeMatrix } : instance;
+                            // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
+                            // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
                             const symbolType = String(symbol.symbolType || symbolTimelines.get(symbol.name)?.itemType);
                             if (symbolType !== "movie clip") {
-                                return instance;
+                                return positioned;
                             }
-                            return { ...instance, firstFrame: frameIndex - exposureStart(symbol) };
+                            return { ...positioned, firstFrame: frameIndex - exposureStart(symbol) };
                         }),
                     };
                 }),

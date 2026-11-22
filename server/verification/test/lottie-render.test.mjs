@@ -54,3 +54,40 @@ test("smoke export_lottie calls are dispatched through the execute_write entranc
         { entrance: "execute_write", args: { name: "export_lottie", arguments: { outputDir: "/tmp/out" } } },
     ]);
 });
+
+/** Creates a white PNG with one solid colored rectangle.
+ * @param x Left coordinate of a 10x10 rectangle.
+ * @param color Three channel values for the rectangle.
+ * @returns PNG fixture.
+ */
+function coloredRectPng(x, color) {
+    const png = new PNG({ width: 40, height: 20 });
+    for (let y = 0; y < png.height; y++) {
+        for (let px = 0; px < png.width; px++) {
+            const offset = (y * png.width + px) * 4;
+            const inside = px >= x && px < x + 10 && y >= 5 && y < 15;
+            png.data[offset] = inside ? color[0] : 255;
+            png.data[offset + 1] = inside ? color[1] : 255;
+            png.data[offset + 2] = inside ? color[2] : 255;
+            png.data[offset + 3] = 255;
+        }
+    }
+    return png;
+}
+
+test("MovieClip band measurement counts red, green and blue ink and follows a moved rectangle", async () => {
+    const { measureBand } = await import("../smoke/lib/lottie-movieclip-render.mjs");
+    for (const color of [
+        [255, 0, 0],
+        [0, 170, 0],
+        [0, 0, 255],
+    ]) {
+        const measurement = measureBand(coloredRectPng(10, color), 5, 15);
+        assert.ok(Math.abs(measurement.area - 100) < 1, `area for ${color.join(",")}: ${measurement.area}`);
+        assert.ok(Math.abs(measurement.cx - 15) < 0.2, `centroid for ${color.join(",")}: ${measurement.cx}`);
+    }
+    assert.ok(
+        measureBand(coloredRectPng(20, [255, 0, 0]), 5, 15).cx >
+            measureBand(coloredRectPng(10, [255, 0, 0]), 5, 15).cx + 5,
+    );
+});

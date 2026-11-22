@@ -20,7 +20,11 @@ import {
     HEIGHT,
     WIDTH,
 } from "../lib/lottie-fixtures.mjs";
-import { movieClipSummary, runMovieClipComparison } from "../lib/lottie-movieclip-render.mjs";
+import {
+    movieClipSummary,
+    runMovieClipComparison,
+    runMovieClipEdgeComparison,
+} from "../lib/lottie-movieclip-render.mjs";
 import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie-render.mjs";
 import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
 import {
@@ -955,6 +959,40 @@ try {
         )}\n`,
     );
     console.log(`MovieClip runtime playback compared from the published Canvas capture (${movieClipDir}).`);
+
+    // Every edges case is asserted to match the published capture, including the hoisted nested clips.
+    const edgeDir = join(movieClipDir, "edges");
+    await mkdir(join(edgeDir, "lottie-png"), { recursive: true });
+    const edgeDocument = await createSavedHtmlCanvasDocument(
+        runJsfl,
+        pathToFileURL(join(edgeDir, "lottie-movieclip-edges.fla")).href,
+    );
+    movieClipDocuments.push(edgeDocument);
+    const edgeResult = await runMovieClipEdgeComparison({
+        document: edgeDocument,
+        outputDir: edgeDir,
+        browserMetadata,
+        runValue: (code, operation) => runValue(runJsfl, code, operation),
+        runExportLottie,
+        requireToolSuccess,
+        publishDocument: (args) => loggedCall("publish", args, () => toolHandler(registerPublish)(args)),
+        logPath,
+    });
+    await writeFile(
+        join(edgeDir, "summary.json"),
+        `${JSON.stringify(
+            {
+                status: "pass",
+                publishedHtml: edgeResult.htmlPath,
+                readback: edgeResult.readback,
+                origin: edgeResult.origin,
+                bands: edgeResult.bands,
+            },
+            null,
+            2,
+        )}\n`,
+    );
+    console.log(`MovieClip edges compared against the published capture (${edgeDir}).`);
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
