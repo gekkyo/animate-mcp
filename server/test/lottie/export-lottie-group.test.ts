@@ -8,6 +8,24 @@ import { runExportLottieJsfl, type StageMatrix } from "./harness.js";
 import { callExportLottie, extraction, extractionWithRows, firstXs, stageLayerNames } from "./payload.js";
 
 /**
+ * Runs the production JSFL and decodes a successful extraction through `convert`.
+ * Every group/instance-run test calls this, so a slot or kind collision fails in `convert`
+ * (CODING_STANDARDS §26) without per-test opt-in; a run that reports a JSFL error skips the decode.
+ * @param options Harness options for the export.
+ * @returns The harness run result.
+ */
+async function runGroupExport(
+    options: Parameters<typeof runExportLottieJsfl>[0],
+): Promise<Awaited<ReturnType<typeof runExportLottieJsfl>>> {
+    const run = await runExportLottieJsfl(options);
+    if (run.error === undefined) {
+        // Decoding here is the assertion: `convert` throws on a slot or kind collision.
+        stageLayerNames(run.result);
+    }
+    return run;
+}
+
+/**
  * Builds a rotation matrix like the per-frame matrices Animate reads after convertToKeyframes (probe evidence).
  * @param degrees Rotation angle.
  * @param tx Horizontal translation.
@@ -42,7 +60,7 @@ const verticesAt = (payload: unknown, frame: number) =>
 const runTweenSpan = (
     tweenSpan: NonNullable<Parameters<typeof runExportLottieJsfl>[0]["tweenSpan"]>,
     parentFrameCount: number,
-) => runExportLottieJsfl({ symbols: [{ name: "Move" }], parentFrameCount, tweenSpan });
+) => runGroupExport({ symbols: [{ name: "Move" }], parentFrameCount, tweenSpan });
 
 /**
  * Reads the endpoint rotations of the first G (group transform) row.
@@ -166,7 +184,7 @@ test("Lottie harness rejects a span whose matrices miss a frame", async () => {
     // A short matrices array used to write an undefined matrix into the copy, which surfaced as a
     // confusing bake; the fixture now fails at construction.
     await assert.rejects(
-        runExportLottieJsfl({
+        runGroupExport({
             symbols: [{ name: "Move" }],
             parentFrameCount: 4,
             tweenSpan: { start: 0, end: 3, matrices: [0, 10, 20].map((x) => rotation(0, x, 0)) },
@@ -177,7 +195,7 @@ test("Lottie harness rejects a span whose matrices miss a frame", async () => {
 
 test("Lottie export emits a rotating Classic tween as a group with one local shape row", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 4,
         tweenSpan: { start: 0, end: 3, ease: 0, matrices },
@@ -210,7 +228,7 @@ test("Lottie export emits a rotating Classic tween as a group with one local sha
 
 test("Lottie export keeps a later instance row stable across a grouped span's suppressed frames", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }, { name: "Other" }],
         parentFrameCount: 4,
         tweenSpan: { start: 0, end: 3, ease: 0, matrices },
@@ -260,7 +278,7 @@ const pivotFrames = (count: number, stepDegrees = 30) => {
 
 test("Lottie VM emits one G row per adjacent span of one stage symbol", async () => {
     const frames = pivotFrames(5);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 5,
         tweenSpans: [
@@ -285,7 +303,7 @@ test("Lottie VM emits one G row per adjacent span of one stage symbol", async ()
 
 test("Lottie VM keeps a layer baked when the pose does not hold between its spans", async () => {
     const frames = pivotFrames(7);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 7,
         tweenSpans: [
@@ -302,7 +320,7 @@ test("Lottie VM keeps a layer baked when the pose does not hold between its span
 });
 
 test("Lottie VM merges adjacent non-rotating instance spans without a pivot fit", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -326,7 +344,7 @@ test("Lottie VM merges adjacent non-rotating instance spans without a pivot fit"
 });
 
 test("Lottie VM groups a non-rotating instance span that ends after the exported range", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -352,8 +370,8 @@ test("Lottie VM groups a non-rotating instance span that ends after the exported
     assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
 });
 
-test("Lottie VM bakes a non-rotating instance span that starts before the exported range", async () => {
-    const run = await runExportLottieJsfl({
+test("Lottie VM groups a non-rotating instance span that starts before the exported range", async () => {
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -369,26 +387,17 @@ test("Lottie VM bakes a non-rotating instance span that starts before the export
     });
     assert.equal(run.error, undefined);
     const rows = String(run.result).split("\n");
-    // The span's start keyframe is outside the export, so the whole span stays baked.
-    assert.ok(!rows.some((row) => row.startsWith("G|") || row.startsWith("E|")), rows.join(";"));
-    assert.ok(!rows.some((row) => row.startsWith("I|")), rows.join(";"));
-    assert.deepEqual(
-        bakedDiagnostics(run.result, "Outer").map(({ frame, reason }) => [frame, reason]),
-        [
-            [4, "classic"],
-            [5, "classic"],
-            [6, "classic"],
-            [7, "classic"],
-            [8, "classic"],
-            [9, "classic"],
-        ],
+    // The span's start keyframe is outside the export, but the full-span G row still covers it.
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|10|")),
         rows.join(";"),
     );
     assert.deepEqual(
-        [4, 5, 6, 7, 8, 9, 10].map((frame) => verticesAt(run.result, frame)?.length),
-        [4, 4, 4, 4, 4, 4, 4],
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 9).join("|")),
+        ["I|0|Outer|Outer|loop|0|0|7|1", "I|0|Inner|Inner|loop|0|0|1|1"],
         rows.join(";"),
     );
+    assert.deepEqual(bakedDiagnostics(run.result, "Outer"), [], rows.join(";"));
 });
 
 test("Lottie VM keeps the compact path when a non-rotating instance span cannot group", async () => {
@@ -399,7 +408,7 @@ test("Lottie VM keeps the compact path when a non-rotating instance span cannot 
      * @returns One matrix per frame.
      */
     const translations = (count: number) => Array.from({ length: count }, (_, index) => rotation(0, index * 20, 5));
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Move" },
             { name: "Clip", itemType: "movie clip" },
@@ -446,7 +455,7 @@ test("Lottie group pivot fits the logged Animate tween matrices", async () => {
             ty,
         };
     });
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpan: { start: 0, end: 10, ease: 25, matrices },
@@ -478,7 +487,7 @@ test("Lottie VM groups two spans of one rotation with a layer-wide pivot", async
         { a: -0.30897522, b: 0.95098877, c: -0.95098877, d: -0.30897522, tx: 75.75, ty: 29.05 },
         { a: -0.499984741, b: 0.865997314, c: -0.865997314, d: -0.499984741, tx: 78.65, ty: 32.65 },
     ];
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: [
@@ -532,7 +541,7 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
         { name: "rotation", matrix: aboutPivot(shared, 1, 2) },
     ];
     for (const { name, matrix } of cases) {
-        const run = await runExportLottieJsfl({
+        const run = await runGroupExport({
             symbols: [{ name: "Move" }],
             parentFrameCount: 11,
             tweenSpans: spans,
@@ -551,7 +560,7 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
             .map((row) => Number(row.split("|")[1]));
         assert.deepEqual(moveFrames, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], `${name}: ${rows.join(";")}`);
     }
-    const within = await runExportLottieJsfl({
+    const within = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: spans,
@@ -569,7 +578,7 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
 
 test("Lottie VM retries two grouped layers that lose their slots", async () => {
     const frames = pivotFrames(11, 15);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         // A second element joins layer 0 at frame 3, so both rotating layers' shape slots move.
         symbols: [
             { name: "CoverA", stageLayer: 0 },
@@ -601,7 +610,7 @@ test("Lottie VM retries two grouped layers that lose their slots", async () => {
 
 test("Lottie VM bakes a grouped layer when a preceding layer moves its shape slot", async () => {
     const frames = pivotFrames(11, 15);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         // A second element joins layer 0 at frame 3, so the rotating layer's shape slot moves by one.
         symbols: [
             { name: "CoverA", stageLayer: 0 },
@@ -645,7 +654,7 @@ test("Lottie VM emits a group candidate with several paths or a stroke as a symb
     ];
     for (const symbol of fixtures) {
         for (const matrices of [frames, Array.from({ length: 11 }, (_, index) => rotation(0, index * 10, 5))]) {
-            const run = await runExportLottieJsfl({
+            const run = await runGroupExport({
                 symbols: [symbol],
                 parentFrameCount: 11,
                 tweenSpan: { start: 0, end: 10, ease: 0, matrices },
@@ -669,7 +678,7 @@ test("Lottie VM emits a group candidate with several paths or a stroke as a symb
 
 test("Lottie VM emits a group whose symbol contains a nested instance as a symbol chain", async () => {
     const frames = pivotFrames(11, 15);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -735,7 +744,7 @@ test("Lottie VM bakes a group whose held frames carry a color effect", async () 
         },
     ];
     for (const { name, spans, stageMatrices, colorFrame, detail, bakedFrames } of cases) {
-        const run = await runExportLottieJsfl({
+        const run = await runGroupExport({
             symbols: [{ name: "Move" }],
             parentFrameCount: 11,
             tweenSpans: spans,
@@ -777,7 +786,7 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
         9: shifted(frames[8], 0.2),
         10: shifted(frames[8], 0.2),
     };
-    const within = await runExportLottieJsfl({
+    const within = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: spans,
@@ -790,7 +799,7 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
         withinRows.join(";"),
     );
     assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
-    const beyondLead = await runExportLottieJsfl({
+    const beyondLead = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: spans,
@@ -808,7 +817,7 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
         leadRows.some((row) => row.includes("classic;group=hold:lead@1")),
         leadRows.join(";"),
     );
-    const beyondTail = await runExportLottieJsfl({
+    const beyondTail = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: spans,
@@ -831,7 +840,7 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
 test("Lottie VM bakes a rotation span mixed with another tween kind", async () => {
     const frames = pivotFrames(11);
     const translate = [0, 50, 100, 150, 200, 250].map((tx) => rotation(0, tx, 0));
-    const mixed = await runExportLottieJsfl({
+    const mixed = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: [
@@ -849,7 +858,7 @@ test("Lottie VM bakes a rotation span mixed with another tween kind", async () =
         ],
         mixedRows.join(";"),
     );
-    const mode = await runExportLottieJsfl({
+    const mode = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: [
@@ -871,7 +880,7 @@ test("Lottie VM bakes a rotation span mixed with another tween kind", async () =
 
 test("Lottie VM bakes a group whose spans use different symbols", async () => {
     const frames = pivotFrames(11);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }, { name: "Other", onStage: false }],
         parentFrameCount: 11,
         tweenSpans: [
@@ -891,7 +900,7 @@ test("Lottie VM bakes a group whose spans use different symbols", async () => {
 
 test("Lottie VM groups a span that ends after the exported range", async () => {
     const frames = pivotFrames(11, 15);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
@@ -907,9 +916,9 @@ test("Lottie VM groups a span that ends after the exported range", async () => {
     assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
 });
 
-test("Lottie VM bakes a span that starts before the exported range", async () => {
+test("Lottie VM groups a span that starts before the exported range", async () => {
     const frames = pivotFrames(11, 15);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpan: { start: 0, end: 10, ease: 0, matrices: frames },
@@ -918,16 +927,19 @@ test("Lottie VM bakes a span that starts before the exported range", async () =>
     });
     assert.equal(run.error, undefined);
     const rows = String(run.result).split("\n");
-    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
-    assert.deepEqual(
-        bakedDiagnostics(run.result, "Move"),
-        Array.from({ length: 6 }, (_, index) => ({ frame: index + 4, reason: "classic" })),
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|10|")),
         rows.join(";"),
     );
+    assert.ok(
+        rows.some((row) => row.startsWith("I|0|Move|")),
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "Move"), [], rows.join(";"));
 });
 
 test("Lottie export converts the entire Classic span even for a range clipped to an interior frame", async () => {
-    const { result, error, convertCalls } = await runExportLottieJsfl({
+    const { result, error, convertCalls } = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 5,
         tweenSpan: { start: 1, end: 4, matrices: [10, 20, 30, 40].map((tx) => rotation(0, tx, 0)) },
@@ -952,7 +964,7 @@ test("Lottie export keeps the tween diagnostic when a Classic span cannot be bak
         ["throw", "convert-failed"],
         ["noop", "not-keyframed"],
     ] as const) {
-        const refused = await runExportLottieJsfl({
+        const refused = await runGroupExport({
             ...fixture,
             tweenSpan: { start: 0, end: 3, matrices },
             convertFails,
@@ -967,7 +979,7 @@ test("Lottie export keeps the tween diagnostic when a Classic span cannot be bak
     }
 
     // unverified: alpha interpolation was not observable on real Animate, so a color effect is never converted.
-    const tinted = await runExportLottieJsfl({
+    const tinted = await runGroupExport({
         ...fixture,
         tweenSpan: { start: 0, end: 3, matrices, startColorMode: "alpha" },
     });
@@ -981,7 +993,7 @@ test("Lottie export keeps the tween diagnostic when a Classic span cannot be bak
 
 test("Lottie export leaves tween spans unbaked when the FLA has AS3 source dependencies", async () => {
     for (const linkage of [{ docClass: "Main" }, { as3SourcePath: "./src" }]) {
-        const run = await runExportLottieJsfl({ ...linkage, tweenFrames: [0], isModified: true });
+        const run = await runGroupExport({ ...linkage, tweenFrames: [0], isModified: true });
         assert.equal(run.error, undefined);
         assert.equal(run.modifiedCallCount(), 0);
         assert.deepEqual(run.copyEvents, []);
@@ -991,7 +1003,7 @@ test("Lottie export leaves tween spans unbaked when the FLA has AS3 source depen
 });
 
 test("Lottie export keeps Animate's non-linear Classic positions and converted Graphic frame choices", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 4,
         tweenSpan: { start: 0, end: 3, matrices: [0, 1, 12, 90].map((tx) => rotation(0, tx, 0)) },
@@ -1007,7 +1019,7 @@ test("Lottie VM emits compact easing metadata only when converted values fit", a
         [25, true, "D|1|Move|tween-baked|unsupported-ease"],
         [30, false, "D|1|Move|tween-baked|ease-out-of-tolerance"],
     ] as const) {
-        const { result, error } = await runExportLottieJsfl({
+        const { result, error } = await runGroupExport({
             symbols: [{ name: "Move" }],
             parentFrameCount: 3,
             tweenSpan: {
@@ -1167,7 +1179,7 @@ test("Lottie VM bakes unsupported rotating group spans with specific reasons", a
         },
     ];
     for (const { reason, span } of cases) {
-        const { result, error } = await runExportLottieJsfl({
+        const { result, error } = await runGroupExport({
             symbols: [{ name: "Move" }],
             parentFrameCount: 4,
             tweenSpan: { start: 0, end: 3, ease: 0, ...span },
@@ -1176,7 +1188,7 @@ test("Lottie VM bakes unsupported rotating group spans with specific reasons", a
         assert.ok(String(result).includes(`D|1|Move|tween-baked|${reason}`));
         assert.ok(!String(result).includes("\nG|"));
     }
-    const detail = await runExportLottieJsfl({
+    const detail = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 12,
         tweenSpan: {
@@ -1206,7 +1218,7 @@ test("Lottie VM compacts a late span only when it is complete and its output slo
         [true, false],
         [false, true],
     ] as const) {
-        const { result, error } = await runExportLottieJsfl({
+        const { result, error } = await runGroupExport({
             symbols: shift
                 ? [
                       // A second element joins layer 0 at frame 2, so the moving layer's slot moves.
@@ -1232,7 +1244,9 @@ test("Lottie VM compacts a late span only when it is complete and its output slo
             rows.filter((row) => row.startsWith("E|")),
             shift || clipped ? [] : ["E|1|3|0|0"],
         );
-        assert.ok(rows.includes("D|2|Move|tween-baked|classic"));
+        // A span clipped by the range start no longer compacts; the custom-ease case reports its
+        // ease fallback instead of the plain classic bake.
+        assert.ok(rows.includes(clipped ? "D|2|Move|tween-baked|unsupported-ease" : "D|2|Move|tween-baked|classic"));
     }
     const inconsistent = Array.from({ length: 6 }, (_, frame) => {
         const t = frame / 5;
@@ -1241,7 +1255,7 @@ test("Lottie VM compacts a late span only when it is complete and its output slo
         const scale = 1 + eased * 0.5;
         return { ...matrix, a: matrix.a * scale, b: matrix.b * scale, c: matrix.c * scale, d: matrix.d * scale };
     });
-    const inconsistentResult = await runExportLottieJsfl({
+    const inconsistentResult = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 6,
         tweenSpan: { start: 0, end: 5, ease: 25, matrices: inconsistent },
@@ -1253,7 +1267,7 @@ test("Lottie VM compacts a late span only when it is complete and its output slo
 
 test("Lottie VM exports a nested symbol on a late rotating span as one instance row", async () => {
     const frames = pivotFrames(11);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -1281,7 +1295,7 @@ test("Lottie VM exports a nested symbol on a late rotating span as one instance 
 });
 
 test("Lottie VM exports a nested symbol on a non-rotating span as one instance row", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -1309,7 +1323,7 @@ test("Lottie VM exports a nested symbol on a non-rotating span as one instance r
         rows.join(";"),
     );
     // Metadata this exporter cannot honour still keeps the span baked.
-    const unsupported = await runExportLottieJsfl({
+    const unsupported = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -1332,7 +1346,7 @@ test("Lottie VM exports a nested symbol on a non-rotating span as one instance r
 test("Lottie VM exports a multi-frame Graphic tween as one instance run per tween keyframe", async () => {
     // Probe: a Classic tween does not change a Graphic's playback, and each tween keyframe restarts
     // the run at that keyframe's own firstFrame, so one clipped row per keyframe carries its own tm.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 4,
         tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
@@ -1391,7 +1405,7 @@ test("Lottie VM exports a multi-frame Graphic tween as one instance run per twee
 });
 
 test("Lottie VM restarts a nested multi-frame Graphic inside a symbol timeline", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Outer",
@@ -1428,7 +1442,7 @@ test("Lottie VM bakes a nested multi-frame Graphic tween whose lead hold is a Mo
     // holdsPose sees one item name, but a committed group must not flatten the MovieClip into one
     // frozen pose under the G row. unverified: this instance-behavior mix was modeled here, not
     // live-probed; the exporter's answer is the diagnostic bake below either way.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Outer",
@@ -1485,7 +1499,7 @@ test("Lottie VM exports each proven Graphic playback mode as instance rows", asy
     ]) {
         // One span over the range, so the first five frames show the measured mode sequence; the
         // terminal keyframe at frame 5 then restarts the run at its own firstFrame.
-        const run = await runExportLottieJsfl({
+        const run = await runGroupExport({
             symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]], ...mode.playback }],
             parentFrameCount: 6,
             tweenSpan: { start: 0, end: 5, ease: 0, matrices: [0, 20, 40, 60, 80, 100].map((x) => rotation(0, x, 0)) },
@@ -1500,7 +1514,7 @@ test("Lottie VM exports each proven Graphic playback mode as instance rows", asy
 test("Lottie VM exports a rotating multi-frame Graphic tween as runs plus the G rotation", async () => {
     // A rotating span takes the same G rotation for a multi-frame target; the Graphic's playhead
     // still restarts at each tween keyframe, so the run split is the usual one.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
         tweenSpan: { start: 0, end: 2, ease: 0, matrices: [0, 30, 60].map((degrees) => rotation(degrees, 0, 0)) },
@@ -1519,7 +1533,7 @@ test("Lottie VM exports a rotating multi-frame Graphic tween as runs plus the G 
 });
 
 test("Lottie VM restarts a multi-frame Graphic at each span of a two-span tween", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 5,
         tweenSpans: [
@@ -1540,7 +1554,9 @@ test("Lottie VM restarts a multi-frame Graphic at each span of a two-span tween"
         ["0|2", "2|4", "4|5"],
         rows.join(";"),
     );
-    assert.deepEqual(playheads(run.result, 5), [0, 1, 0, 1, 0], rows.join(";"));
+    // The shared keyframe at frame 2 stores the inner frame Animate was showing there (2 of the
+    // 4-frame symbol; insertKeyframe/conversion probe), so the second span restarts at 2, not 0.
+    assert.deepEqual(playheads(run.result, 5), [0, 1, 2, 3, 0], rows.join(";"));
 });
 
 test("Lottie VM keeps one run per keyframe at the range edges and around the range", async () => {
@@ -1548,7 +1564,7 @@ test("Lottie VM keeps one run per keyframe at the range edges and around the ran
     const span = { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) };
 
     // Span at the range start: frame 1 is the first exported frame, so runs are scope-local.
-    const atStart = await runExportLottieJsfl({
+    const atStart = await runGroupExport({
         symbols,
         parentFrameCount: 6,
         tweenSpan: span,
@@ -1561,7 +1577,7 @@ test("Lottie VM keeps one run per keyframe at the range edges and around the ran
     assert.deepEqual(playheads(atStart.result, 4), [0, 1, 0, 1], String(atStart.result));
 
     // Span at the range end: the terminal keyframe is the last exported frame.
-    const atEnd = await runExportLottieJsfl({ symbols, parentFrameCount: 4, tweenSpan: span, endFrame: 4 });
+    const atEnd = await runGroupExport({ symbols, parentFrameCount: 4, tweenSpan: span, endFrame: 4 });
     assert.equal(atEnd.error, undefined);
     assert.deepEqual(instanceRanges(atEnd.result), ["0|1", "1|3", "3|4"], String(atEnd.result));
     assert.deepEqual(
@@ -1575,7 +1591,7 @@ test("Lottie VM keeps one run per keyframe at the range edges and around the ran
     );
 
     // Span in the middle: the tail after it stays one more run.
-    const middle = await runExportLottieJsfl({
+    const middle = await runGroupExport({
         symbols,
         parentFrameCount: 6,
         tweenSpan: span,
@@ -1585,22 +1601,8 @@ test("Lottie VM keeps one run per keyframe at the range edges and around the ran
     assert.deepEqual(instanceRanges(middle.result), ["0|1", "1|3", "3|6"], String(middle.result));
     assert.deepEqual(playheads(middle.result, 6), [0, 0, 1, 0, 1, 2], String(middle.result));
 
-    // A span that starts before the range keeps its existing bake.
-    const before = await runExportLottieJsfl({
-        symbols,
-        parentFrameCount: 6,
-        tweenSpan: { ...span, end: 4, matrices: [0, 40, 80, 100].map((x) => rotation(0, x, 0)) },
-        startFrame: 4,
-        endFrame: 6,
-    });
-    assert.equal(before.error, undefined);
-    assert.deepEqual(instanceRanges(before.result), [], String(before.result));
-    assert.match(String(before.result), /D\|3\|Inner\|tween-baked\|classic/);
-    // The baked span stays one converted shape layer, not a clipped precomp with a frozen playhead.
-    assert.deepEqual(stageLayerNames(before.result), ["Rectangle"], String(before.result));
-
     // A span that ends after the range clips its runs to the exported frames.
-    const after = await runExportLottieJsfl({
+    const after = await runGroupExport({
         symbols,
         parentFrameCount: 8,
         tweenSpan: { start: 1, end: 6, ease: 0, matrices: [0, 20, 40, 60, 80, 100].map((x) => rotation(0, x, 0)) },
@@ -1612,11 +1614,154 @@ test("Lottie VM keeps one run per keyframe at the range edges and around the ran
     assert.deepEqual(playheads(after.result, 4), [0, 0, 1, 2], String(after.result));
 });
 
+test("Lottie VM groups a Classic span that starts before the exported range", async () => {
+    // The span runs 0-4 and the range starts at 1, 2 or 3. It takes the row/G path with the full-span
+    // endpoints and ease; the range-start pose is the full-export pose (the G row keeps the authoring
+    // start, the converter keys it before frame 0 and the layer's ip clips playback).
+    const symbols = [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }];
+    const cases = [
+        { label: "first+1", startFrame: 2, firstFrame: 1, ranges: ["0|3", "3|4"] },
+        { label: "mid", startFrame: 3, firstFrame: 2, ranges: ["0|2", "2|3"] },
+        { label: "last-1", startFrame: 4, firstFrame: 0, ranges: ["0|1", "1|2"] },
+    ];
+    for (const { label, startFrame, firstFrame, ranges } of cases) {
+        const run = await runGroupExport({
+            symbols,
+            parentFrameCount: 6,
+            tweenSpan: { start: 0, end: 4, ease: 0, matrices: [0, 25, 50, 75, 100].map((x) => rotation(0, x, 0)) },
+            startFrame,
+            endFrame: 5,
+        });
+        assert.equal(run.error, undefined, label);
+        const rows = String(run.result).split("\n");
+        assert.deepEqual(instanceRanges(run.result), ranges, `${label}: ${rows.join(";")}`);
+        assert.match(String(run.result), /^G\|0\|4\|0\|0\|/m, `${label} keeps the full-span G row`);
+        assert.deepEqual(
+            rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|")[5]),
+            [String(firstFrame), "0"],
+            `${label} counts the Graphic from its authoring keyframe: ${rows.join(";")}`,
+        );
+        assert.deepEqual(bakedDiagnostics(run.result, "Inner"), [], `${label} has no classic bake`);
+        // Feed the rows through convert: a slot or kind collision fails here, not only in pixels.
+        assert.deepEqual(stageLayerNames(run.result), ["Inner", "Inner"], `${label} keeps its stage slots`);
+    }
+});
+
+test("Lottie VM groups a pre-range span whose target would otherwise compact", async () => {
+    // A one-frame, one-path symbol normally takes compact E keys, but those need both endpoints in
+    // the range; before the range it takes the instance row plus G instead of a classic bake.
+    const run = await runGroupExport({
+        symbols: [{ name: "Box" }],
+        parentFrameCount: 6,
+        tweenSpan: { start: 0, end: 4, ease: 0, matrices: [0, 25, 50, 75, 100].map((x) => rotation(0, x, 0)) },
+        startFrame: 2,
+        endFrame: 5,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("E|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("I|0|Box|")),
+        rows.join(";"),
+    );
+    assert.ok(
+        rows.some((row) => row.startsWith("G|0|4|")),
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "Box"), [], rows.join(";"));
+    assert.deepEqual(stageLayerNames(run.result), ["Box"], rows.join(";"));
+});
+
+test("Lottie VM groups a pre-range Classic span on a MovieClip and across a two-span layer", async () => {
+    // A MovieClip target keeps one appearance run through the pre-range span at every offset; its
+    // playhead continues from the appearance start.
+    const clips = [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }];
+    const clipCases = [
+        { label: "first+1", startFrame: 2, range: "0|4", playheads: [1, 2, 0, 1] },
+        { label: "mid", startFrame: 3, range: "0|3", playheads: [2, 0, 1] },
+        { label: "last-1", startFrame: 4, range: "0|2", playheads: [0, 1] },
+    ];
+    for (const { label, startFrame, range, playheads: expected } of clipCases) {
+        const clip = await runGroupExport({
+            symbols: clips,
+            parentFrameCount: 6,
+            tweenSpan: { start: 0, end: 4, ease: 0, matrices: [0, 25, 50, 75, 100].map((x) => rotation(0, x, 0)) },
+            startFrame,
+            endFrame: 5,
+        });
+        assert.equal(clip.error, undefined, label);
+        assert.deepEqual(instanceRanges(clip.result), [range], `${label}: ${String(clip.result)}`);
+        assert.deepEqual(playheads(clip.result, expected.length), expected, `${label}: ${String(clip.result)}`);
+        assert.match(String(clip.result), /^G\|0\|4\|0\|0\|/m, label);
+        assert.deepEqual(bakedDiagnostics(clip.result, "Clip"), [], `${label}: ${String(clip.result)}`);
+        assert.deepEqual(stageLayerNames(clip.result), ["Clip"], `${label} keeps its stage slot`);
+    }
+
+    // Two spans share the keyframe at 2; only the first starts before the range. Both group and the
+    // second Graphic run starts at 0 because its own keyframe is the range start's neighbour.
+    const two = await runGroupExport({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 6,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: [0, 25, 50].map((x) => rotation(0, x, 0)) },
+            { start: 2, end: 4, ease: 0, matrices: [50, 75, 100].map((x) => rotation(0, x, 0)) },
+        ],
+        startFrame: 2,
+        endFrame: 5,
+    });
+    assert.equal(two.error, undefined);
+    assert.deepEqual(instanceRanges(two.result), ["0|1", "1|3", "3|4"], String(two.result));
+    assert.deepEqual(
+        String(two.result)
+            .split("\n")
+            .filter((row) => row.startsWith("G|"))
+            .map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|0|2", "G|2|4"],
+        String(two.result),
+    );
+    assert.deepEqual(
+        String(two.result)
+            .split("\n")
+            .filter((row) => row.startsWith("I|"))
+            .map((row) => row.split("|")[5]),
+        // The shared keyframe at 2 stores the displayed inner frame 2, so the second run starts there.
+        ["1", "2", "0"],
+        String(two.result),
+    );
+    assert.deepEqual(bakedDiagnostics(two.result, "Inner"), [], String(two.result));
+    assert.deepEqual(stageLayerNames(two.result), ["Inner", "Inner", "Inner"], String(two.result));
+});
+
+test("Lottie VM counts a pre-range Graphic playhead from the span's start keyframe", async () => {
+    // Animate stores the displayed inner frame on each converted keyframe (bakedFirstFrames), so the
+    // frame at the range start already carries the advance; reading its firstFrame and adding elapsed
+    // would count it twice. The row takes firstFrame from the span's start element and the matrix from
+    // the range-start frame.
+    const run = await runGroupExport({
+        symbols: [{ name: "Loop", contents: [["shape"], ["shape"], ["shape"]], firstFrame: 0, loop: "loop" }],
+        parentFrameCount: 6,
+        tweenSpan: { start: 0, end: 4, ease: 0, matrices: [0, 25, 50, 75, 100].map((x) => rotation(0, x, 0)) },
+        bakedFirstFrames: [0, 1, 2, 0, 1],
+        startFrame: 3,
+        endFrame: 4,
+    });
+    assert.equal(run.error, undefined);
+    const row = String(run.result)
+        .split("\n")
+        .find((line) => line.startsWith("I|"));
+    const fields = row?.split("|") ?? [];
+    // Origin firstFrame 0 plus elapsed 2 is inner 2; the converted frame's own firstFrame (2) plus
+    // elapsed would read 1.
+    assert.equal(fields[5], "2", `the playhead counts the range offset once: ${row}`);
+    assert.equal(Math.round(Number(fields[12])), 50, `the matrix still comes from the range-start frame: ${row}`);
+    assert.deepEqual(stageLayerNames(run.result), ["Loop"], String(run.result));
+});
+
 test("Lottie VM bakes a middle keyframe whose element cannot take an instance row", async () => {
     // A sheared matrix on the shared middle keyframe is not an eligible instance row, so the layer
     // must bake with a visible reason instead of animating one frozen precomp frame.
     const shear = { a: 1, b: 0, c: 0.5, d: 1, tx: 40, ty: 0 };
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 5,
         tweenSpans: [
@@ -1673,7 +1818,7 @@ test("Lottie VM bakes a middle keyframe whose element cannot take an instance ro
 });
 
 test("Lottie VM keeps a hold's elapsed playhead when the range starts inside it", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 5,
         tweenSpan: { start: 2, end: 4, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
@@ -1689,7 +1834,7 @@ test("Lottie VM keeps a hold's elapsed playhead when the range starts inside it"
 });
 
 test("Lottie VM bakes a multi-frame Graphic layer whose slot switches kind", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]], shapeFrames: [0] }],
         parentFrameCount: 4,
         tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
@@ -1703,7 +1848,7 @@ test("Lottie VM bakes a multi-frame Graphic layer whose slot switches kind", asy
 });
 
 test("Lottie VM keeps a later layer's slot stable beside a multi-frame Graphic's runs", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Inner", contents: [["shape"], ["shape"], ["shape"]] },
             { name: "Other", contents: [["shape"]] },
@@ -1725,7 +1870,7 @@ test("Lottie VM keeps a later layer's slot stable beside a multi-frame Graphic's
 test("Lottie VM exports a MovieClip Classic tween as one continuous instance row", async () => {
     // Ticket 01 probe: a Classic tween only moves the clip and a tween keyframe does not restart it,
     // so one run covers the whole appearance and its playhead runs across the span.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 6,
         tweenSpan: { start: 1, end: 5, ease: 0, matrices: [0, 50, 100, 150, 200].map((x) => rotation(0, x, 0)) },
@@ -1758,7 +1903,7 @@ test("Lottie VM exports a MovieClip Classic tween as one continuous instance row
 });
 
 test("Lottie VM keeps one MovieClip run across the keyframe of a two-span tween", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 5,
         tweenSpans: [
@@ -1789,7 +1934,7 @@ test("Lottie VM keeps one MovieClip run across the keyframe of a two-span tween"
 test("Lottie VM exports a rotating MovieClip Classic tween with the G rotation", async () => {
     // Rotation is the same G transform a symbol target uses: the pivot is fitted from the matrices,
     // and the clip's own playhead keeps running across the span.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 4,
         tweenSpan: { start: 0, end: 3, ease: 0, matrices: pivotFrames(4) },
@@ -1816,7 +1961,7 @@ test("Lottie VM exports a rotating MovieClip Classic tween with the G rotation",
 
 test("Lottie VM keeps a rotating MovieClip's tm continuous across two spans", async () => {
     const frames = pivotFrames(5);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 5,
         tweenSpans: [
@@ -1862,7 +2007,7 @@ test("Lottie VM keeps a MovieClip tween's single run at the range edges", async 
     // Span at the range start: document frame 0 still holds the clip (the harness repeats the placed
     // instance on non-span frames), so the appearance began there and the range's first frame shows
     // inner 1, not 0.
-    const atStart = await runExportLottieJsfl({
+    const atStart = await runGroupExport({
         symbols,
         parentFrameCount: 5,
         tweenSpan: span,
@@ -1874,7 +2019,7 @@ test("Lottie VM keeps a MovieClip tween's single run at the range edges", async 
     assert.deepEqual(playheads(atStart.result, 4), [1, 2, 0, 1], String(atStart.result));
 
     // Span at the range end: the terminal keyframe is the last exported frame.
-    const atEnd = await runExportLottieJsfl({
+    const atEnd = await runGroupExport({
         symbols,
         parentFrameCount: 4,
         tweenSpan: span,
@@ -1885,7 +2030,7 @@ test("Lottie VM keeps a MovieClip tween's single run at the range edges", async 
     assert.deepEqual(playheads(atEnd.result, 4), [0, 1, 2, 0], String(atEnd.result));
 
     // Span in the middle: the holds after it keep one row for the whole continuous appearance.
-    const middle = await runExportLottieJsfl({
+    const middle = await runGroupExport({
         symbols,
         parentFrameCount: 6,
         tweenSpan: span,
@@ -1896,7 +2041,7 @@ test("Lottie VM keeps a MovieClip tween's single run at the range edges", async 
     assert.deepEqual(playheads(middle.result, 6), [0, 1, 2, 0, 1, 2], String(middle.result));
 
     // A span that ends after the range clips its single run to the exported frames.
-    const after = await runExportLottieJsfl({
+    const after = await runGroupExport({
         symbols,
         parentFrameCount: 8,
         tweenSpan: { start: 1, end: 6, ease: 0, matrices: [0, 20, 40, 60, 80, 100].map((x) => rotation(0, x, 0)) },
@@ -1909,7 +2054,7 @@ test("Lottie VM keeps a MovieClip tween's single run at the range edges", async 
 
     // Range starting inside the leading hold: the appearance began at document frame 0, so the run
     // already shows inner 1 there. Zeroing that offset would read [0, 1, 2, 0, 1].
-    const hold = await runExportLottieJsfl({
+    const hold = await runGroupExport({
         symbols,
         parentFrameCount: 6,
         tweenSpan: { start: 2, end: 4, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
@@ -1927,7 +2072,7 @@ test("Lottie VM counts a MovieClip tween's playhead from its appearance, not the
     // the export starts at frame 3. ADR 0008 counts from the appearance start (frame 0), so the first
     // exported frame shows inner 3; a keyframe-relative offset (3 - 2 = 1) would show inner 1.
     const moved = rotation(0, 40, 0);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Clip",
@@ -1957,7 +2102,7 @@ test("Lottie VM counts an untweened MovieClip's playhead from its appearance, no
     // Same layer without the span: the untweened row path must use the same appearance origin, so a
     // range starting at frame 3 still shows inner 3 instead of restarting at the range start.
     const moved = rotation(0, 40, 0);
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Clip",
@@ -1985,7 +2130,7 @@ test("Lottie VM bakes a MovieClip run whose tail plays as a Graphic", async () =
     // The same item is placed as a Graphic on the hold after the span. One run would carry the
     // MovieClip playback token across a frame that restarts at its keyframe, so the group cancels
     // to a diagnosed bake instead of returning to the shape row silently.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Clip",
@@ -2015,7 +2160,7 @@ test("Lottie VM bakes a MovieClip run whose tail plays as a Graphic", async () =
 test("Lottie VM bakes a MovieClip tween whose second span plays as a Graphic", async () => {
     // A behavior switch at the shared keyframe starts a new appearance; the one-run MovieClip token
     // must not cover the Graphic span, so the whole group cancels with a diagnosed bake.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 6,
         tweenSpans: [
@@ -2050,7 +2195,7 @@ test("Lottie VM counts a MovieClip playhead through a behavior switch", async ()
     // Frames 0-4 write Graphic behavior on the item; the MovieClip span starts at frame 5 and the
     // export starts there too. The published movie keeps counting from the appearance start, so the
     // first exported frame shows inner 1 (elapsed 5 mod 4), not a restart at 0.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Clip",
@@ -2085,7 +2230,7 @@ test("Lottie VM starts a MovieClip run at 0 when its item is swapped at a keyfra
     // Walk holds frames 0-3 and Run starts at frame 4; the range starts there. A plain keyframe swap
     // restarts the published clip at inner 0 (edges probe, docs/animate-quirks.md), so the origin walk
     // stops at the item change instead of counting Walk's frames.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         parentFrameCount: 5,
         startFrame: 5,
         endFrame: 5,
@@ -2119,7 +2264,7 @@ test("Lottie VM starts a MovieClip run at 0 when its item is swapped at a keyfra
 });
 
 test("Lottie VM bakes a MovieClip tween layer whose slot switches to a raw shape", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]], shapeFrames: [0] },
         ],
@@ -2142,7 +2287,7 @@ test("Lottie VM bakes a MovieClip tween layer whose slot switches to a raw shape
 });
 
 test("Lottie VM keeps a later layer's slot stable beside a MovieClip tween's row", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
             { name: "Other", contents: [["shape"]] },
@@ -2163,7 +2308,7 @@ test("Lottie VM keeps a later layer's slot stable beside a MovieClip tween's row
 test("Lottie VM bakes a MovieClip tween whose held lead plays as a Graphic", async () => {
     // One item, placed as a Graphic before the span and as a MovieClip on it: one run carries one
     // playback token, so the mixed behavior cancels to a visible bake instead of a mixed playhead.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Clip",
@@ -2191,7 +2336,7 @@ test("Lottie VM bakes a MovieClip tween whose held lead plays as a Graphic", asy
 
 test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
     // Over 240 frames the clip is not a planned definition, so the span keeps its diagnosed bake.
-    const long = await runExportLottieJsfl({
+    const long = await runGroupExport({
         symbols: [
             { name: "Clip", itemType: "movie clip", contents: Array.from({ length: 241 }, () => ["shape" as const]) },
         ],
@@ -2211,7 +2356,7 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
     );
 
     // An unsupported rotation mode keeps its diagnosed rotation-mode bake.
-    const turns = await runExportLottieJsfl({
+    const turns = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
         tweenSpan: {
@@ -2237,7 +2382,7 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
 
     // Only auto/zero-turn is the recorded multi-frame slice, so clockwise turns keep the bake even
     // though the same mode exports for a one-frame target.
-    const clockwise = await runExportLottieJsfl({
+    const clockwise = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
         tweenSpan: {
@@ -2261,24 +2406,29 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
         clockwiseRows.join(";"),
     );
 
-    // A span that starts before the exported range keeps its existing bake.
-    const before = await runExportLottieJsfl({
+    // A span that starts before the exported range takes the row/G path; the tail pose is modeled so
+    // the group's hold check passes.
+    const before = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 6,
         tweenSpan: { start: 0, end: 4, ease: 0, matrices: [0, 25, 50, 75, 100].map((x) => rotation(0, x, 0)) },
+        stageMatrices: { 5: rotation(0, 100, 0) },
         startFrame: 4,
+        endFrame: 5,
     });
     assert.equal(before.error, undefined);
     const beforeRows = String(before.result).split("\n");
-    assert.ok(!beforeRows.some((row) => row.startsWith("I|") || row.startsWith("G|")), beforeRows.join(";"));
     assert.deepEqual(
-        bakedDiagnostics(before.result, "Clip").map(({ frame, reason }) => [frame, reason]),
-        [[3, "classic"]],
+        beforeRows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 9).join("|")),
+        ["I|0|Clip|Clip|movieclip|0|0|2|1"],
         beforeRows.join(";"),
     );
+    assert.match(String(before.result), /^G\|0\|4\|0\|0\|/m);
+    assert.deepEqual(bakedDiagnostics(before.result, "Clip"), [], beforeRows.join(";"));
+    assert.deepEqual(stageLayerNames(before.result), ["Clip"], beforeRows.join(";"));
 
     // A skewed span target has no wire matrix, so it keeps its bake as well.
-    const skew = await runExportLottieJsfl({
+    const skew = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
         tweenSpan: {
@@ -2303,7 +2453,7 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
 
 test("Lottie VM bakes a MovieClip tween target inside a symbol timeline", async () => {
     // A nested clip follows its parent's time remap, so only the stage admits a MovieClip row.
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             {
                 name: "Outer",
@@ -2337,7 +2487,7 @@ test("Lottie VM bakes a MovieClip tween target inside a symbol timeline", async 
 });
 
 test("Lottie VM moves a nested symbol on a non-rotating span across a held lead", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [
             { name: "Outer", contents: [["nested:Inner"]] },
             { name: "Inner", onStage: false, contents: [["shape"]] },
@@ -2358,7 +2508,7 @@ test("Lottie VM moves a nested symbol on a non-rotating span across a held lead"
 });
 
 test("Lottie VM gives a shared symbol one precomp on a non-rotating span", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }, { name: "Move" }],
         parentFrameCount: 3,
         tweenSpan: { layer: 0, start: 0, end: 2, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
@@ -2384,7 +2534,7 @@ test("Lottie VM gives a shared symbol one precomp on a non-rotating span", async
 });
 
 test("Lottie VM counts symbol placements only inside the exported range", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }, { name: "Move", stageStartFrame: 5 }],
         parentFrameCount: 8,
         startFrame: 1,
@@ -2400,7 +2550,7 @@ test("Lottie VM counts symbol placements only inside the exported range", async 
 });
 
 test("Lottie VM emits a symbol with negative local content plus a viewport offset", async () => {
-    const { result, error } = await runExportLottieJsfl({
+    const { result, error } = await runGroupExport({
         symbols: [
             {
                 name: "Centered",
@@ -2420,7 +2570,7 @@ test("Lottie VM emits a symbol with negative local content plus a viewport offse
 });
 
 test("Lottie VM bakes a symbol whose timeline exceeds the frame limit", async () => {
-    const { result, error } = await runExportLottieJsfl({
+    const { result, error } = await runGroupExport({
         symbols: [
             {
                 name: "Long",
@@ -2437,7 +2587,7 @@ test("Lottie VM bakes a symbol whose timeline exceeds the frame limit", async ()
 });
 
 test("Lottie export bakes Shape tween vertices on a symbol timeline", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Morph", innerSpan: "shape", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
     });
@@ -2448,7 +2598,7 @@ test("Lottie export bakes Shape tween vertices on a symbol timeline", async () =
 });
 
 test("Lottie export omits Motion property keys without attempting conversion", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
         tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [0, 30, 60].map((x) => rotation(0, x, 0)) },
@@ -2462,7 +2612,7 @@ test("Lottie export omits Motion property keys without attempting conversion", a
 });
 
 test("Lottie export does not refuse an unsaved document that only has a Motion tween", async () => {
-    const run = await runExportLottieJsfl({
+    const run = await runGroupExport({
         isModified: true,
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
@@ -2475,7 +2625,7 @@ test("Lottie export does not refuse an unsaved document that only has a Motion t
 
 test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {
     for (const itemType of ["graphic", "movie clip"]) {
-        const run = await runExportLottieJsfl({
+        const run = await runGroupExport({
             symbols: [
                 {
                     name: "Spin",

@@ -1,6 +1,24 @@
 import { createContext, runInContext } from "node:vm";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
 
+/**
+ * Reads the inner frame a Graphic shows after the given elapsed frames.
+ * @param first Authored firstFrame.
+ * @param loop Graphic loop mode.
+ * @param elapsed Frames since the span start.
+ * @param count Symbol frame count.
+ * @returns Displayed inner frame.
+ */
+function displayedInnerFrame(first: number, loop: string, elapsed: number, count: number) {
+    if (loop === "play once") {
+        return Math.min(first + elapsed, count - 1);
+    }
+    if (loop === "single frame") {
+        return Math.min(first, count - 1);
+    }
+    return (first + elapsed) % count;
+}
+
 /** One Animate tween matrix. */
 export type StageMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
 
@@ -85,7 +103,8 @@ type TweenSpanFixture = {
  * @param options.docClass AS3 document class.
  * @param options.as3SourcePath AS3 source path.
  * @param options.documentType Animate document type (`htmlcanvas` for Canvas; absent reads as AS3).
- * @param options.bakedFirstFrames Graphic firstFrame values returned by Animate after conversion.
+ * @param options.bakedFirstFrames Override for the converted keyframes' Graphic firstFrame values; the
+ *   default is the inner frame Animate was showing at that frame.
  * @returns Raw JSFL result, runtime context, or thrown error.
  */
 export async function runExportLottieJsfl(options: {
@@ -741,6 +760,30 @@ export async function runExportLottieJsfl(options: {
                             `fixture span ${activeSpan.start}-${activeSpan.end} has no matrix for frame ${frameIndex}`,
                         );
                     }
+                    // Animate stores the inner frame it was showing on each converted keyframe (probe:
+                    // docs/animate-quirks.md "insertKeyframe stores the displayed inner frame"). A
+                    // Graphic advances that playhead from its authored firstFrame; a MovieClip's
+                    // authoring preview holds frame 0, so its converted firstFrame stays unmodeled.
+                    const spanStartElement = copyFrames[activeSpan.start].elements[0] as {
+                        libraryItem?: { itemType?: string; timeline?: { frameCount?: number } };
+                        symbolType?: string;
+                        firstFrame?: number;
+                        loop?: string;
+                    };
+                    const spanItem = spanStartElement.libraryItem;
+                    const spanType = String(spanStartElement.symbolType || spanItem?.itemType);
+                    const spanFrameCount = spanItem?.timeline?.frameCount || 1;
+                    const spanFirst = Number(spanStartElement.firstFrame) || 0;
+                    const spanLoop = String(spanStartElement.loop || "loop");
+                    const elapsedInSpan = frameIndex - activeSpan.start;
+                    const displayedFrame =
+                        spanType === "graphic"
+                            ? displayedInnerFrame(spanFirst, spanLoop, elapsedInSpan, spanFrameCount)
+                            : undefined;
+                    const bakedFirst =
+                        options.bakedFirstFrames !== undefined
+                            ? options.bakedFirstFrames[elapsedInSpan]
+                            : displayedFrame;
                     copyFrames[frameIndex] = {
                         ...copyFrames[frameIndex],
                         startFrame: frameIndex,
@@ -750,9 +793,7 @@ export async function runExportLottieJsfl(options: {
                             {
                                 ...copyFrames[frameIndex].elements[0],
                                 matrix: spanMatrix,
-                                ...(options.bakedFirstFrames
-                                    ? { firstFrame: options.bakedFirstFrames[frameIndex - activeSpan.start] }
-                                    : {}),
+                                ...(bakedFirst !== undefined ? { firstFrame: bakedFirst } : {}),
                             },
                         ],
                     };

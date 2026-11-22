@@ -956,6 +956,7 @@ try {
                 ...movieClipSummary(JSON.parse(await readFile(movieClipResult.animationPath, "utf8"))),
                 frames: movieClipResult.frames,
                 tweenBands: movieClipResult.tweenBands,
+                subRange: movieClipResult.subRange,
             },
             null,
             2,

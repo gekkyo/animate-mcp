@@ -234,6 +234,25 @@ test("protocol rejects malformed Classic easing rows", () => {
     }
 });
 
+test("protocol accepts a group span starting before the requested range", () => {
+    // META: 8 timeline frames, requested 2..5. A row frame before 2 is accepted only for G, and only
+    // when its terminal reaches past the range start.
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|2|5";
+    const parsed = parseExtraction(`${meta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    assert.equal(parsed.groupSpans[0].start, -2);
+    assert.equal(parsed.groupSpans[0].end, 3);
+    for (const row of [
+        // The terminal equals the range start, so the span lies entirely before the range.
+        "G|0|2|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5",
+        // Compact spans need both endpoints inside the range.
+        "E|0|3|2|0",
+        // A negative absolute frame is never a valid span start.
+        "G|-1|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5",
+    ]) {
+        assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /outside the requested frame range/, row);
+    }
+});
+
 test("protocol parses and validates group transform rows", () => {
     const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
     const parsed = parseExtraction(`${meta}\nG|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);

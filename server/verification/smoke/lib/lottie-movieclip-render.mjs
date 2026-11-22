@@ -41,7 +41,7 @@ const SWITCH_BANDS = {
 
 // The edges fixture stacks one live probe band per case above the main fixture's frame, so its stage is
 // taller; the bands themselves are listed where they are measured.
-const EDGE_HEIGHT = 1080;
+const EDGE_HEIGHT = 1140;
 
 const CREATEJS_DEFAULT_PATH =
     "/Applications/Adobe Animate 2027/Adobe Animate 2027.app/Contents/Common/Configuration/Publish/Canvas/libs/1.0.0/createjs.min.js";
@@ -1021,6 +1021,9 @@ ${COLORED_CLIP_JS}
             }
             // A seven-frame clip: probes playback past five inner frames under the published capture.
             makeColoredClip("edge_mc_long", 7);
+            // A three-frame Graphic on its own Classic span: probes a Graphic's pre-range playhead in
+            // the mid-appearance export (its tm must count the range offset once).
+            makeColoredGraphic("edge_g_tween", 3);
             // Two same-length clips swapped at a keyframe: probes whether the published playhead
             // continues or restarts when only the MovieClip item changes.
             makeColoredClip("edge_mc_walk", 3);
@@ -1351,6 +1354,30 @@ ${COLORED_CLIP_JS}
                     (swapTo && swapTo.libraryItem.name) + "@" + swapFrames[4].startFrame + " " +
                     swapFrames[0].tweenType);
             }
+            // A Graphic Classic span over 0-10: the mid-appearance export starts at 4 inside it, so
+            // its row must count the range offset once from the span's start keyframe.
+            var gsubProbe = placeProbe("edge_g_tween", "edge_g_tween_layer", 1090);
+            timeline.currentLayer = gsubProbe.index;
+            timeline.currentFrame = 10;
+            timeline.insertKeyframe(10);
+            var gsubFrames = timeline.layers[gsubProbe.index].frames;
+            var gsubStart = gsubFrames[0].elements[0], gsubEnd = gsubFrames[10].elements[0];
+            if (!gsubStart || !gsubEnd || gsubFrames[10].startFrame !== 10 ||
+                gsubStart.libraryItem.name !== "edge_g_tween") {
+                throw new Error("Graphic pre-range fixture keyframe readback differs: " +
+                    (gsubStart && gsubStart.libraryItem.name) + "@" + gsubFrames[10].startFrame);
+            }
+            var gsubFrom = gsubStart.x;
+            gsubEnd.x = gsubFrom + 150;
+            if (Math.abs(gsubEnd.x - (gsubFrom + 150)) > 0.5) {
+                throw new Error("Graphic pre-range fixture end x readback differs: " + gsubEnd.x);
+            }
+            timeline.currentLayer = gsubProbe.index;
+            timeline.createMotionTween(0, 10);
+            if (gsubFrames[0].tweenType !== "motion" ||
+                gsubFrames[0].elements[0].libraryItem.name !== "edge_g_tween") {
+                throw new Error("Graphic pre-range fixture tween readback differs: " + gsubFrames[0].tweenType);
+            }
             // The goto-then-stop clip: Canvas stops it, the export's AIR semantics keep the goto playing.
             var gotoProbe = placeProbe("edge_mc_goto", "edge_mc_goto_layer", 960);
             if (gotoProbe.element.libraryItem.timeline.frameCount !== 3) {
@@ -1461,7 +1488,8 @@ ${COLORED_CLIP_JS}
                     gotoProbe.element.libraryItem.timeline.layers[0].frames[0].actionScript,
                 "mask\\t" + maskTypes.join(",") + "," + [maskRect.left, maskRect.top, maskRect.right, maskRect.bottom].join(","),
                 "swap\\t" + [swapFrom.libraryItem.name, swapTo.libraryItem.name, swapFrames[4].startFrame,
-                    swapFrames[0].tweenType].join(",")
+                    swapFrames[0].tweenType].join(","),
+                "gsub\\t" + [gsubStart.libraryItem.name, gsubFrames[0].tweenType, gsubFrames.length].join(",")
             ].join("\\n");
         } finally {
             fill.style = originalFillStyle;
@@ -1577,6 +1605,8 @@ const EDGE_BANDS = {
     goto: { top: 945, bottom: 975 },
     // A MovieClip item swapped for another at a keyframe (no tween).
     swap: { top: 990, bottom: 1030 },
+    // A three-frame Graphic on its own Classic span, exported from a mid-span range.
+    gsub: { top: 1075, bottom: 1105 },
 };
 
 // The z-order bands' overlay covers this stage region, so a sample there separates the two orders.
@@ -1912,6 +1942,19 @@ export async function runMovieClipEdgeComparison(options) {
             `seven-frame clip frame ${frame} must match the published movie`,
         );
     }
+    // A three-frame Graphic on its own Classic span: the published playback and the export agree on
+    // every frame (the Graphic restarts at its own keyframe's firstFrame).
+    assert.ok(
+        spread(bands.gsub.published, "gsub published") >= 30,
+        "the pre-range Graphic band advances its inner frames",
+    );
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.gsub.lottie[frame].cx,
+            bands.gsub.published[frame].cx,
+            `pre-range Graphic band frame ${frame} must match the published movie`,
+        );
+    }
     // A clip that vanishes at stage frame 4: both stop drawing it there and show nothing afterwards.
     for (let frame = 0; frame < 4; frame++) {
         assert.ok(bands.gone.published[frame].area > 100, `Animate shows the vanishing clip at frame ${frame}`);
@@ -1987,6 +2030,7 @@ export async function runMovieClipEdgeComparison(options) {
     const midRemaps = {
         mcStarts: midAnimation.layers.filter(({ refId }) => refId === "comp_edge_mc").map((layer) => remapStart(layer)),
         longStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_mc_long")),
+        graphicStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_g_tween")),
     };
     assert.ok(
         midRemaps.mcStarts.includes(4),
@@ -2001,6 +2045,11 @@ export async function runMovieClipEdgeComparison(options) {
         4,
         "the seven-frame clip counts from its appearance start, not from the range start",
     );
+    assert.equal(
+        midRemaps.graphicStart,
+        1,
+        "the Graphic counts the range offset once (span firstFrame 0 plus elapsed 4)",
+    );
     // The edge fixture's render comparison is band-based (the authored z-order behind an overlay is a
     // measured divergence), so the mid-range probe compares the same bands frame by frame instead of
     // raw pixels: the clips' inner frames and poses must follow the published movie.
@@ -2009,6 +2058,7 @@ export async function runMovieClipEdgeComparison(options) {
         recreate: EDGE_BANDS.recreate,
         late: EDGE_BANDS.late,
         long: EDGE_BANDS.long,
+        gsub: EDGE_BANDS.gsub,
     };
     const midBandRows = Object.fromEntries(Object.keys(midBands).map((name) => [name, { published: [], lottie: [] }]));
     await withLottiePlayer(midAnimation, browserMetadata.playerBytes, browserMetadata.browserPath, async (page) => {
@@ -2052,6 +2102,14 @@ export async function runMovieClipEdgeComparison(options) {
         .split("\t")[1]
         .split(",");
     const [swapFromItem, swapToItem, swapKeyframe, swapTween] = swapRow;
+    // The Graphic pre-range band's readback: one item, one Classic span, the exported range length.
+    const gsubRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("gsub\t"))
+        .split("\t")[1]
+        .split(",");
+    assert.deepEqual(gsubRow.slice(0, 2), ["edge_g_tween", "motion"], "the Graphic pre-range band is a Classic span");
+    assert.equal(Number(gsubRow[2]), MOVIECLIP_FRAME_COUNT, "the Graphic pre-range layer holds the whole range");
     assert.equal(swapFromItem, "edge_mc_walk", "the swap band starts on its first clip item");
     assert.equal(swapToItem, "edge_mc_run", "the keyframe swaps to the second clip item");
     assert.equal(swapKeyframe, "4", "the swap sits on its keyframe");
@@ -2603,6 +2661,91 @@ export async function runMovieClipComparison(options) {
         }
     }
     await writeFile(join(outputDir, "tween-bands.json"), `${JSON.stringify(tweenBandRecords, null, 2)}\n`);
+    // A sub-range that starts inside every tween span: the pre-range spans must take their row/G path
+    // (no classic bake) and every exported frame must match the published movie.
+    const subRangeDir = join(outputDir, "sub-range");
+    await Promise.all([
+        mkdir(join(subRangeDir, "lottie"), { recursive: true }),
+        mkdir(join(subRangeDir, "lottie-png"), { recursive: true }),
+        mkdir(join(subRangeDir, "difference-png"), { recursive: true }),
+    ]);
+    const subRangeStart = 5; // 1-based first exported frame: zero-based 4, inside the 0-10 spans
+    const subExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(subRangeDir, "lottie"),
+            startFrame: subRangeStart,
+            endFrame: MOVIECLIP_FRAME_COUNT,
+        }),
+        "export_lottie MovieClip sub-range",
+    );
+    const subFrames = MOVIECLIP_FRAME_COUNT - subRangeStart + 1;
+    assert.equal(subExport.frameCount, subFrames);
+    assert.ok(
+        !subExport.diagnostics.some(({ layer }) => String(layer).startsWith("mc_layer_tween_")),
+        `pre-range tween spans export rows, not classic bakes: ${JSON.stringify(subExport.diagnostics)}`,
+    );
+    const subAnimation = JSON.parse(await readFile(subExport.path, "utf8"));
+    /**
+     * Reads one root layer's time-remap start from the sub-range export.
+     * @param refId Precomp asset id.
+     * @returns Local frame, or null when no layer references it.
+     */
+    const subRemap = (refId) => remapStart(subAnimation.layers.find((layer) => layer.refId === refId));
+    assert.equal(subRemap("comp_mc_tween_move"), 4, "the 7-frame clip keeps its appearance playhead at frame 4");
+    assert.equal(subRemap("comp_mc_loop"), 1, "the 3-frame loop counts from its appearance start");
+    const subResult = await options.renderAndCompare(
+        subAnimation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+        capture.framePaths.slice(subRangeStart - 1),
+        {
+            outputDir: subRangeDir,
+            renderedDir: join(subRangeDir, "lottie-png"),
+            differenceDir: join(subRangeDir, "difference-png"),
+            logPath: options.logPath,
+            frameCount: subFrames,
+        },
+    );
+    const subBandRecords = [];
+    for (const band of MOVIECLIP_TWEEN_BANDS.filter(({ hidden }) => !hidden)) {
+        const region = { ...band, layer: `mc_tween_${band.name}`, reason: "group" };
+        for (let frame = 0; frame < subFrames; frame++) {
+            const published = PNG.sync.read(await readFile(capture.framePaths[subRangeStart - 1 + frame]));
+            const rendered = PNG.sync.read(
+                await readFile(join(subRangeDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`)),
+            );
+            const record = buildTweenRecord(
+                frame,
+                region,
+                measureInk(published, band.top, band.bottom),
+                measureInk(rendered, band.top, band.bottom),
+            );
+            subBandRecords.push(record);
+            assert.ok(
+                Math.abs(record.dx) <= 0.5 && Math.abs(record.dy) <= 0.5,
+                `sub-range ${band.name} frame ${frame} position differs by ${record.dx}/${record.dy} px`,
+            );
+            assert.ok(
+                record.scaleError <= 0.01,
+                `sub-range ${band.name} frame ${frame} scale differs by ${record.scaleError * 100}%`,
+            );
+            if (band.rotation) {
+                assert.ok(
+                    record.rotationErrorDegrees <= 1,
+                    `sub-range ${band.name} frame ${frame} rotation differs by ${record.rotationErrorDegrees} degrees`,
+                );
+            }
+        }
+    }
+    const subRange = {
+        startFrame: subRangeStart,
+        frames: subFrames,
+        remaps: { tweenMove: subRemap("comp_mc_tween_move"), loop: subRemap("comp_mc_loop") },
+        bytes: Buffer.byteLength(JSON.stringify(subAnimation)),
+        bands: subBandRecords,
+        comparison: subResult.frames,
+    };
+    await writeFile(join(subRangeDir, "summary.json"), `${JSON.stringify(subRange, null, 2)}\n`);
     return {
         htmlPath,
         published: capture.framePaths,
@@ -2610,6 +2753,7 @@ export async function runMovieClipComparison(options) {
         diagnostics: exported.diagnostics,
         frames: renderResult.frames,
         tweenBands: tweenBandRecords,
+        subRange,
         playerVersion: renderResult.playerVersion,
     };
 }

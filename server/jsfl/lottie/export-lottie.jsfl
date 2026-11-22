@@ -741,8 +741,13 @@
                         result = "not-keyframed";
                     }
                 }
+                // A span that starts before the exported range keeps the group/rotation decisions: its
+                // converted copy carries the full-span endpoints/ease, and the converter's G keys keep
+                // the full span so every exported frame shows the full-export pose. The compact E path
+                // still needs both endpoints inside the range below.
                 if (result === "classic" && (customEase || typeof ease === "number") &&
-                    spanStart >= from && spanIndex - spanStart > 1) {
+                    spanIndex - spanStart > 1) {
+                    var beforeRange = spanStart < from;
                     var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
                     var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
                     // Anchor-only Classic metadata can sit on a raw shape element, which has no matrix.
@@ -776,7 +781,10 @@
                     // endpoints actually rotate; a translate/scale-only span takes the decisions below.
                     if (endpoints && !eligible && Math.abs(rawDelta) > 0.001) result = "rotation-mode";
                     else if (total !== null && Math.abs(total) > 0.001) {
-                        var rotateTarget = instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope);
+                        // A pre-range span is admitted as a row even for a compact target, matching the
+                        // non-rotating branch below so its playhead carries the range-start offset.
+                        var rotateTarget = instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope,
+                            beforeRange);
                         // Recorded slice: only an auto/zero-turn span admits a multi-frame target (the
                         // live-probed rotation; docs/adr/0008). Another mode on such a target keeps the
                         // rotation-mode bake, and the record keeps instanceTarget false so the layer
@@ -787,13 +795,13 @@
                             result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
                                 ease, customEase, total, rotateTarget ? "rotation" : "shape", startEl);
                         }
-                    } else if (instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope)) {
+                    } else if (instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope, beforeRange)) {
                         // A non-rotating span on a nested Graphic or a stage MovieClip keeps one shared
                         // precomp instead of flattening the target per frame; the compact E path stays
                         // only for the single E-compactable placement (see keepsCompactPath).
                         result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
                             ease, customEase, 0, "instance", startEl);
-                    } else if (spanIndex <= to) {
+                    } else if (spanStart >= from && spanIndex <= to) {
                         var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
                         if (fallback) result = fallback;
                         else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
@@ -1500,6 +1508,20 @@
         return scope ? scope.to : lastFrame;
     }
     /**
+     * Copies an instance for a row, taking a Graphic's firstFrame/loop from the span's start element.
+     * The converted copy stores the displayed inner frame on later keyframes, so reading the frame
+     * element at the range start would count that advance twice.
+     * @param instance Instance on the run's first exported frame (its matrix is kept).
+     * @param originElement Element at the run's origin frame, or null.
+     * @returns The instance itself for a MovieClip or a missing origin, else a playback wrapper.
+     */
+    function instanceWithOriginPlayback(instance, originElement) {
+        if (!originElement || instanceBehavior(instance) !== SYMBOL_GRAPHIC) return instance;
+        return { libraryItem: instance.libraryItem, symbolType: instance.symbolType, name: instance.name,
+            firstFrame: originElement.firstFrame, loop: originElement.loop, matrix: instance.matrix,
+            colorMode: instance.colorMode };
+    }
+    /**
      * Reads a grouped layer's instance rows: one for a one-frame target, one per tween keyframe for
      * a multi-frame Graphic, whose playhead restarts there, and one for a MovieClip, which keeps
      * playing across its keyframes.
@@ -1553,10 +1575,20 @@
                 }
             }
             // ADR 0008 origin: a MovieClip run counts from its appearance start, even before the
-            // exported range; a Graphic run keeps the keyframe that holds it.
-            var elapsed = run.start - instanceOrigin(layer, layerIndex, run.start,
-                runElement.libraryItem.name, run.symbolType === SYMBOL_MOVIE_CLIP);
-            var registered = registerInstance(runElement, scopeKey, layerIndex, 0, slot, elapsed,
+            // exported range; a Graphic run counts from its authoring keyframe (which a span starting
+            // before the range can place before the run's first exported frame).
+            var elapsed = run.start - (run.origin !== undefined
+                ? run.origin
+                : instanceOrigin(layer, layerIndex, run.start, runElement.libraryItem.name,
+                    run.symbolType === SYMBOL_MOVIE_CLIP));
+            var playbackElement = runElement;
+            if (run.origin !== undefined) {
+                var originFrame = layer.frames[run.origin];
+                var originElement = originFrame && originFrame.elements && originFrame.elements.length === 1 &&
+                    originFrame.elements[0];
+                playbackElement = instanceWithOriginPlayback(runElement, originElement);
+            }
+            var registered = registerInstance(playbackElement, scopeKey, layerIndex, 0, slot, elapsed,
                 run.start - fromFor(scopeKey), run.end - fromFor(scopeKey), name);
             // instanceRowEligible repeats registerInstance's own gates; a future drift still bakes.
             if (!registered) throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
@@ -1614,7 +1646,12 @@
         bounds.push(to + 1);
         var runs = [];
         for (var boundIndex = 0; boundIndex + 1 < bounds.length; boundIndex++) {
-            runs.push({ start: bounds[boundIndex], end: bounds[boundIndex + 1], symbolType: symbolType });
+            var runRecord = { start: bounds[boundIndex], end: bounds[boundIndex + 1], symbolType: symbolType };
+            // Only a span that starts before the range needs an origin override: its run begins at the
+            // range start, while the Graphic counts from the span's own (earlier) keyframe. Other runs
+            // keep the existing origin walk, which finds a hold keyframe before the run.
+            if (boundIndex === 0 && spans[0].start < from) runRecord.origin = spans[0].start;
+            runs.push(runRecord);
         }
         return runs;
     }
@@ -1628,9 +1665,10 @@
      * @param end Terminal keyframe.
      * @param startEl Span start element.
      * @param allowMovieClip Whether the scope may write a MovieClip row.
+     * @param beforeRange Whether the span starts before the exported range.
      * @returns True when the span animates an instance row.
      */
-    function instanceSpanTarget(frames, end, startEl, allowMovieClip) {
+    function instanceSpanTarget(frames, end, startEl, allowMovieClip, beforeRange) {
         if (!startEl || !symbolElement(startEl) || !instanceRowEligible(startEl, allowMovieClip)) return false;
         // A Classic tween does not change a Graphic's playback, and each tween keyframe restarts it at
         // that keyframe's own firstFrame (probe, docs/animate-quirks.md), so a multi-frame target takes
@@ -1638,7 +1676,9 @@
         // A MovieClip keeps playing across those keyframes, so it takes one run for the appearance.
         var endEl = frames[end].elements.length === 1 && frames[end].elements[0];
         if (!endEl || !endEl.libraryItem || endEl.libraryItem.name !== startEl.libraryItem.name) return false;
-        return !keepsCompactPath(startEl);
+        // A span starting before the range takes the row/G path even for a compact-path target: the
+        // compact E rows need both endpoints inside the exported range.
+        return beforeRange || !keepsCompactPath(startEl);
     }
     /**
      * Tells whether the compact E path is the smaller output for a non-rotating instance span.

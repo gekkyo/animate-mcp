@@ -604,7 +604,18 @@ export function parseExtraction(
         }
         const frameText = fields[1];
         const absoluteFrame = Number(frameText);
-        if (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex) {
+        // A group span may start before the requested range: its full-span key pair keeps every
+        // exported frame on the full-export curve, so only its terminal must reach past the range start.
+        const groupStartBeforeRange =
+            rowType === "G" &&
+            Number.isInteger(absoluteFrame) &&
+            absoluteFrame >= 0 &&
+            absoluteFrame < startFrameIndex &&
+            Number(fields[2]) > startFrameIndex;
+        if (
+            !groupStartBeforeRange &&
+            (!Number.isInteger(absoluteFrame) || absoluteFrame < startFrameIndex || absoluteFrame > endFrameIndex)
+        ) {
             throw new Error("Animate returned a row outside the requested frame range.");
         }
         if (rowType === "D") {
