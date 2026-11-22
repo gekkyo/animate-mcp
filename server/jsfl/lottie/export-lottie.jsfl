@@ -49,6 +49,9 @@
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
     var scopeEase = {}, scopeGroups = {};
+    // Authoring keyframe starts per "$scope" and layer, captured before conversion turns every
+    // tween frame into a keyframe; a multi-frame instance target restarts its playhead at each.
+    var scopeKeyframes = {};
     var groupStarts = {}, groupSuppress = {}, groupSlots = {}, scopeSlots = {};
     // Per-scope transform spans mutated by the shared group helpers (lottie/tween-group.jsfl).
     var groupState = { groupSpans: [], groupStarts: groupStarts, groupSuppress: groupSuppress,
@@ -656,11 +659,13 @@
         var mapKey = scopeMapKey(scope);
         var easeSpans = scopeEase[mapKey] || (scopeEase[mapKey] = []);
         var groupSpans = scopeGroups[mapKey] || (scopeGroups[mapKey] = []);
+        var keyframeStarts = scopeKeyframes[mapKey] || (scopeKeyframes[mapKey] = {});
         groupState.groupSpans = groupSpans;
         groupState.groupSlots = groupSlots[mapKey] || (groupSlots[mapKey] = {});
         for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
             var spanLayerInfo = spanTimeline.layers[spanLayer];
             if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
+            keyframeStarts[spanLayer] = authoringKeyframeStarts(spanLayerInfo.frames, from, to);
             var spanIndex = 0;
             var layerGroups = [], layerTweens = 0;
             while (spanIndex < spanLayerInfo.frames.length) {
@@ -1443,7 +1448,8 @@
         return scope ? scope.to : lastFrame;
     }
     /**
-     * Reads a grouped layer's single instance as an instance row.
+     * Reads a grouped layer's instance rows: one for a one-frame target, one per tween keyframe for
+     * a multi-frame Graphic, whose playhead restarts there.
      * @param elements Layer elements.
      * @param layer Layer that holds the instance.
      * @param from First exported scope frame.
@@ -1453,13 +1459,87 @@
      * @returns Sibling marker, or null when the layer must use the shape-group path.
      */
     function groupInstanceSlot(elements, layer, from, scopeKey, layerIndex, slot) {
-        if (elements.length !== 1 || !symbolElement(elements[0])) return null;
-        if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
-        if (!instanceRowEligible(elements[0], false)) return null;
-        var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
-            from - Number(layer.frames[from].startFrame || 0), 0,
-            toFor(scopeKey) - fromFor(scopeKey) + 1, String(layer.name || "Layer " + layerIndex));
-        return info ? { instance: info } : null;
+        var name = String(layer.name || "Layer " + layerIndex);
+        var runs = groupInstanceRuns(scopeKey, layerIndex, from);
+        if (!runs) {
+            if (elements.length !== 1 || !symbolElement(elements[0])) return null;
+            if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
+            if (!instanceRowEligible(elements[0], false)) return null;
+            var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
+                from - Number(layer.frames[from].startFrame || 0), 0,
+                toFor(scopeKey) - fromFor(scopeKey) + 1, name);
+            return info ? { instance: info } : null;
+        }
+        // A committed multi-frame layer cannot fall back to a shape row: its later frames are
+        // suppressed, so one flattened pose would animate with a frozen playhead. Cancel the group
+        // and bake instead; the retry rolls back output, emittedInstances and usedOrder.
+        if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) {
+            throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+        }
+        var first = null;
+        for (var runIndex = 0; runIndex < runs.length; runIndex++) {
+            var run = runs[runIndex], runFrame = layer.frames[run.start];
+            var runElement = runFrame && runFrame.elements && runFrame.elements.length === 1 &&
+                symbolElement(runFrame.elements[0]) ? runFrame.elements[0] : null;
+            if (!runElement || !instanceRowEligible(runElement, false)) {
+                throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+            }
+            // A held keyframe before the range keeps its own start; a converted frame starts at itself.
+            var elapsed = run.start - Number(runFrame.startFrame || 0);
+            var registered = registerInstance(runElement, scopeKey, layerIndex, 0, slot, elapsed,
+                run.start - fromFor(scopeKey), run.end - fromFor(scopeKey), name);
+            // instanceRowEligible repeats registerInstance's own gates; a future drift still bakes.
+            if (!registered) throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
+            if (!first) first = registered;
+        }
+        // The caller only needs this layer's sibling slot, so the first run's record stands for all.
+        return { instance: first };
+    }
+    /**
+     * Lists the keyframe starts a layer holds before its tween spans are converted.
+     * A tween span reports its own start frame for every frame it covers, so this is the authoring
+     * keyframe boundary a multi-frame Graphic restarts its playhead at.
+     * @param frames Layer frames.
+     * @param from First exported frame.
+     * @param to Last exported frame.
+     * @returns Zero-based keyframe start frames, in order.
+     */
+    function authoringKeyframeStarts(frames, from, to) {
+        var starts = [];
+        for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+            var frame = frames[frameIndex];
+            if (frame && frame.elements && frame.elements.length && Number(frame.startFrame) === frameIndex) {
+                starts.push(frameIndex);
+            }
+        }
+        return starts;
+    }
+    /**
+     * Lists the separate runs a grouped multi-frame Graphic target needs in the exported range.
+     * Its playhead restarts at each keyframe, so the layer needs one row per keyframe; a one-frame
+     * target needs the single row groupInstanceSlot writes.
+     * @param scopeKey Scope wire key.
+     * @param layerIndex Zero-based scope layer index.
+     * @param from First exported scope frame.
+     * @returns Run boundaries in absolute frames, or null when one row covers the range.
+     */
+    function groupInstanceRuns(scopeKey, layerIndex, from) {
+        var spans = [], storedSpans = scopeGroups[scopeMapKey(scopeKey)] || [];
+        for (var spanIndex = 0; spanIndex < storedSpans.length; spanIndex++) {
+            if (storedSpans[spanIndex].layer === layerIndex) spans.push(storedSpans[spanIndex]);
+        }
+        if (!spans.length || spans[0].multiFrame !== true) return null;
+        var starts = (scopeKeyframes[scopeMapKey(scopeKey)] || {})[layerIndex] || [];
+        var to = toFor(scopeKey), bounds = [from];
+        for (var startIndex = 0; startIndex < starts.length; startIndex++) {
+            if (starts[startIndex] > from && starts[startIndex] <= to) bounds.push(starts[startIndex]);
+        }
+        bounds.push(to + 1);
+        var runs = [];
+        for (var boundIndex = 0; boundIndex + 1 < bounds.length; boundIndex++) {
+            runs.push({ start: bounds[boundIndex], end: bounds[boundIndex + 1] });
+        }
+        return runs;
     }
     /**
      * Tells whether a non-rotating span animates its target's instance row.
@@ -1472,9 +1552,9 @@
      */
     function instanceSpanTarget(frames, end, startEl) {
         if (!startEl || !symbolElement(startEl) || !instanceRowEligible(startEl, false)) return false;
-        // Animate restarts a Classic-tweened Graphic from each keyframe's firstFrame, which a precomp
-        // playhead cannot do, so a multi-frame target bakes instead of taking the instance row.
-        if (startEl.libraryItem.timeline.frameCount !== 1) return false;
+        // A Classic tween does not change a Graphic's playback, and each tween keyframe restarts it at
+        // that keyframe's own firstFrame (probe, docs/animate-quirks.md), so a multi-frame target takes
+        // the row too: groupInstanceRuns writes one run per keyframe, which the wire grammar allows.
         var endEl = frames[end].elements.length === 1 && frames[end].elements[0];
         if (!endEl || !endEl.libraryItem || endEl.libraryItem.name !== startEl.libraryItem.name) return false;
         return !keepsCompactPath(startEl);

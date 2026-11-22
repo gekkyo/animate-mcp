@@ -756,20 +756,28 @@ test("every fixture keeps its authored poses on-stage and its readback expectati
     }
 });
 
-test("non-rotating fixture covers a held lead and a multi-frame bake", () => {
+test("non-rotating fixture covers a held lead and a multi-frame instance-row tween", () => {
     const fixture = TWEEN_FIXTURES.nonrotating;
-    // The multi-frame Graphic bakes one hold key per exported frame.
-    const baked = Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, index) => ({
-        frame: index + 1,
-        layer: "smoke_nonrotating_multiframe",
-        kind: "tween-baked",
-        reason: "classic",
-    }));
-    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: baked }, fixture.regions);
-    // An instance-row (or E-row) recording for the multi-frame layer is a failure: no bake rows.
+    // Both the held lead and the multi-frame Graphic export instance rows: no bake diagnostics.
+    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: [] }, fixture.regions);
+    // A bake diagnostic on the multi-frame layer means the instance row was not taken.
     assert.throws(
-        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: [] }, fixture.regions),
-        /missing smoke_nonrotating_multiframe:1:tween-baked:classic/,
+        () =>
+            assertTweenDiagnostics(
+                {
+                    frameCount: TWEEN_FRAME_COUNT,
+                    diagnostics: [
+                        {
+                            frame: 1,
+                            layer: "smoke_nonrotating_multiframe",
+                            kind: "tween-baked",
+                            reason: "classic",
+                        },
+                    ],
+                },
+                fixture.regions,
+            ),
+        /unexpected smoke_nonrotating_multiframe:1:tween-baked:classic/,
     );
     // A bake diagnostic on the held lead means the instance row was not taken.
     assert.throws(
@@ -778,7 +786,6 @@ test("non-rotating fixture covers a held lead and a multi-frame bake", () => {
                 {
                     frameCount: TWEEN_FRAME_COUNT,
                     diagnostics: [
-                        ...baked,
                         { frame: 1, layer: "smoke_nonrotating_lead", kind: "tween-baked", reason: "classic" },
                     ],
                 },
@@ -786,6 +793,8 @@ test("non-rotating fixture covers a held lead and a multi-frame bake", () => {
             ),
         /unexpected smoke_nonrotating_lead:1:tween-baked:classic/,
     );
+    // The multi-frame target must reference its own precomp once per authoring keyframe.
+    assert.deepEqual(fixture.instanceRuns, [{ asset: "comp_tween_loop3", runs: 2 }]);
     // Rows recorded by the 2026-11-21 09:20 run: held start, span from frame 3. The multi-frame
     // layer keeps the generic full-span rule (10 frames from the first frame).
     assertTweenReadback(
@@ -806,6 +815,47 @@ test("non-rotating fixture covers a held lead and a multi-frame bake", () => {
     assert.match(code, /"tween_loop3"/);
     assert.match(code, /createMotionTween\(spanSpec\.start, spanSpec\.end\)/);
     assert.match(code, /"spans":\[\{"start":3,"end":8,/);
+});
+
+test("multiframe-modes fixture covers every reproducible mode and a baked rotation", () => {
+    const fixture = TWEEN_FIXTURES["multiframe-modes"];
+    // Each mode band authors its playback on the tween target, which the fixture JSFL reads back.
+    assert.deepEqual(
+        fixture.specs.map(({ layer, loop, firstFrame }) => [layer, loop ?? "", firstFrame ?? ""]),
+        [
+            ["smoke_multiframe_once", "play once", ""],
+            ["smoke_multiframe_single", "single frame", ""],
+            ["smoke_multiframe_first", "", 2],
+            ["smoke_multiframe_twospan", "", ""],
+            ["smoke_multiframe_rotating", "", ""],
+        ],
+    );
+    assert.equal(fixture.specs[3].spans?.length, 2, "the two-span layer starts a keyframe mid-range");
+    // Only the rotating multi-frame target bakes; every reproducible mode keeps instance rows.
+    assert.deepEqual(
+        fixture.regions.map(({ layer, reason }) => [layer, reason]),
+        [
+            ["smoke_multiframe_once", "group"],
+            ["smoke_multiframe_single", "group"],
+            ["smoke_multiframe_first", "group"],
+            ["smoke_multiframe_twospan", "group"],
+            ["smoke_multiframe_rotating", "classic"],
+        ],
+    );
+    assert.deepEqual(fixture.instanceRuns, [
+        { asset: "comp_tween_once3", runs: 2 },
+        { asset: "comp_tween_single3", runs: 2 },
+        { asset: "comp_tween_first3", runs: 2 },
+        { asset: "comp_tween_twospan3", runs: 3 },
+    ]);
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    // Playback authoring and its readback guard are in the generated fixture.
+    assert.match(code, /placedPlayback\.loop = spec\.loop/);
+    assert.match(code, /Graphic playback did not stick/);
 });
 
 test("multi-instance fixture shares one precomp across five instances", () => {

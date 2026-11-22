@@ -68,7 +68,10 @@ type TweenSpanFixture = {
  * @param options.convertedFrameMatrices Per-frame matrix the copy's `convertToKeyframes` writes
  *   instead of the span matrix; models a shared keyframe that reads differently per span.
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
+ * @param options.symbols[].innerSpanStart First inner frame of that tween span (defaults to zero).
+ * @param options.symbols[].innerEase Numeric Classic ease for the inner span.
  * @param options.symbols[].innerCustomEase Whether the inner span uses a custom ease.
+ * @param options.symbols[].childSymbolTypes Per inner frame instance behavior override, keyed by frame.
  * @param options.symbols[].stageStartFrame First zero-based stage exposure frame for this symbol.
  * @param options.symbols[].stageEndFrame Last zero-based stage exposure frame for this symbol.
  * @param options.symbols[].stageLayer Zero-based stage layer shared with other symbols (defaults to one layer per symbol).
@@ -147,6 +150,8 @@ export async function runExportLottieJsfl(options: {
         childFirstFrame?: number;
         childLoop?: string;
         childSymbolType?: string;
+        /** Per inner frame instance behavior (`symbolType`) override, keyed by inner frame. */
+        childSymbolTypes?: Record<number, string>;
         contents?: string[][];
         scripts?: Record<number, string>;
         labels?: Record<number, string>;
@@ -154,6 +159,8 @@ export async function runExportLottieJsfl(options: {
         innerLayerType?: string;
         innerTween?: boolean;
         innerSpan?: boolean | "shape";
+        innerSpanStart?: number;
+        innerEase?: number;
         innerCustomEase?: boolean;
         stageStartFrame?: number;
         stageEndFrame?: number;
@@ -341,7 +348,7 @@ export async function runExportLottieJsfl(options: {
                             elementType: "instance",
                             instanceType: "symbol",
                             nestedName: kind.slice(7),
-                            symbolType: symbol.childSymbolType,
+                            symbolType: symbol.childSymbolTypes?.[frameIndex] ?? symbol.childSymbolType,
                             firstFrame: symbol.childFirstFrame ?? 0,
                             loop: symbol.childLoop ?? "loop",
                             colorMode: symbol.childColorMode,
@@ -402,12 +409,14 @@ export async function runExportLottieJsfl(options: {
             }));
             if (symbol.innerSpan) {
                 const tweenType = symbol.innerSpan === "shape" ? "shape" : "motion";
+                const spanStart = symbol.innerSpanStart ?? 0;
                 frames.forEach((frame, frameIndex) => {
-                    const inSpan = frameIndex < frames.length - 1;
+                    const inSpan = frameIndex >= spanStart && frameIndex < frames.length - 1;
                     Object.assign(frame, {
-                        startFrame: inSpan ? 0 : frameIndex,
-                        duration: inSpan ? frames.length - 1 : 1,
+                        startFrame: inSpan ? spanStart : frameIndex,
+                        duration: inSpan ? frames.length - 1 - spanStart : 1,
                         tweenType: inSpan ? tweenType : "none",
+                        tweenEasing: inSpan ? symbol.innerEase : undefined,
                         hasCustomEase: inSpan && symbol.innerCustomEase,
                     });
                 });

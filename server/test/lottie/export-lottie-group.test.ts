@@ -3,8 +3,9 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { convert } from "../../src/tools/lottie/convert.js";
 import { runExportLottieJsfl, type StageMatrix } from "./harness.js";
-import { callExportLottie, extraction, extractionWithRows, firstXs } from "./payload.js";
+import { callExportLottie, extraction, extractionWithRows, firstXs, stageLayerNames } from "./payload.js";
 
 /**
  * Builds a rotation matrix like the per-frame matrices Animate reads after convertToKeyframes (probe evidence).
@@ -71,6 +72,69 @@ function bakedDiagnostics(payload: unknown, layer: string) {
         .filter(([, , name, kind]) => decodeURIComponent(name) === layer && kind === "tween-baked")
         .map(([, frame, , , reason]) => ({ frame: Number(frame), reason }));
 }
+
+/**
+ * Samples one converted layer's time remap at a parent frame.
+ * @param layer Converted Lottie layer.
+ * @param frame Zero-based parent frame.
+ * @param frameRate Parent frame rate.
+ * @returns Symbol-local frame the layer shows, or undefined without a remap.
+ */
+const remapFrame = (
+    layer: ReturnType<typeof convert>["animation"]["layers"][number],
+    frame: number,
+    frameRate = 24,
+): number | undefined => {
+    const remap = layer.tm;
+    if (!remap) {
+        return undefined;
+    }
+    if (remap.a === 0) {
+        return Math.round(remap.k * frameRate);
+    }
+    // The converter writes one key per slope change, so a whole-frame sample is either a key or
+    // lies on the linear segment between two keys.
+    let index = 0;
+    while (index + 1 < remap.k.length && remap.k[index + 1].t <= frame) {
+        index++;
+    }
+    const key = remap.k[index];
+    const next = remap.k[index + 1];
+    const value = next ? key.s[0] + ((frame - key.t) / (next.t - key.t)) * (next.s[0] - key.s[0]) : key.s[0];
+    return Math.round(value * frameRate);
+};
+
+/**
+ * Reads the playhead the converted instance layers show on each parent frame.
+ * @param payload Raw JSFL result.
+ * @param frameCount Exported frame count.
+ * @returns Symbol-local frame per parent frame, or undefined where no layer covers it.
+ */
+const playheads = (payload: unknown, frameCount: number) => {
+    const layers = convert(String(payload)).animation.layers;
+    return Array.from({ length: frameCount }, (_, frame) => {
+        // A raised `op` (a playhead ahead of parent time) overlaps the next run at its boundary
+        // frame; that earlier layer is faded out there, so the later run (higher `ip`) owns it.
+        const covering = layers.filter((candidate) => candidate.ip <= frame && frame < candidate.op);
+        const layer = covering.reduce<(typeof covering)[number] | undefined>(
+            (latest, candidate) => (latest === undefined || candidate.ip >= latest.ip ? candidate : latest),
+            undefined,
+        );
+        // A layer with no remap plays at parent time.
+        return layer ? (remapFrame(layer, frame) ?? frame) : undefined;
+    });
+};
+
+/**
+ * Lists each instance row's visible range.
+ * @param payload Raw JSFL result.
+ * @returns "start|end" of every instance row, in row order.
+ */
+const instanceRanges = (payload: unknown) =>
+    String(payload)
+        .split("\n")
+        .filter((row) => row.startsWith("I|"))
+        .map((row) => row.split("|").slice(6, 8).join("|"));
 
 test("Lottie export emits a rotating Classic tween as a group with one local shape row", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
@@ -1226,9 +1290,9 @@ test("Lottie VM exports a nested symbol on a non-rotating span as one instance r
     assert.match(String(unsupported.result), /^S\|1\|0\|Outer\|/m);
 });
 
-test("Lottie VM bakes a multi-frame Graphic tween instead of an instance row", async () => {
-    // Animate restarts a Classic-tweened Graphic from each keyframe's firstFrame; a played precomp
-    // cannot, so a multi-frame target keeps one hold key per exported frame.
+test("Lottie VM exports a multi-frame Graphic tween as one instance run per tween keyframe", async () => {
+    // Probe: a Classic tween does not change a Graphic's playback, and each tween keyframe restarts
+    // the run at that keyframe's own firstFrame, so one clipped row per keyframe carries its own tm.
     const run = await runExportLottieJsfl({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 4,
@@ -1236,25 +1300,386 @@ test("Lottie VM bakes a multi-frame Graphic tween instead of an instance row", a
     });
     assert.equal(run.error, undefined);
     const rows = String(run.result).split("\n");
-    assert.ok(
-        !rows.some((row) => row.startsWith("I|") || row.startsWith("G|") || row.startsWith("E|")),
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 8).join("|")),
+        ["I|0|Inner|Inner|loop|0|0|1", "I|0|Inner|Inner|loop|0|1|3", "I|0|Inner|Inner|loop|0|3|4"],
         rows.join(";"),
     );
     assert.deepEqual(
-        bakedDiagnostics(run.result, "Inner").map(({ frame, reason }) => [frame, reason]),
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|1|3|0|0"],
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "Inner"), [], rows.join(";"));
+    // Three rows share one precomp and one sibling slot; convert clips them into per-run layers.
+    const animation = convert(String(run.result)).animation;
+    assert.deepEqual(
+        animation.layers.map((layer) => [layer.nm, layer.ip, layer.op]),
         [
-            [1, "classic"],
-            [2, "classic"],
+            ["Inner", 0, 1],
+            ["Inner", 1, 3],
+            ["Inner", 3, 4],
         ],
         rows.join(";"),
     );
-    // Every exported frame carries its own flattened path. Each converted keyframe restarts the
-    // Graphic at its firstFrame, so only the span's translation moves the rectangle (10,10,60,110).
+    // The span start and the end keyframe each restart at their own firstFrame (0 here): the run
+    // advances only inside the span, and the end keyframe does not continue at 2.
+    assert.deepEqual(playheads(run.result, 4), [0, 0, 1, 0], rows.join(";"));
+    // The tool path decodes the same rows into one asset with one clipped layer per run.
+    const root = await mkdtemp(join(tmpdir(), "multiframe-graphic-"));
+    const called = await callExportLottie("", { outputDir: root }, String(run.result));
+    try {
+        assert.equal(called.result.isError, undefined);
+        const path = (called.result.structuredContent as { path?: string } | undefined)?.path;
+        assert.ok(path);
+        const written = JSON.parse(await readFile(path, "utf8")) as {
+            assets: unknown[];
+            layers: { nm: string; ip: number; op: number; refId?: string; tm?: unknown }[];
+        };
+        assert.equal(written.assets.length, 1);
+        assert.deepEqual(
+            written.layers.map((layer) => [layer.nm, layer.ip, layer.op, layer.refId, layer.tm !== undefined]),
+            [
+                ["Inner", 0, 1, "comp_Inner", true],
+                ["Inner", 1, 3, "comp_Inner", true],
+                ["Inner", 3, 4, "comp_Inner", true],
+            ],
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("Lottie VM restarts a nested multi-frame Graphic inside a symbol timeline", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Outer",
+                contents: [["nested:Loop"], ["nested:Loop"], ["nested:Loop"]],
+                innerSpan: true,
+                innerEase: 0,
+            },
+            { name: "Loop", onStage: false, contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 2,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(bakedDiagnostics(run.result, "Inner"), [], rows.join(";"));
+    // The inner tween restarts Loop at its terminal keyframe, so its section holds two runs.
     assert.deepEqual(
-        [0, 1, 2, 3].map((frame) => verticesAt(run.result, frame)?.[0][0]),
-        [10, 10, 60, 110],
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 8).join("|")),
+        ["I|0|Outer|Outer|loop|0|0|2", "I|0|Loop|Loop|loop|0|0|2", "I|0|Loop|Loop|loop|0|2|3"],
         rows.join(";"),
     );
+    const outer = convert(String(run.result)).animation.assets.find((asset) => asset.id === "comp_Outer");
+    assert.deepEqual(
+        outer?.layers?.map((layer) => [layer.ip, layer.op]),
+        [
+            [0, 2],
+            [2, 3],
+        ],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM bakes a nested multi-frame Graphic tween whose lead hold is a MovieClip instance", async () => {
+    // One library item, placed as a MovieClip for the lead hold and as a Graphic on the tween span:
+    // holdsPose sees one item name, but a committed group must not flatten the MovieClip into one
+    // frozen pose under the G row. unverified: this instance-behavior mix was modeled here, not
+    // live-probed; the exporter's answer is the diagnostic bake below either way.
+    const run = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Outer",
+                contents: [["nested:Loop"], ["nested:Loop"], ["nested:Loop"], ["nested:Loop"]],
+                innerSpan: true,
+                innerSpanStart: 1,
+                innerEase: 0,
+                childSymbolTypes: { 0: "movie clip" },
+            },
+            { name: "Loop", onStage: false, contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 2,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Inner").map(({ frame, reason }) => [frame, reason]),
+        [
+            [1, "classic;group=slot-geometry"],
+            [2, "classic;group=slot-geometry"],
+        ],
+        rows.join(";"),
+    );
+    // The baked inner span keeps the symbol's own frames as shapes, so no precomp is referenced.
+    const assets = convert(String(run.result)).animation.assets;
+    assert.deepEqual(
+        assets.map((asset) => asset.id),
+        ["comp_Outer"],
+        rows.join(";"),
+    );
+    const root = await mkdtemp(join(tmpdir(), "multiframe-lead-movieclip-"));
+    const called = await callExportLottie("", { outputDir: root }, String(run.result));
+    try {
+        assert.equal(called.result.isError, undefined);
+        const diagnostics = (called.result.structuredContent as { diagnostics: { frame: number; kind: string }[] })
+            .diagnostics;
+        assert.deepEqual(
+            diagnostics.filter(({ kind }) => kind === "tween-baked").map(({ frame }) => frame),
+            [2, 3],
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("Lottie VM exports each proven Graphic playback mode as instance rows", async () => {
+    for (const mode of [
+        { label: "loop", playback: { loop: "loop" }, expected: [0, 1, 2, 3, 0, 0] },
+        { label: "play once", playback: { loop: "play once" }, expected: [0, 1, 2, 3, 3, 0] },
+        { label: "single frame", playback: { loop: "single frame" }, expected: [0, 0, 0, 0, 0, 0] },
+        { label: "firstFrame 2 loop", playback: { loop: "loop", firstFrame: 2 }, expected: [2, 3, 0, 1, 2, 2] },
+    ]) {
+        // One span over the range, so the first five frames show the measured mode sequence; the
+        // terminal keyframe at frame 5 then restarts the run at its own firstFrame.
+        const run = await runExportLottieJsfl({
+            symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]], ...mode.playback }],
+            parentFrameCount: 6,
+            tweenSpan: { start: 0, end: 5, ease: 0, matrices: [0, 20, 40, 60, 80, 100].map((x) => rotation(0, x, 0)) },
+        });
+        assert.equal(run.error, undefined, mode.label);
+        const rows = String(run.result).split("\n");
+        assert.deepEqual(bakedDiagnostics(run.result, "Inner"), [], `${mode.label}: ${rows.join(";")}`);
+        assert.deepEqual(playheads(run.result, 6), mode.expected, `${mode.label}: ${rows.join(";")}`);
+    }
+});
+
+test("Lottie VM keeps a rotating multi-frame Graphic tween baked", async () => {
+    // A rotating span is the group-transform rotation path, which still needs a one-frame target.
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, ease: 0, matrices: [0, 30, 60].map((degrees) => rotation(degrees, 0, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("I|") || row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Inner").map(({ frame, reason }) => [frame, reason]),
+        [
+            [0, "classic"],
+            [1, "classic"],
+        ],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM restarts a multi-frame Graphic at each span of a two-span tween", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 5,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: [0, 40, 80].map((x) => rotation(0, x, 0)) },
+            { start: 2, end: 4, ease: 0, matrices: [80, 120, 160].map((x) => rotation(0, x, 0)) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // Two spans on one slot keep one G row each; the shared keyframe starts the second run.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 5).join("|")),
+        ["G|0|2|0|0", "G|2|4|0|0"],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(6, 8).join("|")),
+        ["0|2", "2|4", "4|5"],
+        rows.join(";"),
+    );
+    assert.deepEqual(playheads(run.result, 5), [0, 1, 0, 1, 0], rows.join(";"));
+});
+
+test("Lottie VM keeps one run per keyframe at the range edges and around the range", async () => {
+    const symbols = [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }];
+    const span = { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) };
+
+    // Span at the range start: frame 1 is the first exported frame, so runs are scope-local.
+    const atStart = await runExportLottieJsfl({
+        symbols,
+        parentFrameCount: 6,
+        tweenSpan: span,
+        stageMatrices: { 4: rotation(0, 100, 0) },
+        startFrame: 2,
+        endFrame: 5,
+    });
+    assert.equal(atStart.error, undefined);
+    assert.deepEqual(instanceRanges(atStart.result), ["0|2", "2|4"], String(atStart.result));
+    assert.deepEqual(playheads(atStart.result, 4), [0, 1, 0, 1], String(atStart.result));
+
+    // Span at the range end: the terminal keyframe is the last exported frame.
+    const atEnd = await runExportLottieJsfl({ symbols, parentFrameCount: 4, tweenSpan: span, endFrame: 4 });
+    assert.equal(atEnd.error, undefined);
+    assert.deepEqual(instanceRanges(atEnd.result), ["0|1", "1|3", "3|4"], String(atEnd.result));
+    assert.deepEqual(
+        convert(String(atEnd.result)).animation.layers.map((layer) => [layer.nm, layer.ip, layer.op]),
+        [
+            ["Inner", 0, 1],
+            ["Inner", 1, 3],
+            ["Inner", 3, 4],
+        ],
+        String(atEnd.result),
+    );
+
+    // Span in the middle: the tail after it stays one more run.
+    const middle = await runExportLottieJsfl({
+        symbols,
+        parentFrameCount: 6,
+        tweenSpan: span,
+        stageMatrices: { 4: rotation(0, 100, 0), 5: rotation(0, 100, 0) },
+    });
+    assert.equal(middle.error, undefined);
+    assert.deepEqual(instanceRanges(middle.result), ["0|1", "1|3", "3|6"], String(middle.result));
+    assert.deepEqual(playheads(middle.result, 6), [0, 0, 1, 0, 1, 2], String(middle.result));
+
+    // A span that starts before the range keeps its existing bake.
+    const before = await runExportLottieJsfl({
+        symbols,
+        parentFrameCount: 6,
+        tweenSpan: { ...span, end: 4, matrices: [0, 40, 80, 100].map((x) => rotation(0, x, 0)) },
+        startFrame: 4,
+        endFrame: 6,
+    });
+    assert.equal(before.error, undefined);
+    assert.deepEqual(instanceRanges(before.result), [], String(before.result));
+    assert.match(String(before.result), /D\|3\|Inner\|tween-baked\|classic/);
+    // The baked span stays one converted shape layer, not a clipped precomp with a frozen playhead.
+    assert.deepEqual(stageLayerNames(before.result), ["Rectangle"], String(before.result));
+
+    // A span that ends after the range clips its runs to the exported frames.
+    const after = await runExportLottieJsfl({
+        symbols,
+        parentFrameCount: 8,
+        tweenSpan: { start: 1, end: 6, ease: 0, matrices: [0, 20, 40, 60, 80, 100].map((x) => rotation(0, x, 0)) },
+        endFrame: 4,
+    });
+    assert.equal(after.error, undefined);
+    assert.deepEqual(instanceRanges(after.result), ["0|1", "1|4"], String(after.result));
+    assert.match(String(after.result), /^G\|1\|6\|0\|/m);
+    assert.deepEqual(playheads(after.result, 4), [0, 0, 1, 2], String(after.result));
+});
+
+test("Lottie VM bakes a middle keyframe whose element cannot take an instance row", async () => {
+    // A sheared matrix on the shared middle keyframe is not an eligible instance row, so the layer
+    // must bake with a visible reason instead of animating one frozen precomp frame.
+    const shear = { a: 1, b: 0, c: 0.5, d: 1, tx: 40, ty: 0 };
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 5,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: [0, 20, 40].map((x) => rotation(0, x, 0)) },
+            { start: 2, end: 4, ease: 0, matrices: [40, 60, 80].map((x) => rotation(0, x, 0)) },
+        ],
+        convertedFrameMatrices: { 2: shear },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("I|") || row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Inner").map(({ frame, reason }) => [frame, reason]),
+        [
+            [0, "classic"],
+            [1, "classic"],
+            [2, "classic"],
+            [3, "classic"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(stageLayerNames(run.result), ["Rectangle"], rows.join(";"));
+    // The tool path sees the same visible bake: no precomp asset and one baked rectangle layer.
+    const root = await mkdtemp(join(tmpdir(), "multiframe-shear-"));
+    const called = await callExportLottie("", { outputDir: root }, String(run.result));
+    try {
+        assert.equal(called.result.isError, undefined);
+        const structured = called.result.structuredContent as {
+            diagnostics: { frame: number; kind: string }[];
+            path: string;
+        };
+        assert.deepEqual(
+            structured.diagnostics.map(({ frame, kind }) => [frame, kind]),
+            [
+                [1, "tween-baked"],
+                [2, "tween-baked"],
+                [3, "tween-baked"],
+                [4, "tween-baked"],
+            ],
+        );
+        const written = JSON.parse(await readFile(structured.path, "utf8")) as {
+            assets: unknown[];
+            layers: { nm: string }[];
+        };
+        assert.deepEqual(written.assets, []);
+        assert.deepEqual(
+            written.layers.map((layer) => layer.nm),
+            ["Rectangle"],
+        );
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("Lottie VM keeps a hold's elapsed playhead when the range starts inside it", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 5,
+        tweenSpan: { start: 2, end: 4, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+        startFrame: 2,
+        endFrame: 5,
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(instanceRanges(run.result), ["0|1", "1|3", "3|4"], rows.join(";"));
+    // The range starts one frame into the hold keyframe at frame 0, so that run already advanced to
+    // inner frame 1; the span then restarts at its own firstFrame.
+    assert.deepEqual(playheads(run.result, 4), [1, 0, 1, 0], rows.join(";"));
+});
+
+test("Lottie VM bakes a multi-frame Graphic layer whose slot switches kind", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]], shapeFrames: [0] }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // One frame holding a raw shape cannot share the instance slot, so the layer keeps baked paths.
+    assert.ok(!rows.some((row) => row.startsWith("I|") || row.startsWith("G|")), rows.join(";"));
+    assert.match(String(run.result), /D\|1\|Inner\|tween-baked\|classic/);
+    assert.deepEqual(stageLayerNames(run.result), ["Rectangle"], rows.join(";"));
+});
+
+test("Lottie VM keeps a later layer's slot stable beside a multi-frame Graphic's runs", async () => {
+    const run = await runExportLottieJsfl({
+        symbols: [
+            { name: "Inner", contents: [["shape"], ["shape"], ["shape"]] },
+            { name: "Other", contents: [["shape"]] },
+        ],
+        parentFrameCount: 4,
+        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    // Every run of the grouped layer keeps its own slot, so the later layer stays on slot 1.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["I|0|Inner", "I|0|Inner", "I|0|Inner", "I|1|Other"],
+        rows.join(";"),
+    );
+    assert.deepEqual(stageLayerNames(run.result), ["Inner", "Inner", "Inner", "Other"], rows.join(";"));
 });
 
 test("Lottie VM moves a nested symbol on a non-rotating span across a held lead", async () => {

@@ -586,6 +586,19 @@ export async function runTweenComparison({
             `${instances} instances reference ${asset}`,
         );
     }
+    // A multi-frame Graphic tween emits one clipped row per authoring keyframe in the same slot.
+    for (const { asset, runs } of fixture.instanceRuns ?? []) {
+        assert.equal(
+            tweenAnimation.assets.filter(({ id }) => id === asset).length,
+            1,
+            `one precomp asset ${asset} for the instance runs`,
+        );
+        assert.equal(
+            tweenAnimation.layers.filter(({ refId }) => refId === asset).length,
+            runs,
+            `${runs} instance runs reference ${asset}`,
+        );
+    }
     const sizeBytes = Buffer.byteLength(JSON.stringify(tweenAnimation));
     await writeFile(join(tweenDir, "size.json"), `${JSON.stringify({ bytes: sizeBytes }, null, 2)}\n`);
     await appendFile(logPath, `${JSON.stringify({ event: "tween-size", bytes: sizeBytes })}\n`);

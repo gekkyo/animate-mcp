@@ -752,9 +752,10 @@ export const TWEEN_FIXTURES = {
         groupRotations: [],
         includeShapeMotion: false,
     },
-    // Non-rotating Classic spans as observed on 2026-11-21: a held lead before an instance row
-    // (nested one-frame target), and a multi-frame Graphic whose tween bakes because Animate
-    // advances the Graphic's playhead across the span (per-frame bake matched in run
+    // Non-rotating Classic spans: a held lead before an instance row (nested one-frame target), and
+    // a multi-frame Graphic tween. Ticket 01's probe showed the tween does not change the Graphic's
+    // playback and each tween keyframe restarts it at that keyframe's own firstFrame, so the layer
+    // exports one clipped instance row per keyframe (the baked form was verified in run
     // verification-runs/lottie-render-2026-11-21T09-20-37-656Z-33170).
     nonrotating: {
         stageHeight: 300,
@@ -796,13 +797,102 @@ export const TWEEN_FIXTURES = {
                 top: 120,
                 bottom: 280,
                 type: "motion",
-                // One hold key per exported frame: the flattened content must follow Animate's
-                // per-frame Graphic playback.
+                // Two instance runs (keyframes 0 and 10) share one precomp; no hold-key bake.
+                reason: "group",
+            },
+        ],
+        // The lead target is the document's only one-frame instance row; the multiframe target's two
+        // runs are the instance-row path for a multi-frame Graphic.
+        sharedPrecomp: { asset: "comp_tween_lead_outer", instances: 1 },
+        instanceRuns: [{ asset: "comp_tween_loop3", runs: 2 }],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Playback modes ticket 01 proved reproducible by the instance row's tm, each as its own stage
+    // band (a span starting at the range start, a mid-span keyframe, the range end), plus a rotating
+    // multi-frame target that must stay baked. Each band's inner 3-frame Graphic moves its box, so a
+    // wrong playhead changes the compared ink on that frame.
+    "multiframe-modes": {
+        stageHeight: 560,
+        specs: [
+            {
+                layer: "smoke_multiframe_once",
+                inner: { name: "tween_once3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
+                loop: "play once",
+                x: 140,
+                y: 20,
+                keys: [{ frame: 10, x: 300 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_multiframe_single",
+                inner: { name: "tween_single3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
+                loop: "single frame",
+                x: 140,
+                y: 130,
+                keys: [{ frame: 10, x: 300 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_multiframe_first",
+                inner: { name: "tween_first3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
+                firstFrame: 2,
+                x: 140,
+                y: 240,
+                keys: [{ frame: 10, x: 300 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_multiframe_twospan",
+                inner: { name: "tween_twospan3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
+                x: 140,
+                y: 350,
+                keys: [
+                    { frame: 5, x: 220 },
+                    { frame: 10, x: 300 },
+                ],
+                spans: [
+                    { start: 0, end: 5, ease: 0, rotateMode: "auto", times: 0 },
+                    { start: 5, end: 10, ease: 0, rotateMode: "auto", times: 0 },
+                ],
+            },
+            {
+                layer: "smoke_multiframe_rotating",
+                inner: { name: "tween_rotating3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
+                x: 140,
+                y: 470,
+                keys: [{ frame: 10, x: 300, rotation: 20 }],
+                spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+        ],
+        regions: [
+            { layer: "smoke_multiframe_once", top: 0, bottom: 110, type: "motion", reason: "group" },
+            { layer: "smoke_multiframe_single", top: 110, bottom: 220, type: "motion", reason: "group" },
+            { layer: "smoke_multiframe_first", top: 220, bottom: 330, type: "motion", reason: "group" },
+            {
+                layer: "smoke_multiframe_twospan",
+                top: 330,
+                bottom: 440,
+                type: "motion",
+                reason: "group",
+                // The mid keyframe is the second span's start, so the readback samples frame 5.
+                readback: { startType: "motion", duration: 5, middleType: "motion", middleStart: 5, endType: "none" },
+            },
+            {
+                layer: "smoke_multiframe_rotating",
+                top: 440,
+                bottom: 550,
+                type: "motion",
+                // A rotating multi-frame target is outside the instance-row path and keeps the bake.
                 reason: "classic",
             },
         ],
-        // The lead target is the document's only instance row, so it proves the I+G path.
-        sharedPrecomp: { asset: "comp_tween_lead_outer", instances: 1 },
+        instanceRuns: [
+            { asset: "comp_tween_once3", runs: 2 },
+            { asset: "comp_tween_single3", runs: 2 },
+            { asset: "comp_tween_first3", runs: 2 },
+            { asset: "comp_tween_twospan3", runs: 3 },
+        ],
         groupRotations: [],
         includeShapeMotion: false,
     },
@@ -1215,6 +1305,17 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                 if (spec.startRotation !== undefined) timeline.layers[index].frames[startFrame].elements[0].rotation = spec.startRotation;
                 // Read before the tween exists: a tween span's elements[0] reflects the playhead, not frame 0.
                 var startRotationRead = spec.startRotation !== undefined ? timeline.layers[index].frames[startFrame].elements[0].rotation : "";
+                if (spec.firstFrame !== undefined || spec.loop !== undefined) {
+                    // Graphic playback is authored on the keyframe instance; a tween does not change it
+                    // and each keyframe restarts there (probe, docs/animate-quirks.md).
+                    var placedPlayback = timeline.layers[index].frames[startFrame].elements[0];
+                    if (spec.firstFrame !== undefined) placedPlayback.firstFrame = spec.firstFrame;
+                    if (spec.loop !== undefined) placedPlayback.loop = spec.loop;
+                    if ((spec.firstFrame !== undefined && Number(placedPlayback.firstFrame) !== Number(spec.firstFrame)) ||
+                        (spec.loop !== undefined && String(placedPlayback.loop) !== String(spec.loop))) {
+                        throw new Error("Graphic playback did not stick on " + spec.layer);
+                    }
+                }
                 if (spec.static || (spec.inner && !spec.spans)) {
                     // No stage tween: a static layer or a Graphic whose own timeline animates.
                     if (startFrame === 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1}, false, 0);

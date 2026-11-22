@@ -90,6 +90,11 @@ export type TweenFixture = {
     includeShapeMotion: boolean;
     /** Asserts one shared precomp asset referenced by this many root layers. */
     sharedPrecomp?: { asset: string; instances: number };
+    /**
+     * Asserts an instance row emitted once per tween keyframe: one shared asset referenced by this
+     * many clipped root layers.
+     */
+    instanceRuns?: Array<{ asset: string; runs: number }>;
 };
 
 export const TWEEN_FRAME_COUNT: number;
