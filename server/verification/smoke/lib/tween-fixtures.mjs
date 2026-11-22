@@ -824,6 +824,16 @@ export const TWEEN_FIXTURES = {
                 keys: [{ frame: 10, x: 300 }],
                 spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
             },
+            // A wide raw overlay in front of the `once` band and one behind the `twospan` band: the
+            // per-keyframe rows must keep the authoring stack on every keyframe and between.
+            {
+                layer: "smoke_order_front",
+                overlayOnly: true,
+                overlayOf: "smoke_multiframe_once",
+                overlayInFront: true,
+                overlayColor: "#404040",
+                overlayRect: [10, 10, 410, 60],
+            },
             {
                 layer: "smoke_multiframe_single",
                 inner: { name: "tween_single3", x: 0, y: 0, endX: 120, endY: 0, frames: 3 },
@@ -841,6 +851,15 @@ export const TWEEN_FIXTURES = {
                 y: 240,
                 keys: [{ frame: 10, x: 300 }],
                 spans: [{ start: 0, end: 10, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            // Behind the two-span band: its rows must draw in front of the overlay on every frame.
+            {
+                layer: "smoke_order_back",
+                overlayOnly: true,
+                overlayOf: "smoke_multiframe_twospan",
+                overlayInFront: false,
+                overlayColor: "#404040",
+                overlayRect: [10, 340, 410, 390],
             },
             {
                 layer: "smoke_multiframe_twospan",
@@ -1287,6 +1306,47 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                     if (timeline.layers[layerIndex].name === spec.layer) index = layerIndex;
                 }
                 if (index < 0) throw new Error("Missing tween layer " + spec.layer);
+                if (spec.overlayOnly) {
+                    // A static raw shape on its own layer that overlaps another band, so the export's
+                    // element order can be compared on every frame. Lower layer index draws in front.
+                    timeline.currentLayer = index;
+                    timeline.currentFrame = 0;
+                    timeline.insertFrames(${TWEEN_FRAME_COUNT - 1}, false, 0);
+                    fill.color = spec.overlayColor;
+                    doc.setCustomFill(fill);
+                    doc.addNewRectangle({left: spec.overlayRect[0], top: spec.overlayRect[1],
+                        right: spec.overlayRect[2], bottom: spec.overlayRect[3]}, 0, false, true);
+                    var overlayElement = timeline.layers[index].frames[0].elements[0];
+                    var overlayEdges = overlayElement && (overlayElement.contours || overlayElement.shape).contours;
+                    for (var overlayContour = 0; overlayEdges && overlayContour < overlayEdges.length; overlayContour++) {
+                        var overlayEdge = overlayEdges[overlayContour].getHalfEdge(), overlayFirst = overlayEdge && overlayEdge.id;
+                        for (var overlayStep = 0; overlayEdge && overlayStep < 128; overlayStep++) {
+                            var overlayStroke = overlayEdge.getEdge().stroke;
+                            if (overlayStroke && overlayStroke.style !== "noStroke") throw new Error(spec.layer + " overlay has a stroke");
+                            overlayEdge = overlayEdge.getNext();
+                            if (overlayEdge && String(overlayEdge.id) === String(overlayFirst)) break;
+                        }
+                    }
+                    if (!overlayElement ||
+                        Math.abs(overlayElement.left - spec.overlayRect[0]) > 0.5 ||
+                        Math.abs(overlayElement.top - spec.overlayRect[1]) > 0.5 ||
+                        Math.abs(overlayElement.width - (spec.overlayRect[2] - spec.overlayRect[0])) > 0.5 ||
+                        Math.abs(overlayElement.height - (spec.overlayRect[3] - spec.overlayRect[1])) > 0.5) {
+                        throw new Error(spec.layer + " overlay bounds differ: " + overlayElement.left + "," +
+                            overlayElement.top + " " + overlayElement.width + "x" + overlayElement.height);
+                    }
+                    var overlayTarget = -1;
+                    for (var orderIndex = 0; orderIndex < timeline.layers.length; orderIndex++) {
+                        if (timeline.layers[orderIndex].name === spec.overlayOf) overlayTarget = orderIndex;
+                    }
+                    if (overlayTarget < 0) throw new Error("Missing overlay target " + spec.overlayOf);
+                    if ((index < overlayTarget) !== (spec.overlayInFront === true)) {
+                        throw new Error(spec.layer + " stack order differs: " + index + "/" + overlayTarget);
+                    }
+                    fill.color = "#000000";
+                    doc.setCustomFill(fill);
+                    continue;
+                }
                 var stage = timeline, stageLayer = index;
                 if (spec.wrapper) {
                     if (!hasLibraryItem(spec.wrapper) && !doc.library.addNewItem("graphic", spec.wrapper)) throw new Error("Could not create tween wrapper");

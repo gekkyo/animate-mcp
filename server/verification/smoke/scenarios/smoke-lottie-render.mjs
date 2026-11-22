@@ -24,6 +24,7 @@ import {
     movieClipSummary,
     runMovieClipComparison,
     runMovieClipEdgeComparison,
+    runMovieClipSwitchComparison,
     runMovieClipTweenSizeComparison,
 } from "../lib/lottie-movieclip-render.mjs";
 import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie-render.mjs";
@@ -1009,12 +1010,52 @@ try {
                 readback: edgeResult.readback,
                 origin: edgeResult.origin,
                 bands: edgeResult.bands,
+                midAppearance: edgeResult.midAppearance,
+                swapProbe: edgeResult.swapProbe,
             },
             null,
             2,
         )}\n`,
     );
     console.log(`MovieClip edges compared against the published capture (${edgeDir}).`);
+
+    // A Graphic -> MovieClip behavior switch at a tween keyframe: one Canvas document whose export
+    // starts at the switch frame, so a Graphic prefix outside the range can be counted or not.
+    const switchDir = join(movieClipDir, "switch");
+    await mkdir(join(switchDir, "lottie-png"), { recursive: true });
+    const switchDocument = await createSavedHtmlCanvasDocument(
+        runJsfl,
+        pathToFileURL(join(switchDir, "lottie-movieclip-switch.fla")).href,
+    );
+    movieClipDocuments.push(switchDocument);
+    const switchResult = await runMovieClipSwitchComparison({
+        document: switchDocument,
+        outputDir: switchDir,
+        browserMetadata,
+        runValue: (code, operation) => runValue(runJsfl, code, operation),
+        runExportLottie,
+        requireToolSuccess,
+        publishDocument: (args) => loggedCall("publish", args, () => toolHandler(registerPublish)(args)),
+        renderAndCompare,
+        logPath,
+    });
+    await writeFile(
+        join(switchDir, "summary.json"),
+        `${JSON.stringify(
+            {
+                status: "pass",
+                publishedHtml: switchResult.htmlPath,
+                readback: switchResult.readback,
+                symbolTypeWrite: switchResult.symbolTypeWrite,
+                publishedInnerAtSwitch: switchResult.publishedInnerAtSwitch,
+                singleProbe: switchResult.singleProbe,
+                bands: switchResult.bands,
+            },
+            null,
+            2,
+        )}\n`,
+    );
+    console.log(`MovieClip behavior switch compared against the published capture (${switchDir}).`);
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {

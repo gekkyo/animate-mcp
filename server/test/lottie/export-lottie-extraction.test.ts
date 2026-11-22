@@ -1017,6 +1017,68 @@ test("production export_lottie JSFL keeps a hoisted clip's playhead across the a
     assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|6\|1\|0\|0\|1\|0\|0\|0,1,2,0,1,2$/m);
 });
 
+test("production export_lottie JSFL counts a hoisted clip from an appearance before the range", async () => {
+    // Frames 0-1 hold the clip in a one-frame Graphic and the range starts at frame 2. ADR 0008 counts
+    // the playhead from the appearance start, so the first exported frame shows inner 2, not a restart
+    // at 0; the backward walk must see the frames before the range.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 3,
+        endFrame: 5,
+        symbols: [
+            { name: "Outer", contents: [["nested:Child"]] },
+            { name: "Child", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+    });
+    assert.equal(error, undefined);
+    const row = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("I|"));
+    const fields = row?.split("|") ?? [];
+    assert.equal(fields[5], "2", `first visible inner frame must count from the appearance: ${row}`);
+    assert.equal(fields[fields.length - 1], "2,0,1", `playheads continue the appearance: ${row}`);
+});
+
+test("production export_lottie JSFL starts a hoisted clip at 0 when the ancestor item changes", async () => {
+    // X and Y are two Graphics on the same stage layer and element index (frames 0-1 and 2-3), and
+    // both hoist the same clip item. The range starts at Y: Y's appearance must start its playhead at
+    // 0 instead of continuing the frames X's placement already showed.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        startFrame: 3,
+        endFrame: 4,
+        symbols: [
+            {
+                name: "X",
+                stageLayer: 0,
+                stageStartFrame: 0,
+                stageEndFrame: 1,
+                contents: [["nested:Clip"], ["nested:Clip"]],
+            },
+            {
+                name: "Y",
+                stageLayer: 0,
+                stageStartFrame: 2,
+                stageEndFrame: 3,
+                contents: [["nested:Clip"], ["nested:Clip"]],
+            },
+            {
+                name: "Clip",
+                itemType: "movie clip",
+                onStage: false,
+                contents: [["shape"], ["shape"], ["shape"], ["shape"]],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const row = String(result)
+        .split("\n")
+        .find((line) => line.startsWith("I|"));
+    const fields = row?.split("|") ?? [];
+    assert.equal(fields[5], "0", `Y's hoisted clip starts at inner 0: ${row}`);
+    assert.equal(fields[fields.length - 1], "0,1", `Y's playheads restart: ${row}`);
+});
+
 test("production export_lottie JSFL splits a hoisted clip row where its ancestor moves on a keyframe", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 6,
@@ -1346,12 +1408,13 @@ test("production export_lottie JSFL uses instance symbolType for playback and un
         ],
     });
     assert.equal(error, undefined);
-    // The symbol type decides playback; the row keeps the Graphic firstFrame so a remap can select it.
+    // The published movie honors the instance's written behavior (probe, docs/animate-quirks.md), so
+    // the symbol type decides playback; the row keeps the Graphic firstFrame for the remap.
     assert.match(String(result), /^I\|0\|MovieAsGraphic\|MovieAsGraphic\|single\|1\|/m);
     assert.match(String(result), /^I\|1\|ButtonAsGraphic\|ButtonAsGraphic\|single\|2\|/m);
     assert.match(String(result), /^A\|MovieAsGraphic\|MovieAsGraphic\|3\|0\|0$/m);
     assert.match(String(result), /^A\|ButtonAsGraphic\|ButtonAsGraphic\|3\|0\|0$/m);
-    assert.match(String(result), /D\|0\|Button\|nested-symbol/);
+    assert.match(String(result), /^D\|0\|Button\|nested-symbol/m);
     assert.doesNotMatch(String(result), /\|MovieAsGraphic\|(?:nested-symbol|symbol)/);
 });
 

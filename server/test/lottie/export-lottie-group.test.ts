@@ -2046,10 +2046,10 @@ test("Lottie VM bakes a MovieClip tween whose second span plays as a Graphic", a
     assert.deepEqual(stageLayerNames(run.result), ["Rectangle"], rows.join(";"));
 });
 
-test("Lottie VM starts a MovieClip playhead at the frame its behavior switches", async () => {
-    // Frames 0-4 place the item as a Graphic; the MovieClip span starts at frame 5 and the export
-    // starts there too. The Graphic prefix is another appearance, so the first exported frame shows
-    // inner 0, not inner 1 from counting the prefix.
+test("Lottie VM counts a MovieClip playhead through a behavior switch", async () => {
+    // Frames 0-4 write Graphic behavior on the item; the MovieClip span starts at frame 5 and the
+    // export starts there too. The published movie keeps counting from the appearance start, so the
+    // first exported frame shows inner 1 (elapsed 5 mod 4), not a restart at 0.
     const run = await runExportLottieJsfl({
         symbols: [
             {
@@ -2073,10 +2073,49 @@ test("Lottie VM starts a MovieClip playhead at the frame its behavior switches",
     const rows = String(run.result).split("\n");
     assert.deepEqual(
         rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 9).join("|")),
-        ["I|0|Clip|Clip|movieclip|0|0|11|1"],
+        ["I|0|Clip|Clip|movieclip|1|0|11|1"],
         rows.join(";"),
     );
-    assert.deepEqual(playheads(run.result, 11), [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2], rows.join(";"));
+    // The behavior write starts a new run at the range start, but its playhead counts from the
+    // appearance start (probed live: the published movie continues from the synched prefix).
+    assert.deepEqual(playheads(run.result, 11), [1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3], rows.join(";"));
+});
+
+test("Lottie VM starts a MovieClip run at 0 when its item is swapped at a keyframe", async () => {
+    // Walk holds frames 0-3 and Run starts at frame 4; the range starts there. A plain keyframe swap
+    // restarts the published clip at inner 0 (edges probe, docs/animate-quirks.md), so the origin walk
+    // stops at the item change instead of counting Walk's frames.
+    const run = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 5,
+        endFrame: 5,
+        symbols: [
+            {
+                name: "Walk",
+                itemType: "movie clip",
+                stageLayer: 0,
+                stageStartFrame: 0,
+                stageEndFrame: 3,
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+            {
+                name: "Run",
+                itemType: "movie clip",
+                stageLayer: 0,
+                stageStartFrame: 4,
+                stageEndFrame: 4,
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 9).join("|")),
+        ["I|0|Run|Run|movieclip|0|0|1|1"],
+        rows.join(";"),
+    );
+    assert.deepEqual(playheads(run.result, 1), [0], rows.join(";"));
 });
 
 test("Lottie VM bakes a MovieClip tween layer whose slot switches to a raw shape", async () => {

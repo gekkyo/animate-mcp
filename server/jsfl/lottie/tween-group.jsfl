@@ -1,3 +1,14 @@
+/**
+ * Reads the behavior the published movie plays for one symbol instance.
+ * Animate publishes the instance's symbolType, including a written or swap-stale value (probe,
+ * docs/animate-quirks.md), so it wins; the library item type is the fallback when it is unreadable.
+ * @param instance Animate symbol instance.
+ * @returns Playback behavior token ("graphic", "movie clip", ...).
+ */
+function instanceBehavior(instance) {
+    var item = instance && instance.libraryItem;
+    return String((instance && instance.symbolType) || (item && item.itemType));
+}
 var GROUP_POSITION_TOLERANCE = 0.5, GROUP_SCALE_TOLERANCE = 0.01, GROUP_ROTATION_TOLERANCE = 1;
 // Group channels with their documented tolerances: position px, scale percent, rotation degrees.
 var GROUP_CHANNELS = [
@@ -143,7 +154,7 @@ function addGroupSpan(groups, frames, layer, start, end, ease, customEase, total
     groups.push({ layer: layer, start: start, end: end, ease: ease, customEase: customEase,
         first: endpoints[0], last: endpoints[1], item: item.name,
         // The entry picks per-keyframe runs or one appearance run from this token.
-        symbolType: String(startEl.symbolType || item.itemType),
+        symbolType: instanceBehavior(startEl),
         instanceTarget: instanceTarget, multiFrame: multiFrame });
     return "group";
 }

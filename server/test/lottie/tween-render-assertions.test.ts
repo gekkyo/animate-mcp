@@ -702,13 +702,21 @@ function specSpanModel(spec: TweenFixture["specs"][number]) {
     };
 }
 
+/** Fixture spec fields only the overlay-only layers carry. */
+type OverlaySpec = { overlayOnly?: boolean; overlayOf?: string; overlayInFront?: boolean };
+
 test("every fixture keeps its authored poses on-stage and its readback expectations in its own span", () => {
     for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
-        // One region per recorded readback row: specs minus `noReadback`, plus the Shape/Motion rows.
+        // One region per recorded readback row: specs minus `noReadback` and overlay-only layers,
+        // plus the Shape/Motion rows.
         const readbackRows =
-            fixture.specs.filter((spec) => !spec.noReadback).length + (fixture.includeShapeMotion ? 2 : 0);
+            fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
+            (fixture.includeShapeMotion ? 2 : 0);
         assert.equal(fixture.regions.length, readbackRows, `${name} states one region per readback row`);
         for (const spec of fixture.specs) {
+            if ((spec as OverlaySpec).overlayOnly) {
+                continue;
+            }
             // Authored stage poses. An item's own content can reach past its origin (the inner
             // Graphics move up to `inner.endX`), and Animate can re-place a tweened multi-frame
             // Graphic at runtime (the 2026-11-21 09:09 run started 130 px left of the placement),
@@ -824,13 +832,30 @@ test("multiframe-modes fixture covers every reproducible mode and a rotating ins
         fixture.specs.map(({ layer, loop, firstFrame }) => [layer, loop ?? "", firstFrame ?? ""]),
         [
             ["smoke_multiframe_once", "play once", ""],
+            ["smoke_order_front", "", ""],
             ["smoke_multiframe_single", "single frame", ""],
             ["smoke_multiframe_first", "", 2],
+            ["smoke_order_back", "", ""],
             ["smoke_multiframe_twospan", "", ""],
             ["smoke_multiframe_rotating", "", ""],
         ],
     );
-    assert.equal(fixture.specs[3].spans?.length, 2, "the two-span layer starts a keyframe mid-range");
+    // The overlays probe element order: one sits above the `once` band, one below the two-span band.
+    assert.deepEqual(
+        fixture.specs
+            .filter((spec) => (spec as OverlaySpec).overlayOnly)
+            .map((spec) => {
+                const { overlayOf, overlayInFront } = spec as OverlaySpec;
+                return [spec.layer, overlayOf, overlayInFront];
+            }),
+        [
+            ["smoke_order_front", "smoke_multiframe_once", true],
+            ["smoke_order_back", "smoke_multiframe_twospan", false],
+        ],
+    );
+    const twospanSpec = fixture.specs.find(({ layer }) => layer === "smoke_multiframe_twospan");
+    assert.ok(twospanSpec);
+    assert.equal(twospanSpec.spans?.length, 2, "the two-span layer starts a keyframe mid-range");
     // Every band keeps instance rows; a rotating auto/zero-turn target takes the G rotation too.
     assert.deepEqual(
         fixture.regions.map(({ layer, reason }) => [layer, reason]),
@@ -862,6 +887,9 @@ test("multiframe-modes fixture covers every reproducible mode and a rotating ins
     // Playback authoring and its readback guard are in the generated fixture.
     assert.match(code, /placedPlayback\.loop = spec\.loop/);
     assert.match(code, /Graphic playback did not stick/);
+    // The overlay layers draw one raw shape and assert their stack position before the run.
+    assert.match(code, /spec\.overlayOnly/);
+    assert.match(code, /stack order differs/);
 });
 
 test("multi-instance fixture shares one precomp across five instances", () => {

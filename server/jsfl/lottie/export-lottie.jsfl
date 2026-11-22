@@ -83,7 +83,7 @@
      * @returns Playback frame and diagnostic kind, or null for unsupported playback.
      */
     function symbolFrame(instance, elapsedFrame, item, symbolTimeline, scriptPlans) {
-        var symbolType = String(instance.symbolType || item.itemType);
+        var symbolType = instanceBehavior(instance);
         var first = symbolType === SYMBOL_GRAPHIC ? Number(instance.firstFrame) : 0;
         var loop = symbolType === SYMBOL_GRAPHIC ? String(instance.loop || "loop") : "loop";
         var length = symbolTimeline.frameCount || 1;
@@ -131,7 +131,7 @@
     function symbolHasTween(instance, elapsedFrame, ancestors) {
         var item = instance.libraryItem;
         if (!item) return false;
-        var symbolType = String(instance.symbolType || item.itemType);
+        var symbolType = instanceBehavior(instance);
         if ((symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) || !item.timeline ||
             (instance.colorMode && instance.colorMode !== "none")) return false;
         var matrix = instance.matrix;
@@ -217,7 +217,7 @@
      * @returns Playback token and first frame, or null for unsupported playback.
      */
     function instancePlayback(instance, item) {
-        var symbolType = String(instance.symbolType || (item && item.itemType));
+        var symbolType = instanceBehavior(instance);
         // A MovieClip follows runtime playback; its row carries the simulated playhead per frame.
         if (symbolType === SYMBOL_MOVIE_CLIP) return { playback: "movieclip", firstFrame: 0 };
         if (symbolType !== SYMBOL_GRAPHIC) return null;
@@ -251,10 +251,11 @@
      */
     function sameInstance(left, right) {
         if (!left.libraryItem || !right.libraryItem || left.libraryItem.name !== right.libraryItem.name) return false;
-        if (String(left.symbolType) !== String(right.symbolType)) return false;
+        // One run carries one playback token, so a behavior write on a keyframe starts a new run.
+        if (String(instanceBehavior(left)) !== String(instanceBehavior(right))) return false;
         // Animate returns undefined for a MovieClip's firstFrame and loop (live-probed), and NaN !== NaN
         // would split every run, so they are not compared; its playback is its own timeline instead.
-        var symbolType = String(left.symbolType || left.libraryItem.itemType);
+        var symbolType = instanceBehavior(left);
         if (symbolType !== SYMBOL_MOVIE_CLIP) {
             if (String(left.loop) !== String(right.loop)) return false;
             if (Number(left.firstFrame) !== Number(right.firstFrame)) return false;
@@ -264,10 +265,12 @@
     /**
      * Finds the frame a run's playhead counts from.
      * ADR 0008: a MovieClip counts from the first frame of its continuous appearance, which can lie
-     * before the exported range, and a keyframe that only moves it does not restart it; a Graphic
-     * restarts at the keyframe that holds the run. A frame whose instance plays as another behavior
-     * starts a new appearance. Results are cached per extraction attempt: the walk otherwise runs
-     * again for every output frame of one appearance.
+     * before the exported range; a keyframe that only moves it does not restart it, and a keyframe
+     * that changes the item or its behavior continues the same playhead (live probe: a Graphic
+     * prefix followed by a MovieClip at a tween keyframe keeps counting from the appearance, and a
+     * per-instance behavior write is ignored by the published movie). A Graphic restarts at the
+     * keyframe that holds the run. Results are cached per extraction attempt: the walk otherwise
+     * runs again for every output frame of one appearance.
      * @param layer Layer that holds the instance.
      * @param layerIndex Zero-based scope layer index (cache key).
      * @param frameIndex Zero-based scope frame the run starts on.
@@ -286,10 +289,11 @@
             while (origin > 0) {
                 var frame = layer.frames[origin - 1];
                 var element = frame && frame.elements && frame.elements.length === 1 && frame.elements[0];
-                // A blank frame, a raw shape, another item or another playback behavior ends it.
+                // A blank frame, a raw shape, a second element or another item ends the appearance;
+                // a behavior write on the same item continues it (live probe: the published movie
+                // keeps counting from the appearance start through the behavior switch).
                 if (!element || !symbolElement(element) || !element.libraryItem ||
-                    element.libraryItem.name !== itemName ||
-                    String(element.symbolType || element.libraryItem.itemType) !== SYMBOL_MOVIE_CLIP) break;
+                    element.libraryItem.name !== itemName) break;
                 origin--;
             }
         }
@@ -309,7 +313,7 @@
      */
     function instanceRun(instance, layer, layerIndex, frameIndex, from, to, allowMovieClip) {
         var itemName = instance.libraryItem ? instance.libraryItem.name : "";
-        var symbolType = String(instance.symbolType || (instance.libraryItem && instance.libraryItem.itemType));
+        var symbolType = instanceBehavior(instance);
         var movieClip = symbolType === SYMBOL_MOVIE_CLIP;
         // Every frame the layer renders must hold one eligible instance. A tweened frame, a raw shape,
         // an ineligible symbol or a second element writes its own contour slot on that frame, so an
@@ -473,7 +477,7 @@
     function instanceRowEligible(instance, allowMovieClip) {
         var item = instance.libraryItem;
         if (!item || !item.timeline) return false;
-        var symbolType = String(instance.symbolType || item.itemType);
+        var symbolType = instanceBehavior(instance);
         if (symbolType !== SYMBOL_GRAPHIC && !(allowMovieClip && symbolType === SYMBOL_MOVIE_CLIP)) return false;
         if (instance.colorMode && instance.colorMode !== "none") return false;
         if (!plannedSymbols["$" + item.name]) return false;
@@ -591,7 +595,7 @@
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if (!symbolElement(element) || !element.libraryItem) continue;
-                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
+                    var symbolType = instanceBehavior(element);
                     // Graphic children keep one shared definition, and a MovieClip is planned too so the
                     // hoist pass can reference it as a definition; a MovieClip below a MovieClip stays
                     // flattened and never takes a row, so planning it only costs a scan.
@@ -637,7 +641,7 @@
                 for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                     var element = elements[elementIndex];
                     if (!symbolElement(element) || !element.libraryItem) continue;
-                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
+                    var symbolType = instanceBehavior(element);
                     if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) continue;
                     planSymbol(element.libraryItem, {});
                 }
@@ -1055,7 +1059,7 @@
             diag(parentFrame, layerName, "nested-symbol");
             return [];
         }
-        var symbolType = String(instance.symbolType || item.itemType);
+        var symbolType = instanceBehavior(instance);
         if ((symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) || !item.timeline) {
             diag(parentFrame, layerName, "nested-symbol");
             return [];
@@ -1109,7 +1113,7 @@
                         diag(parentFrame, layerName, "mask");
                     } else if (symbolElement(child)) {
                         var childElapsed = innerFrame - Number(frame.startFrame || 0);
-                        if (String(child.symbolType || (child.libraryItem && child.libraryItem.itemType)) ===
+                        if (instanceBehavior(child) ===
                             SYMBOL_MOVIE_CLIP) {
                             var childKey = "$" + (child.libraryItem ? child.libraryItem.name : "");
                             // A hoisted clip is a stage row of its own, so this definition drops it.
@@ -1440,7 +1444,7 @@
             }
             return;
         }
-        var symbolType = String(element.symbolType || (element.libraryItem && element.libraryItem.itemType));
+        var symbolType = instanceBehavior(element);
         if (symbolType === SYMBOL_MOVIE_CLIP && scopeKey !== "") {
             var clipKey = "$" + (element.libraryItem ? element.libraryItem.name : "");
             // A hoisted clip is a stage row; the definition must not also flatten its content.
@@ -1516,7 +1520,7 @@
             if (elements.length !== 1 || !symbolElement(elements[0])) return null;
             if (nestedDisabled[bakeKey(scopeKey, layerIndex, fromFor(scopeKey))]) return null;
             if (!instanceRowEligible(elements[0], allowMovieClip)) return null;
-            var movieClip = String(elements[0].symbolType || elements[0].libraryItem.itemType) === SYMBOL_MOVIE_CLIP;
+            var movieClip = instanceBehavior(elements[0]) === SYMBOL_MOVIE_CLIP;
             var info = registerInstance(elements[0], scopeKey, layerIndex, 0, slot,
                 from - instanceOrigin(layer, layerIndex, from, elements[0].libraryItem.name, movieClip), 0,
                 toFor(scopeKey) - fromFor(scopeKey) + 1, name);
@@ -1543,15 +1547,15 @@
                 var frame = layer.frames[runFrameIndex];
                 var frameElement = frame && frame.elements && frame.elements.length === 1 && frame.elements[0];
                 if (!frameElement || !symbolElement(frameElement) ||
-                    String(frameElement.symbolType || (frameElement.libraryItem && frameElement.libraryItem.itemType)) !==
+                    instanceBehavior(frameElement) !==
                         run.symbolType) {
                     throw { exportKind: "group-slot", layer: layerIndex, detail: "slot-geometry" };
                 }
             }
             // ADR 0008 origin: a MovieClip run counts from its appearance start, even before the
             // exported range; a Graphic run keeps the keyframe that holds it.
-            var elapsed = run.start - instanceOrigin(layer, layerIndex, run.start, runElement.libraryItem.name,
-                run.symbolType === SYMBOL_MOVIE_CLIP);
+            var elapsed = run.start - instanceOrigin(layer, layerIndex, run.start,
+                runElement.libraryItem.name, run.symbolType === SYMBOL_MOVIE_CLIP);
             var registered = registerInstance(runElement, scopeKey, layerIndex, 0, slot, elapsed,
                 run.start - fromFor(scopeKey), run.end - fromFor(scopeKey), name);
             // instanceRowEligible repeats registerInstance's own gates; a future drift still bakes.
@@ -1772,7 +1776,7 @@
     }
     // Hoisted nested MovieClips: which clip items may become stage rows, their visible runs per stage
     // layer, and the continuous appearance each run continues from.
-    var clipReach = {}, hoistPlan = {}, hoistRuns = [], hoistLayerRuns = {};
+    var clipReach = {}, hoistPlan = {}, hoistRuns = [], hoistLayerRuns = {}, hoistRecordCache = {};
     /**
      * Composes a parent matrix with a child instance matrix.
      * @param parent Composed parent matrix, or null for the stage.
@@ -1820,7 +1824,7 @@
         if (seen[visit]) return;
         seen[visit] = true;
         var symbolTimeline = item.timeline;
-        var childUnderMovie = underMovie || String(instance.symbolType || item.itemType) === SYMBOL_MOVIE_CLIP;
+        var childUnderMovie = underMovie || instanceBehavior(instance) === SYMBOL_MOVIE_CLIP;
         for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
             var layer = symbolTimeline.layers[layerIndex];
             if (layer.layerType === "mask" || layer.layerType === "masked") continue;
@@ -1872,7 +1876,7 @@
     function collectHoistFrame(instance, parentMatrix, elapsed, path, layerIndex, layerName, records) {
         var item = instance && instance.libraryItem;
         if (!item || !item.timeline || !symbolElement(instance)) return;
-        var symbolType = String(instance.symbolType || item.itemType);
+        var symbolType = instanceBehavior(instance);
         if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) return;
         if (instance.colorMode && instance.colorMode !== "none") return;
         var matrix = composeInstanceMatrix(parentMatrix, instance.matrix);
@@ -1895,8 +1899,10 @@
             for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                 var child = elements[elementIndex];
                 if (!child || !symbolElement(child) || !child.libraryItem) continue;
-                var childType = String(child.symbolType || child.libraryItem.itemType);
-                var childPath = path + "/" + innerLayerIndex + ":" + elementIndex;
+                var childType = instanceBehavior(child);
+                // The ancestor item joins the path: a keyframe that swaps it starts a new path, so the
+                // hoisted clip's appearance (and playhead) does not continue across the swap.
+                var childPath = path + "/" + wireName(item.name) + ":" + innerLayerIndex + ":" + elementIndex;
                 if (childType === SYMBOL_MOVIE_CLIP) {
                     if (hoistPlan["$" + child.libraryItem.name] !== true) continue;
                     records.push({
@@ -1930,6 +1936,63 @@
         return true;
     }
     /**
+     * Lists the hoist paths visible on one stage frame, front to back.
+     * Results are cached for the one hoist pass (rule 10): a range that starts inside an appearance
+     * walks backwards over the same frames and must not repeat the whole stage walk for every path.
+     * @param frameIndex Zero-based stage frame.
+     * @returns Hoist records in frame order.
+     */
+    function hoistFrameRecords(frameIndex) {
+        if (hoistRecordCache[frameIndex]) return hoistRecordCache[frameIndex];
+        timeline.currentFrame = frameIndex;
+        var records = [];
+        for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+            var layer = timeline.layers[layerIndex];
+            if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+            var frame = layer.frames[frameIndex];
+            // A stage frame whose tween is omitted cannot host a hoisted clip's ancestor content.
+            if (frame && tweenFrameOmitted(frame, bakeKey("", layerIndex, frameIndex))) continue;
+            var elements = frame && frame.elements ? frame.elements : [];
+            for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                var element = elements[elementIndex];
+                if (!element || !symbolElement(element) || !element.libraryItem) continue;
+                // A stage MovieClip's children have a MovieClip ancestor, so they never hoist.
+                var symbolType = instanceBehavior(element);
+                if (symbolType !== SYMBOL_GRAPHIC) continue;
+                collectHoistFrame(element, null, frameIndex - Number(frame.startFrame || 0),
+                    layerIndex + "|" + elementIndex, layerIndex, String(layer.name || "Layer " + layerIndex), records);
+            }
+        }
+        hoistRecordCache[frameIndex] = records;
+        return records;
+    }
+    /**
+     * Finds the first frame of a hoist path's continuous appearance, walking back past the range start.
+     * ADR 0008: a range that starts inside an appearance counts the playhead from that appearance's
+     * first visible frame, which can lie before the range; a frame without the path or with another
+     * hoisted item ends it.
+     * @param path Hoist path key.
+     * @param itemName Hoisted clip's Library item name.
+     * @param frameIndex First exported frame the path is visible on.
+     * @returns Zero-based first frame of the continuous appearance.
+     */
+    function hoistAppearStart(path, itemName, frameIndex) {
+        var appear = frameIndex;
+        while (appear > 0) {
+            var records = hoistFrameRecords(appear - 1);
+            var found = false;
+            for (var recordIndex = 0; recordIndex < records.length; recordIndex++) {
+                if (records[recordIndex].path === path && records[recordIndex].itemName === itemName) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) break;
+            appear--;
+        }
+        return appear;
+    }
+    /**
      * Collects the hoisted clips' visible runs over the exported stage frames.
      * @param from First exported stage frame.
      * @param to Last exported stage frame.
@@ -1944,31 +2007,20 @@
         if (!hasPlan) return;
         var perPath = {}, layerPathOrder = {}, veto = {}, pathSerial = 0;
         for (var frameIndex = from; frameIndex <= to; frameIndex++) {
-            timeline.currentFrame = frameIndex;
-            var records = [];
-            for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-                var layer = timeline.layers[layerIndex];
-                if (layer.layerType === "mask" || layer.layerType === "masked") continue;
-                var frame = layer.frames[frameIndex];
-                // A stage frame whose tween is omitted cannot host a hoisted clip's ancestor content.
-                if (frame && tweenFrameOmitted(frame, bakeKey("", layerIndex, frameIndex))) continue;
-                var elements = frame && frame.elements ? frame.elements : [];
-                for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
-                    var element = elements[elementIndex];
-                    if (!element || !symbolElement(element) || !element.libraryItem) continue;
-                    // A stage MovieClip's children have a MovieClip ancestor, so they never hoist.
-                    var symbolType = String(element.symbolType || element.libraryItem.itemType);
-                    if (symbolType !== SYMBOL_GRAPHIC) continue;
-                    collectHoistFrame(element, null, frameIndex - Number(frame.startFrame || 0),
-                        layerIndex + "|" + elementIndex, layerIndex, String(layer.name || "Layer " + layerIndex), records);
-                }
-            }
+            var records = hoistFrameRecords(frameIndex);
             for (var recordIndex = 0; recordIndex < records.length; recordIndex++) {
                 var record = records[recordIndex];
-                var entry = perPath[record.path];
+                // The hoisted item joins the path key: one slot can hold a different clip on later
+                // frames, and that clip's appearance must not inherit the previous one's playhead.
+                var pathKey = record.path + "|" + record.itemName;
+                var entry = perPath[pathKey];
                 if (!entry) {
-                    entry = perPath[record.path] =
-                        { record: record, frames: [], appear: frameIndex, serial: pathSerial++ };
+                    entry = perPath[pathKey] = {
+                        record: record,
+                        frames: [],
+                        appear: hoistAppearStart(record.path, record.itemName, frameIndex),
+                        serial: pathSerial++
+                    };
                     // Keep the stacking order the frame that introduces the path shows: insert it before
                     // the first already-known path of the same layer that sits behind it here. Records
                     // arrive front to back, so a path first seen later can still land in front.
@@ -1980,7 +2032,8 @@
                         if (laterRecord.layerIndex !== record.layerIndex) continue;
                         var laterOrder = -1;
                         for (var scanIndex = 0; scanIndex < layerOrder.length; scanIndex++) {
-                            if (layerOrder[scanIndex].record.path === laterRecord.path) {
+                            if (layerOrder[scanIndex].record.path === laterRecord.path &&
+                                layerOrder[scanIndex].record.itemName === laterRecord.itemName) {
                                 laterOrder = scanIndex;
                                 break;
                             }

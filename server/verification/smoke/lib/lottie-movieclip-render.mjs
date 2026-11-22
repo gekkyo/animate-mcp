@@ -21,12 +21,27 @@ export const MOVIECLIP_TWEEN_BANDS = [
     { name: "move", top: 390, bottom: 470, rotation: false },
     { name: "rotate", top: 478, bottom: 558, rotation: true },
     { name: "twospan", top: 566, bottom: 646, rotation: false },
-    { name: "order", top: 650, bottom: MOVIECLIP_HEIGHT, rotation: false, hidden: true },
+    { name: "order", top: 650, bottom: 720, rotation: false, hidden: true },
 ];
+
+// The behavior-switch fixture is its own Canvas document: its export starts at the switch frame, so
+// a Graphic prefix before it is outside the range and must not be counted into the MovieClip.
+export const SWITCH_FRAME_COUNT = 12;
+export const SWITCH_WIDTH = 550;
+export const SWITCH_HEIGHT = 270;
+export const SWITCH_RANGE_START = 6; // 1-based first exported frame: zero-based 5, the switch
+export const SWITCH_RANGE_END = SWITCH_FRAME_COUNT;
+const SWITCH_BANDS = {
+    swap: { top: 30, bottom: 90 },
+    symbol: { top: 110, bottom: 170 },
+    // A MovieClip item whose instance is written Graphic with single frame / firstFrame 1: does the
+    // published movie honor that playback or the item's MovieClip?
+    single: { top: 190, bottom: 250 },
+};
 
 // The edges fixture stacks one live probe band per case above the main fixture's frame, so its stage is
 // taller; the bands themselves are listed where they are measured.
-const EDGE_HEIGHT = 1020;
+const EDGE_HEIGHT = 1080;
 
 const CREATEJS_DEFAULT_PATH =
     "/Applications/Adobe Animate 2027/Adobe Animate 2027.app/Contents/Common/Configuration/Publish/Canvas/libs/1.0.0/createjs.min.js";
@@ -132,7 +147,7 @@ const COLORED_CLIP_JS = `        /** Draws one distinct-colored 20 px rectangle 
             doc.exitEditMode();
             return bounds;
         }
-        /** Creates a Graphic whose frames show distinct colors at distinct offsets.
+        /** Creates a Graphic whose frames draw distinct colors at distinct offsets.
          * @param name Library item name.
          * @param count Frame count.
          * @returns Union of the drawn frames' bounds.
@@ -471,7 +486,236 @@ ${COLORED_CLIP_JS}
             doc.setCustomStroke(stroke);
         }
     })()`;
-    assert.equal(await runValue(code, "create MovieClip fixture"), true);
+    return String(await runValue(code, "create MovieClip fixture"));
+}
+
+/**
+ * Creates the behavior-switch fixture: one stage slot whose Graphic prefix becomes a MovieClip at a
+ * Classic tween keyframe, and one MovieClip whose per-frame `symbolType` is written to Graphic on the
+ * prefix frames (the write's readback decides whether that authoring exists at all).
+ * @param runValue Executes fixture JSFL and returns its result.
+ * @param pathURI Exact disposable document URI.
+ * @returns Tagged readback rows for the switch and the symbolType write.
+ */
+async function createMovieClipSwitchFixture(runValue, pathURI) {
+    const code = `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected MovieClip switch document");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar");
+        if (!fill || !stroke) throw new Error("Could not record toolbar styles");
+        var originalFillStyle = fill.style, originalFillColor = fill.color, originalStrokeStyle = stroke.style;
+        try {
+            doc.backgroundColor = "#FFFFFF";
+            doc.width = ${SWITCH_WIDTH};
+            doc.height = ${SWITCH_HEIGHT};
+            doc.frameRate = ${MOVIECLIP_FRAME_RATE};
+            fill.style = "solid";
+            stroke.style = "noStroke";
+            doc.setCustomFill(fill);
+            doc.setCustomStroke(stroke);
+            var palette = ["#FF0000", "#00AA00", "#0000FF", "#FF00FF", "#008080"];
+${CONTOUR_HELPERS_JS}
+${COLORED_CLIP_JS}
+            /** Finds a layer by name: a layer added above the current layer shifts earlier indices.
+             * @param layerName Layer name.
+             * @returns The layer's index, or -1.
+             */
+            function stageLayerIndex(layerName) {
+                var current = doc.getTimeline();
+                for (var index = 0; index < current.layers.length; index++) {
+                    if (current.layers[index].name === layerName) return index;
+                }
+                return -1;
+            }
+            /** Creates an empty stage layer held through the exported range.
+             * @param layerName Stage layer name.
+             * @returns The new layer index.
+             */
+            function stageLayer(layerName) {
+                var timeline = doc.getTimeline();
+                var layer = timeline.addNewLayer(layerName, "normal", true);
+                timeline.currentLayer = layer;
+                var layerFrames = timeline.layers[layer].frames.length;
+                if (layerFrames < ${SWITCH_FRAME_COUNT}) {
+                    timeline.insertFrames(${SWITCH_FRAME_COUNT} - layerFrames, false, 0);
+                }
+                timeline.currentFrame = 0;
+                return layer;
+            }
+            /** Places one item on a new stage layer at frame 0.
+             * @param itemName Library item name.
+             * @param layerName Stage layer name.
+             * @param x Stage x of the symbol center.
+             * @param y Stage y of the symbol center.
+             * @returns The layer index.
+             */
+            function place(itemName, layerName, x, y) {
+                var layer = stageLayer(layerName);
+                if (!doc.library.addItemToDocument({x: x, y: y}, itemName)) {
+                    throw new Error("Could not place " + itemName);
+                }
+                return layer;
+            }
+            /** Adds the closing keyframe and the Classic tween for the switch span 5-11.
+             * @param layerIndex Stage layer index.
+             * @returns Nothing.
+             */
+            function authorSwitchSpan(layerIndex) {
+                var timeline = doc.getTimeline();
+                timeline.currentLayer = layerIndex;
+                timeline.currentFrame = 11;
+                timeline.insertKeyframe(11);
+                var startElement = timeline.layers[layerIndex].frames[5].elements[0];
+                var endElement = timeline.layers[layerIndex].frames[11].elements[0];
+                endElement.x = startElement.x + 80;
+                if (Math.abs(endElement.x - (startElement.x + 80)) > 0.5) {
+                    throw new Error("Switch end keyframe x readback differs: " + endElement.x);
+                }
+                timeline.currentLayer = layerIndex;
+                timeline.createMotionTween(5, 11);
+                var frames = timeline.layers[layerIndex].frames;
+                if (frames[5].tweenType !== "motion" || frames[11].tweenType !== "none") {
+                    throw new Error("Switch span tween readback differs: " + frames[5].tweenType + "/" +
+                        frames[11].tweenType);
+                }
+            }
+            makeColoredClip("mc_switch", 3);
+            makeColoredClip("mc_symbol", 3);
+            makeColoredClip("mc_single", 3);
+            makeColoredGraphic("g_switch", 3);
+            // (a) A Graphic item on frames 0-4 becomes a MovieClip item at keyframe 5 and is tweened.
+            var swapLayer = place("g_switch", "mc_layer_switch", 120, 60);
+            var timeline = doc.getTimeline();
+            timeline.currentLayer = swapLayer;
+            timeline.currentFrame = 5;
+            timeline.insertKeyframe(5);
+            doc.selectNone();
+            doc.selection = [timeline.layers[swapLayer].frames[5].elements[0]];
+            doc.swapElement("mc_switch");
+            var swapFrames = timeline.layers[stageLayerIndex("mc_layer_switch")].frames;
+            var swapPrefix = swapFrames[4].elements[0];
+            var swapClip = swapFrames[5].elements[0];
+            if (!swapPrefix || swapPrefix.libraryItem.name !== "g_switch" || swapPrefix.symbolType !== "graphic" ||
+                swapFrames[4].startFrame !== 0) {
+                throw new Error("Switch Graphic prefix readback differs: " + (swapPrefix && swapPrefix.libraryItem.name) +
+                    "/" + (swapPrefix && swapPrefix.symbolType) + "@" + (swapPrefix && swapFrames[4].startFrame));
+            }
+            // The item is the runtime behavior; element.symbolType can keep the old value right after
+            // swapElement (measured), so the fixture asserts the item and records the stale field.
+            if (!swapClip || swapClip.libraryItem.name !== "mc_switch" ||
+                String(swapClip.libraryItem.itemType) !== "movie clip" || swapFrames[5].startFrame !== 5) {
+                throw new Error("Switched MovieClip keyframe readback differs: " +
+                    (swapClip && swapClip.libraryItem.name) + "/" +
+                    (swapClip && swapClip.libraryItem.itemType) + "@" + (swapClip && swapFrames[5].startFrame));
+            }
+            authorSwitchSpan(swapLayer);
+            swapFrames = timeline.layers[stageLayerIndex("mc_layer_switch")].frames;
+            var swapClipTypeAfter = String(swapFrames[5].elements[0].symbolType);
+            // (b) One item whose instance behavior changes Graphic -> MovieClip at the tween keyframe:
+            // the prefix writes Graphic behavior and the keyframe returns the same item to MovieClip.
+            var symbolLayer = place("mc_symbol", "mc_layer_switch_symbol", 380, 140);
+            timeline = doc.getTimeline();
+            timeline.currentLayer = symbolLayer;
+            timeline.currentFrame = 0;
+            var symbolFrames = timeline.layers[symbolLayer].frames;
+            var symbolFirst = symbolFrames[0].elements[0];
+            if (!symbolFirst || symbolFirst.libraryItem.name !== "mc_symbol") {
+                throw new Error("Same-item switch prefix item differs: " + (symbolFirst && symbolFirst.libraryItem.name));
+            }
+            var symbolBefore = String(symbolFirst.symbolType);
+            var symbolWriteError = "";
+            try { symbolFirst.symbolType = "graphic"; } catch (error) { symbolWriteError = String(error); }
+            var symbolAfter = String(symbolFirst.symbolType);
+            if (symbolAfter !== "graphic") {
+                throw new Error("Same-item Graphic behavior write was not accepted: " + symbolAfter + " " +
+                    symbolWriteError);
+            }
+            timeline.currentFrame = 5;
+            timeline.insertKeyframe(5);
+            symbolFrames = timeline.layers[symbolLayer].frames;
+            var symbolKey = symbolFrames[5].elements[0];
+            if (!symbolKey || symbolKey.libraryItem.name !== "mc_symbol") {
+                throw new Error("Same-item switch keyframe item differs: " + (symbolKey && symbolKey.libraryItem.name));
+            }
+            if (String(symbolKey.symbolType) !== "movie clip") {
+                try { symbolKey.symbolType = "movie clip"; } catch (error) {
+                    symbolWriteError = symbolWriteError + "|" + String(error);
+                }
+            }
+            var symbolKeyType = String(symbolKey.symbolType);
+            if (symbolKeyType !== "movie clip") {
+                throw new Error("Same-item MovieClip behavior write was not accepted: " + symbolKeyType + " " +
+                    symbolWriteError);
+            }
+            authorSwitchSpan(symbolLayer);
+            // (c) A MovieClip item whose instance is written Graphic with single frame / firstFrame 1:
+            // the published prefix shows whether that playback applies to the item's MovieClip.
+            var singleLayer = place("mc_single", "mc_layer_switch_single", 120, 220, 0);
+            timeline = doc.getTimeline();
+            timeline.currentLayer = singleLayer;
+            timeline.currentFrame = 0;
+            var singleElement = timeline.layers[singleLayer].frames[0].elements[0];
+            if (!singleElement || singleElement.libraryItem.name !== "mc_single") {
+                throw new Error("Single-behavior band item differs: " + (singleElement && singleElement.libraryItem.name));
+            }
+            var singleWriteError = "";
+            try { singleElement.symbolType = "graphic"; } catch (error) {
+                singleWriteError = singleWriteError + "symbolType:" + String(error) + ";";
+            }
+            try { singleElement.loop = "single frame"; } catch (error) {
+                singleWriteError = singleWriteError + "loop:" + String(error) + ";";
+            }
+            try { singleElement.firstFrame = 1; } catch (error) {
+                singleWriteError = singleWriteError + "firstFrame:" + String(error) + ";";
+            }
+            var singleBefore = {
+                symbolType: String(singleElement.symbolType),
+                loop: String(singleElement.loop),
+                firstFrame: String(singleElement.firstFrame)
+            };
+            if (singleBefore.symbolType !== "graphic") {
+                throw new Error("Single-behavior Graphic write was not accepted: " + singleBefore.symbolType);
+            }
+            timeline.currentFrame = 5;
+            timeline.insertKeyframe(5);
+            var singleKey = timeline.layers[singleLayer].frames[5].elements[0];
+            try { singleKey.symbolType = "movie clip"; } catch (error) {
+                singleWriteError = singleWriteError + "key:" + String(error) + ";";
+            }
+            if (String(singleKey.symbolType) !== "movie clip") {
+                throw new Error("Single-behavior keyframe MovieClip write was not accepted: " + singleKey.symbolType);
+            }
+            timeline.currentFrame = 0;
+            symbolFrames = timeline.layers[stageLayerIndex("mc_layer_switch_symbol")].frames;
+            var symbolPrefixType = String(symbolFrames[4].elements[0].symbolType);
+            if (symbolPrefixType !== "graphic" || symbolFrames[0].startFrame !== 0 || symbolFrames[5].startFrame !== 5 ||
+                symbolFrames[5].tweenType !== "motion") {
+                throw new Error("Same-item switch frames differ: " + symbolPrefixType + "@" +
+                    symbolFrames[0].startFrame + "/" + symbolFrames[5].startFrame + " " + symbolFrames[5].tweenType);
+            }
+            var timelineFrames = timeline.frameCount;
+            if (timelineFrames !== ${SWITCH_FRAME_COUNT}) {
+                throw new Error("Switch fixture timeline is " + timelineFrames + " frames");
+            }
+            return [
+                "swap\\t" + [swapPrefix.libraryItem.name, swapPrefix.symbolType, swapClip.libraryItem.name,
+                    String(swapClip.libraryItem.itemType), swapClipTypeAfter, swapFrames[5].startFrame,
+                    swapFrames[5].tweenType, String(swapClip.firstFrame), String(swapClip.loop)].join(","),
+                "symbol\\t" + [symbolFirst.libraryItem.name, symbolBefore, symbolAfter, symbolKeyType,
+                    symbolPrefixType, symbolFrames[0].startFrame, symbolFrames[5].startFrame,
+                    symbolFrames[5].tweenType].join(","),
+                "single\\t" + ["mc_single", singleBefore.symbolType, singleBefore.loop, singleBefore.firstFrame,
+                    singleWriteError].join(",")
+            ].join("\\n");
+        } finally {
+            fill.style = originalFillStyle;
+            fill.color = originalFillColor;
+            stroke.style = originalStrokeStyle;
+            doc.setCustomFill(fill);
+            doc.setCustomStroke(stroke);
+        }
+    })()`;
+    return String(await runValue(code, "create MovieClip switch fixture"));
 }
 
 /**
@@ -777,6 +1021,10 @@ ${COLORED_CLIP_JS}
             }
             // A seven-frame clip: probes playback past five inner frames under the published capture.
             makeColoredClip("edge_mc_long", 7);
+            // Two same-length clips swapped at a keyframe: probes whether the published playhead
+            // continues or restarts when only the MovieClip item changes.
+            makeColoredClip("edge_mc_walk", 3);
+            makeColoredClip("edge_mc_run", 3, {paletteShift: 2});
             // A clip whose bare stop() publishes as window.stop: the Canvas movie keeps looping.
             makeColoredClip("edge_mc_bare", 3, {scriptFrame: 1, script: "stop();"});
             // A goto followed by stop(): the Canvas runtime's stop() only sets its paused flag, so the
@@ -1085,6 +1333,24 @@ ${COLORED_CLIP_JS}
                 goneBlank.startFrame !== 4) {
                 throw new Error("vanishing clip exposure readback differs");
             }
+            // A MovieClip item swapped for another MovieClip at a keyframe without a tween: the
+            // published playhead either continues from the appearance start or restarts at the swap.
+            var swapProbe = placeProbe("edge_mc_walk", "edge_mc_swap_layer", 1010);
+            timeline.currentLayer = swapProbe.index;
+            timeline.currentFrame = 4;
+            timeline.insertKeyframe(4);
+            doc.selectNone();
+            doc.selection = [timeline.layers[swapProbe.index].frames[4].elements[0]];
+            doc.swapElement("edge_mc_run");
+            var swapFrames = timeline.layers[stageLayerIndex("edge_mc_swap_layer")].frames;
+            var swapFrom = swapFrames[3].elements[0], swapTo = swapFrames[4].elements[0];
+            if (!swapFrom || swapFrom.libraryItem.name !== "edge_mc_walk" || !swapTo ||
+                swapTo.libraryItem.name !== "edge_mc_run" || swapFrames[4].startFrame !== 4 ||
+                swapFrames[0].tweenType !== "none") {
+                throw new Error("MovieClip swap readback differs: " + (swapFrom && swapFrom.libraryItem.name) + "/" +
+                    (swapTo && swapTo.libraryItem.name) + "@" + swapFrames[4].startFrame + " " +
+                    swapFrames[0].tweenType);
+            }
             // The goto-then-stop clip: Canvas stops it, the export's AIR semantics keep the goto playing.
             var gotoProbe = placeProbe("edge_mc_goto", "edge_mc_goto_layer", 960);
             if (gotoProbe.element.libraryItem.timeline.frameCount !== 3) {
@@ -1193,7 +1459,9 @@ ${COLORED_CLIP_JS}
                     bareProbe.element.libraryItem.timeline.layers[0].frames[1].actionScript,
                 "goto\\t" + gotoProbe.element.libraryItem.timeline.frameCount + "," +
                     gotoProbe.element.libraryItem.timeline.layers[0].frames[0].actionScript,
-                "mask\\t" + maskTypes.join(",") + "," + [maskRect.left, maskRect.top, maskRect.right, maskRect.bottom].join(",")
+                "mask\\t" + maskTypes.join(",") + "," + [maskRect.left, maskRect.top, maskRect.right, maskRect.bottom].join(","),
+                "swap\\t" + [swapFrom.libraryItem.name, swapTo.libraryItem.name, swapFrames[4].startFrame,
+                    swapFrames[0].tweenType].join(",")
             ].join("\\n");
         } finally {
             fill.style = originalFillStyle;
@@ -1232,6 +1500,29 @@ function measureRegionColor(png, { top, bottom, left, right }) {
         }
     }
     return { red: red / count, green: green / count, blue: blue / count };
+}
+
+/** Compares two measured centroids within the capture's one-pixel roundoff.
+ * @param left First centroid.
+ * @param right Second centroid.
+ * @param message Failure message.
+ * @returns Nothing.
+ */
+function sameCenter(left, right, message) {
+    assert.ok(Math.abs(left - right) <= 0.5, `${message}: ${left} vs ${right}`);
+}
+
+/**
+ * Reads one exported layer's time-remap start as a local frame.
+ * @param layer Exported root layer, or undefined when the animation has no such layer.
+ * @returns Local frame, or null when the layer has no time remap.
+ */
+function remapStart(layer) {
+    const keys = layer?.tm?.k;
+    if (Array.isArray(keys)) {
+        return Math.round(keys[0].s[0] * MOVIECLIP_FRAME_RATE);
+    }
+    return typeof keys === "number" ? Math.round(keys * MOVIECLIP_FRAME_RATE) : null;
 }
 
 /** Measures one band's dark-ink coverage and centroid, using the darkest channel so red, green and
@@ -1284,6 +1575,8 @@ const EDGE_BANDS = {
     mask: { top: 885, bottom: 915 },
     // gotoAndPlay followed by stop(): Canvas stops, the AIR-measured export keeps playing.
     goto: { top: 945, bottom: 975 },
+    // A MovieClip item swapped for another at a keyframe (no tween).
+    swap: { top: 990, bottom: 1030 },
 };
 
 // The z-order bands' overlay covers this stage region, so a sample there separates the two orders.
@@ -1386,15 +1679,6 @@ export async function runMovieClipEdgeComparison(options) {
             return cx;
         });
         return Math.max(...centers) - Math.min(...centers);
-    };
-    /** Compares one pair of centroids within the capture's one-pixel roundoff.
-     * @param left First centroid.
-     * @param right Second centroid.
-     * @param message Failure message.
-     * @returns Nothing.
-     */
-    const sameCenter = (left, right, message) => {
-        assert.ok(Math.abs(left - right) <= 0.5, `${message}: ${left} vs ${right}`);
     };
     // Nested: the published clip advances through its five inner frames and the hoisted row follows it.
     sameCenter(
@@ -1678,6 +1962,115 @@ export async function runMovieClipEdgeComparison(options) {
             `the export draws inner frame 0 at loop nested frame ${frame}`,
         );
     }
+    // A range that starts inside a continuous appearance keeps counting from the appearance start:
+    // exporting stage frames 4-11 must show inner 4 for the 5- and 7-frame clips exposed from frame 0.
+    const midDir = join(outputDir, "mid-appearance");
+    await Promise.all([
+        mkdir(join(midDir, "lottie"), { recursive: true }),
+        mkdir(join(midDir, "lottie-png"), { recursive: true }),
+        mkdir(join(midDir, "difference-png"), { recursive: true }),
+    ]);
+    const midStartFrame = 5; // 1-based first exported frame: zero-based 4
+    const midExport = requireToolSuccess(
+        await runExportLottie({
+            outputDir: join(midDir, "lottie"),
+            startFrame: midStartFrame,
+            endFrame: MOVIECLIP_FRAME_COUNT,
+        }),
+        "export_lottie mid-appearance range",
+    );
+    const midFrameCount = MOVIECLIP_FRAME_COUNT - midStartFrame + 1;
+    assert.equal(midExport.frameCount, midFrameCount);
+    const midAnimation = JSON.parse(await readFile(midExport.path, "utf8"));
+    // Exported layer names are item names, so the probes read the remap starts themselves: a clip
+    // whose appearance began before the range shows inner 4, one first exposed on the range start 0.
+    const midRemaps = {
+        mcStarts: midAnimation.layers.filter(({ refId }) => refId === "comp_edge_mc").map((layer) => remapStart(layer)),
+        longStart: remapStart(midAnimation.layers.find(({ refId }) => refId === "comp_edge_mc_long")),
+    };
+    assert.ok(
+        midRemaps.mcStarts.includes(4),
+        `a clip whose appearance began at frame 0 shows inner 4 at stage frame 4: ${midRemaps.mcStarts.join(",")}`,
+    );
+    assert.ok(
+        midRemaps.mcStarts.includes(0),
+        `a clip first exposed on the range start shows inner 0: ${midRemaps.mcStarts.join(",")}`,
+    );
+    assert.equal(
+        midRemaps.longStart,
+        4,
+        "the seven-frame clip counts from its appearance start, not from the range start",
+    );
+    // The edge fixture's render comparison is band-based (the authored z-order behind an overlay is a
+    // measured divergence), so the mid-range probe compares the same bands frame by frame instead of
+    // raw pixels: the clips' inner frames and poses must follow the published movie.
+    const midBands = {
+        nested: EDGE_BANDS.nested,
+        recreate: EDGE_BANDS.recreate,
+        late: EDGE_BANDS.late,
+        long: EDGE_BANDS.long,
+    };
+    const midBandRows = Object.fromEntries(Object.keys(midBands).map((name) => [name, { published: [], lottie: [] }]));
+    await withLottiePlayer(midAnimation, browserMetadata.playerBytes, browserMetadata.browserPath, async (page) => {
+        for (let frame = 0; frame < midFrameCount; frame++) {
+            const rendered = await renderLottieFrame(page, frame);
+            await writeFile(
+                join(midDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`),
+                PNG.sync.write(rendered),
+            );
+            const expected = PNG.sync.read(await readFile(capture.framePaths[midStartFrame - 1 + frame]));
+            for (const [name, band] of Object.entries(midBands)) {
+                const published = measureBand(expected, band.top, band.bottom);
+                const lottie = measureBand(rendered, band.top, band.bottom);
+                assert.ok(
+                    published.area > 100 && lottie.area > 100,
+                    `${name} band shows its clip at stage frame ${midStartFrame - 1 + frame}`,
+                );
+                sameCenter(
+                    lottie.cx,
+                    published.cx,
+                    `${name} band at stage frame ${midStartFrame - 1 + frame} must match the published movie`,
+                );
+                midBandRows[name].published.push(published.cx);
+                midBandRows[name].lottie.push(lottie.cx);
+            }
+        }
+    });
+    const midAppearance = {
+        startFrame: midStartFrame,
+        frames: midFrameCount,
+        remaps: midRemaps,
+        bands: midBandRows,
+    };
+    await writeFile(join(midDir, "summary.json"), `${JSON.stringify(midAppearance, null, 2)}\n`);
+    // A MovieClip item swapped for another at a keyframe (no tween): the published playhead and the
+    // export must agree on every frame, and the first frame after the swap records whether it
+    // continued from the appearance start or restarted at the new item.
+    const swapRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("swap\t"))
+        .split("\t")[1]
+        .split(",");
+    const [swapFromItem, swapToItem, swapKeyframe, swapTween] = swapRow;
+    assert.equal(swapFromItem, "edge_mc_walk", "the swap band starts on its first clip item");
+    assert.equal(swapToItem, "edge_mc_run", "the keyframe swaps to the second clip item");
+    assert.equal(swapKeyframe, "4", "the swap sits on its keyframe");
+    assert.equal(swapTween, "none", "the swap band has no tween");
+    for (let frame = 0; frame < MOVIECLIP_FRAME_COUNT; frame++) {
+        sameCenter(
+            bands.swap.lottie[frame].cx,
+            bands.swap.published[frame].cx,
+            `swap band frame ${frame} must match the published movie`,
+        );
+    }
+    const swapProbe = {
+        from: swapFromItem,
+        to: swapToItem,
+        keyframe: Number(swapKeyframe),
+        publishedInnerAtKeyframe: Math.round(
+            (bands.swap.published[Number(swapKeyframe)].cx - bands.swap.published[0].cx) / EDGE_INNER_PITCH,
+        ),
+    };
     const summary = {
         readback,
         // Ticket 01 playhead-origin readings: the first stage frame each nested clip is visible, and
@@ -1701,15 +2094,351 @@ export async function runMovieClipEdgeComparison(options) {
         },
         // Z-order probe readings: the mean region colour with the clip in front and behind.
         zOrder: zColors,
+        swapProbe,
         bands: Object.fromEntries(
             Object.entries(bands).map(([name, { published: expected, lottie }]) => [
                 name,
                 { published: expected.map(({ cx }) => cx), lottie: lottie.map(({ cx }) => cx) },
             ]),
         ),
+        midAppearance,
     };
     await writeFile(join(outputDir, "edges-comparison.json"), `${JSON.stringify(summary, null, 2)}\n`);
-    return { htmlPath, readback, bands: summary.bands, origin: summary.origin, animationPath: exported.path };
+    return {
+        htmlPath,
+        readback,
+        bands: summary.bands,
+        origin: summary.origin,
+        midAppearance,
+        swapProbe: summary.swapProbe,
+        animationPath: exported.path,
+    };
+}
+
+/**
+ * Exports the behavior-switch fixture from its switch frame and compares it with the published
+ * capture: both switch bands must keep counting their playhead from the appearance start (a same-item
+ * Graphic -> MovieClip write and an item swap), and a single-frame band records whether Graphic
+ * playback settings apply to a MovieClip item.
+ * @param options Document, tools and evidence paths for the comparison.
+ * @param options.document Disposable Canvas document name and path URI.
+ * @param options.outputDir Evidence directory for this comparison.
+ * @param options.browserMetadata Player bytes, checksum and browser path.
+ * @param options.runValue Runs JSFL and returns its result.
+ * @param options.runExportLottie Calls export_lottie through the live entrance.
+ * @param options.requireToolSuccess Asserts a successful tool response.
+ * @param options.publishDocument Publishes the open document.
+ * @param options.renderAndCompare Renders Lottie frames and compares them to the reference images.
+ * @param options.logPath Run log path.
+ * @returns Readback rows, band centroids, the exported remap starts and the published HTML path.
+ */
+export async function runMovieClipSwitchComparison(options) {
+    const { document, outputDir, browserMetadata, runValue, runExportLottie, requireToolSuccess, publishDocument } =
+        options;
+    // The switch span needs a saved document, like the other Canvas fixtures.
+    const readback = await createMovieClipSwitchFixture(runValue, document.pathURI);
+    await writeFile(join(outputDir, "fixture-readback.tsv"), `${readback}\n`);
+    const swapRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("swap\t"))
+        .split("\t")[1]
+        .split(",");
+    const [
+        swapPrefixName,
+        swapPrefixType,
+        swapClipName,
+        swapClipItemType,
+        swapClipTypeAfter,
+        swapStart,
+        swapTween,
+        swapFirstFrame,
+        swapLoop,
+    ] = swapRow;
+    assert.equal(swapPrefixName, "g_switch", "the prefix holds the Graphic item");
+    assert.equal(swapPrefixType, "graphic", "the Graphic prefix reports Graphic behavior");
+    assert.equal(swapClipName, "mc_switch", "the keyframe holds the MovieClip item");
+    assert.equal(swapClipItemType, "movie clip", "the runtime class of the switched item is a MovieClip");
+    assert.equal(swapStart, "5", "the switch is on the tween keyframe");
+    assert.equal(swapTween, "motion", "the switch sits on a Classic tween span");
+    const symbolRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("symbol\t"))
+        .split("\t")[1]
+        .split(",");
+    const [
+        symbolItem,
+        symbolBefore,
+        symbolAfter,
+        symbolKeyType,
+        symbolPrefixType,
+        symbolPrefixStart,
+        symbolKeyStart,
+        symbolTweenType,
+    ] = symbolRow;
+    assert.equal(symbolItem, "mc_symbol", "one item holds both the prefix and the keyframe");
+    assert.equal(symbolBefore, "movie clip", "the item reports MovieClip behavior before the write");
+    assert.equal(symbolAfter, "graphic", "the prefix behavior write is accepted (same item, Graphic)");
+    assert.equal(symbolPrefixType, "graphic", "the prefix frames keep the written Graphic behavior");
+    assert.equal(symbolKeyType, "movie clip", "the keyframe returns the same item to MovieClip behavior");
+    assert.equal(symbolPrefixStart, "0", "the Graphic behavior covers the prefix from frame 0");
+    assert.equal(symbolKeyStart, "5", "the MovieClip behavior starts on the tween keyframe");
+    assert.equal(symbolTweenType, "motion", "the switch keyframe sits on a Classic tween");
+    const singleRow = readback
+        .split("\n")
+        .find((row) => row.startsWith("single\t"))
+        .split("\t")[1]
+        .split(",");
+    const [singleItem, singleSymbolType, singleLoop, singleFirstFrame, singleWriteError] = singleRow;
+    assert.equal(singleItem, "mc_single", "the single-frame band holds its MovieClip item");
+    assert.equal(singleSymbolType, "graphic", "the Graphic behavior write is accepted for the single band");
+    assert.ok(
+        (singleLoop === "single frame" || singleLoop === "undefined") &&
+            (singleFirstFrame === "1" || singleFirstFrame === "undefined"),
+        `the single-frame write readback is measured, not assumed: loop=${singleLoop} firstFrame=${singleFirstFrame} ` +
+            `${singleWriteError}`,
+    );
+    assert.equal(
+        await runValue(saveDocumentCode(document.pathURI, "switch"), "save MovieClip switch fixture"),
+        false,
+        "saved MovieClip switch fixture is no longer modified",
+    );
+    // Read the saved document back: the same item/behavior/playback must still be there before publish.
+    const savedSingle = String(
+        await runValue(
+            `(function () {
+                var doc = fl.getDocumentDOM();
+                if (!doc || doc.pathURI !== ${JSON.stringify(document.pathURI)}) throw new Error("Unexpected switch document");
+                var timeline = doc.getTimeline();
+                for (var index = 0; index < timeline.layers.length; index++) {
+                    if (timeline.layers[index].name !== "mc_layer_switch_single") continue;
+                    var frame = timeline.layers[index].frames[0];
+                    var element = frame && frame.elements && frame.elements[0];
+                    if (!element) throw new Error("Single band lost its element");
+                    return [element.libraryItem.name, String(element.symbolType), String(element.loop),
+                        String(element.firstFrame)].join("\t");
+                }
+                throw new Error("Single band layer missing");
+            })()`,
+            "read saved single-frame band",
+        ),
+    );
+    assert.deepEqual(
+        savedSingle.split("\t"),
+        ["mc_single", singleSymbolType, singleLoop, singleFirstFrame],
+        "the saved document keeps the single-frame band readback",
+    );
+    const published = requireToolSuccess(
+        await publishDocument({ document: document.name }),
+        "publish Canvas switch movie",
+    );
+    assert.equal(published.ok, true, "Canvas switch publish did not report ok:true");
+    const stem = (document.pathURI.split("/").at(-1) ?? "").replace(/\.fla$/i, "");
+    const htmlPath = join(outputDir, `${stem}.html`);
+    assert.ok((await stat(htmlPath).catch(() => null))?.isFile(), `publish wrote no HTML beside the FLA: ${htmlPath}`);
+    const lottieDir = join(outputDir, "lottie");
+    await mkdir(lottieDir, { recursive: true });
+    await mkdir(join(outputDir, "lottie-png"), { recursive: true });
+    await mkdir(join(outputDir, "difference-png"), { recursive: true });
+    const exported = requireToolSuccess(
+        await runExportLottie({ outputDir: lottieDir, startFrame: SWITCH_RANGE_START, endFrame: SWITCH_RANGE_END }),
+        "export_lottie MovieClip switch fixture",
+    );
+    const exportedFrames = SWITCH_RANGE_END - SWITCH_RANGE_START + 1;
+    assert.equal(exported.frameCount, exportedFrames);
+    assert.ok(
+        !exported.diagnostics.some(({ layer }) => String(layer).startsWith("mc_layer_switch")),
+        `the switch layers export without a bake diagnostic: ${JSON.stringify(exported.diagnostics)}`,
+    );
+    const animation = JSON.parse(await readFile(exported.path, "utf8"));
+    const capture = await capturePublishedFrames(htmlPath, outputDir, browserMetadata.browserPath, {
+        width: SWITCH_WIDTH,
+        height: SWITCH_HEIGHT,
+    });
+    // The export starts at the switch, so exported frame 0 is published stage frame 5.
+    const firstStageFrame = SWITCH_RANGE_START - 1;
+    const renderResult = await options.renderAndCompare(
+        animation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+        capture.framePaths.slice(firstStageFrame),
+        {
+            outputDir,
+            renderedDir: join(outputDir, "lottie-png"),
+            differenceDir: join(outputDir, "difference-png"),
+            logPath: options.logPath,
+            frameCount: exportedFrames,
+        },
+    );
+    /**
+     * Reads the remap start of the root layer referencing one precomp.
+     * @param refId Precomp asset id.
+     * @returns Local frame, or null when no layer references it.
+     */
+    const remapStartOf = (refId) => remapStart(animation.layers.find(({ refId: id }) => id === refId));
+    /**
+     * Measures the published band on every stage frame and the rendered band on the exported frames.
+     * @param band Band rows.
+     * @returns Published and Lottie measurements, aligned on the exported frames.
+     */
+    const measureSwitchBand = async (band) => {
+        const publishedMeasurements = [];
+        for (let stageFrame = 0; stageFrame < SWITCH_FRAME_COUNT; stageFrame++) {
+            const png = PNG.sync.read(await readFile(capture.framePaths[stageFrame]));
+            publishedMeasurements.push(measureBand(png, band.top, band.bottom));
+        }
+        const lottieMeasurements = [];
+        for (let frame = 0; frame < exportedFrames; frame++) {
+            const png = PNG.sync.read(
+                await readFile(join(outputDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`)),
+            );
+            lottieMeasurements.push(measureBand(png, band.top, band.bottom));
+        }
+        return { published: publishedMeasurements, lottie: lottieMeasurements };
+    };
+    const swapBand = await measureSwitchBand(SWITCH_BANDS.swap);
+    const symbolBand = await measureSwitchBand(SWITCH_BANDS.symbol);
+    /**
+     * Reads the inner frame a band shows on one stage frame, relative to stage frame 0.
+     * @param measurements Published band measurements.
+     * @param stageFrame Zero-based stage frame.
+     * @returns Inner frame index.
+     */
+    const innerFrameAt = (measurements, stageFrame) =>
+        Math.round((measurements[stageFrame].cx - measurements[0].cx) / EDGE_INNER_PITCH);
+    // (a) The item swap: the published clip continues the playhead from the appearance start instead
+    // of restarting at the switch, and the export's remap starts on the same inner frame.
+    assert.ok(
+        swapBand.published.every(({ area }) => area > 100),
+        "the published switch clip draws on every frame",
+    );
+    const swapInnerAtSwitch = innerFrameAt(swapBand.published, firstStageFrame);
+    assert.equal(
+        swapInnerAtSwitch,
+        firstStageFrame % 3,
+        "the published clip continues from its appearance start at the switch keyframe",
+    );
+    assert.equal(
+        remapStartOf("comp_mc_switch"),
+        swapInnerAtSwitch,
+        "the exported MovieClip keeps the playhead a Graphic prefix already advanced",
+    );
+    for (let frame = 0; frame < exportedFrames; frame++) {
+        sameCenter(
+            swapBand.lottie[frame].cx,
+            swapBand.published[firstStageFrame + frame].cx,
+            `switch clip exported frame ${frame} must match the published movie`,
+        );
+    }
+    // (b) The per-frame symbolType write: the published movie ignores it, so the clip keeps the item's
+    // MovieClip playback, and the export must show the same inner frame the published movie does.
+    const symbolInnerAtSwitch = innerFrameAt(symbolBand.published, firstStageFrame);
+    assert.equal(
+        symbolInnerAtSwitch,
+        firstStageFrame % 3,
+        "the published MovieClip ignores the per-instance behavior write and keeps ticking",
+    );
+    assert.equal(
+        remapStartOf("comp_mc_symbol"),
+        symbolInnerAtSwitch,
+        "the exported clip must follow the item behavior the published movie plays",
+    );
+    for (let frame = 0; frame < exportedFrames; frame++) {
+        sameCenter(
+            symbolBand.lottie[frame].cx,
+            symbolBand.published[firstStageFrame + frame].cx,
+            `symbolType clip exported frame ${frame} must match the published movie`,
+        );
+    }
+    // (c) The single-frame band lives on the prefix frames before the switch, so the whole timeline is
+    // exported. The published prefix either holds inner 1 (Graphic playback applies) or ticks the
+    // item's MovieClip; the export must show the same thing.
+    const fullDir = join(outputDir, "full");
+    await Promise.all([
+        mkdir(join(fullDir, "lottie"), { recursive: true }),
+        mkdir(join(fullDir, "lottie-png"), { recursive: true }),
+    ]);
+    const fullExport = requireToolSuccess(
+        await runExportLottie({ outputDir: join(fullDir, "lottie") }),
+        "export_lottie switch fixture full range",
+    );
+    assert.equal(fullExport.frameCount, SWITCH_FRAME_COUNT);
+    const fullAnimation = JSON.parse(await readFile(fullExport.path, "utf8"));
+    const singlePrefixFrames = SWITCH_RANGE_START - 1;
+    const singlePublished = [];
+    const singleLottie = [];
+    await withLottiePlayer(fullAnimation, browserMetadata.playerBytes, browserMetadata.browserPath, async (page) => {
+        for (let frame = 0; frame < singlePrefixFrames; frame++) {
+            const rendered = await renderLottieFrame(page, frame);
+            await writeFile(
+                join(fullDir, "lottie-png", `frame-${String(frame).padStart(2, "0")}.png`),
+                PNG.sync.write(rendered),
+            );
+            const expected = PNG.sync.read(await readFile(capture.framePaths[frame]));
+            singlePublished.push(measureBand(expected, SWITCH_BANDS.single.top, SWITCH_BANDS.single.bottom));
+            singleLottie.push(measureBand(rendered, SWITCH_BANDS.single.top, SWITCH_BANDS.single.bottom));
+        }
+    });
+    const singleProbe = {
+        readback: {
+            symbolType: singleSymbolType,
+            loop: singleLoop,
+            firstFrame: singleFirstFrame,
+            writeError: singleWriteError,
+        },
+        published: singlePublished.map(({ cx }) => cx),
+        lottie: singleLottie.map(({ cx }) => cx),
+        publishedStatic:
+            Math.max(...singlePublished.map(({ cx }) => cx)) - Math.min(...singlePublished.map(({ cx }) => cx)) < 5,
+    };
+    await writeFile(join(fullDir, "single-probe.json"), `${JSON.stringify(singleProbe, null, 2)}\n`);
+    for (let frame = 0; frame < singlePrefixFrames; frame++) {
+        sameCenter(
+            singleLottie[frame].cx,
+            singlePublished[frame].cx,
+            `single-frame band frame ${frame} must match the published movie`,
+        );
+    }
+    const summary = {
+        readback,
+        range: { startFrame: SWITCH_RANGE_START, endFrame: SWITCH_RANGE_END, firstStageFrame },
+        symbolTypeWrite: {
+            before: symbolBefore,
+            after: symbolAfter,
+            prefixReadback: symbolPrefixType,
+            accepted: symbolPrefixType === "graphic",
+        },
+        swapReadback: {
+            prefixSymbolType: swapPrefixType,
+            itemType: swapClipItemType,
+            symbolTypeAfterSpan: swapClipTypeAfter,
+            firstFrame: swapFirstFrame,
+            loop: swapLoop,
+        },
+        remapStarts: { swap: remapStartOf("comp_mc_switch"), symbol: remapStartOf("comp_mc_symbol") },
+        singleProbe,
+        publishedInnerAtSwitch: { swap: swapInnerAtSwitch, symbol: symbolInnerAtSwitch },
+        bands: {
+            swap: {
+                published: swapBand.published.map(({ cx }) => cx),
+                lottie: swapBand.lottie.map(({ cx }) => cx),
+            },
+            symbol: {
+                published: symbolBand.published.map(({ cx }) => cx),
+                lottie: symbolBand.lottie.map(({ cx }) => cx),
+            },
+        },
+        frames: renderResult.frames,
+    };
+    await writeFile(join(outputDir, "switch-comparison.json"), `${JSON.stringify(summary, null, 2)}\n`);
+    return {
+        htmlPath,
+        readback,
+        symbolTypeWrite: summary.symbolTypeWrite,
+        publishedInnerAtSwitch: summary.publishedInnerAtSwitch,
+        singleProbe: summary.singleProbe,
+        bands: summary.bands,
+        animationPath: exported.path,
+    };
 }
 
 /**
