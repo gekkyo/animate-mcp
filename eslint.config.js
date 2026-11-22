@@ -9,6 +9,14 @@ const namedFunctionContexts = [
   "MethodDefinition",
 ];
 
+// Any scope* map (scopeEase, scopeKeyframes, ...) must go through scopeMapKey, so a new map cannot slip past the check.
+const scopeMapIndexRule = {
+  selector:
+    "MemberExpression[computed=true][object.name=/^(scope[A-Z]\\w*|groupSlots)$/]:not([property.name='mapKey']):not([property.callee.name='scopeMapKey'])",
+  message:
+    "Index the scope maps only with scopeMapKey(scope) (or the prefixed local `mapKey`); a Library name can collide with Object.prototype.",
+};
+
 const jsdocRules = {
   "jsdoc/require-description": ["error", { contexts: namedFunctionContexts }],
   "jsdoc/require-jsdoc": [
@@ -63,12 +71,7 @@ export default [
       // Scope maps are plain objects: a Library name like "constructor" must not be a bare key.
       "no-restricted-syntax": [
         "error",
-        {
-          selector:
-            "MemberExpression[computed=true][object.name=/^(scope(Ease|Groups|Slots|Timelines|Bounds)|groupSlots)$/]:not([property.name='mapKey']):not([property.callee.name='scopeMapKey'])",
-          message:
-            "Index the scope maps only with scopeMapKey(scope) (or the prefixed local `mapKey`); a Library name can collide with Object.prototype.",
-        },
+        scopeMapIndexRule,
       ],
       // ES3 runtime: ES5 library methods parse fine but are missing when Animate runs the script.
       "no-restricted-properties": [
@@ -79,6 +82,21 @@ export default [
           property,
           message: "Not available in Animate's ES3 JSFL runtime.",
         })),
+      ],
+    },
+  },
+  // Library JSFL takes the document as a parameter; only the entry script reads the active document.
+  {
+    files: ["server/jsfl/lottie/*.jsfl"],
+    ignores: ["server/jsfl/lottie/export-lottie.jsfl"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        scopeMapIndexRule,
+        {
+          selector: "CallExpression[callee.object.name='fl'][callee.property.name='getDocumentDOM']",
+          message: "Library JSFL takes the document as a parameter; only export-lottie.jsfl reads fl.getDocumentDOM().",
+        },
       ],
     },
   },
