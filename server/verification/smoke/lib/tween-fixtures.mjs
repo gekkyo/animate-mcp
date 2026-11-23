@@ -118,11 +118,15 @@ export const TWEEN_FIXTURES = {
                 bottom: 405,
                 type: "motion object",
                 // Alpha is a supported Motion channel; the DOM percent stays stale, so the sampler
-                // evaluates Alpha_Amount from the XML.
+                // evaluates Alpha_Amount from the XML. Animate's Motion alpha render sits up to ~1.2 %
+                // below the curve (probe probe-alpha-curve-2026-11-23T11-15-46-933Z), so this band
+                // allows 2 % opacity.
                 reason: "motion",
+                alphaTolerance: 0.02,
+                alphaCurve: true,
                 readback: {
                     startType: "motion object",
-                    duration: 11,
+                    duration: 10,
                     middleType: "motion object",
                     middleStart: 0,
                     endType: "motion object",
@@ -2114,30 +2118,36 @@ ${colorCode}                if (!spec.noReadback) {
                 mf[0].setMotionObjectXML(motionXml);
                 rows.push(["tween","smoke_tween_motion",mf[0].tweenType,mf[0].duration,mf[5].tweenType,mf[5].startFrame,"","",mf[10].tweenType].join("\\t"));
 
-                // Supported Motion alpha: a 100 -> 70 fade authored through the Motion XML (the DOM
-                // percent does not interpolate) with the span-start color effect that adds the channel.
+                // Supported Motion alpha: a 100 -> 95 fade with non-linear (numeric-ease 50) handles,
+                // authored through the Motion XML (the DOM percent does not interpolate) with the
+                // span-start color effect that adds the channel. The curve path must be used here.
                 var alphaLayer = timeline.addNewLayer("smoke_tween_motion_alpha", "normal", true);
                 timeline.currentLayer = alphaLayer; timeline.currentFrame = 0;
                 if (!doc.library.addItemToDocument({x:60,y:375}, "tween_box")) throw new Error("Could not place alpha Motion target");
-                timeline.insertKeyframe(11);
-                timeline.createMotionObject(0,12);
-                timeline.currentFrame = 11;
+                timeline.insertKeyframe(10);
+                timeline.createMotionObject(0,11);
+                timeline.currentFrame = 0;
                 var alphaFrames = timeline.layers[alphaLayer].frames;
-                alphaFrames[11].elements[0].x = 260;
+                alphaFrames[10].elements[0].x = 260;
                 alphaFrames[0].elements[0].colorMode = "alpha";
+                alphaFrames[0].elements[0].colorAlphaPercent = 100;
                 timeline.setSelectedFrames(0,1);
                 var alphaXml = String(alphaFrames[0].getMotionObjectXML());
                 var alphaChannel = new RegExp('(<Property[^>]*id="Alpha_Amount"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
                 var alphaMatch = alphaChannel.exec(alphaXml);
                 if (!alphaMatch) throw new Error("Alpha_Amount property missing after the color effect");
                 var alphaTimeScale = Number((alphaXml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
-                var alphaSpan = 11 * (alphaTimeScale / (doc.frameRate || 24));
+                var alphaSpan = 10 * (alphaTimeScale / (doc.frameRate || 24));
+                // A three-key dip (100 -> 95 -> 100) with non-linear handles: the terminal pose stays
+                // at the default 100, so Animate's last still compares the curve rather than a pose.
                 alphaXml = alphaXml.slice(0, alphaMatch.index) + alphaMatch[1] +
-                    '<Keyframe anchor="0,100" next="' + alphaSpan * 0.25 + ',92.5" previous="0,100" roving="0" timevalue="0"/>' +
-                    '<Keyframe anchor="0,70" next="0,70" previous="' + -alphaSpan * 0.25 + ',77.5" roving="0" timevalue="' + alphaSpan + '"/>' +
+                    '<Keyframe anchor="0,100" next="' + alphaSpan * 0.1 + ',98.335" previous="0,100" roving="0" timevalue="0"/>' +
+                    '<Keyframe anchor="0,95" next="' + alphaSpan * 0.1 + ',96.665" previous="' + -alphaSpan * 0.1 + ',96.665" roving="0" timevalue="' + alphaSpan / 2 + '"/>' +
+                    '<Keyframe anchor="0,100" next="0,100" previous="' + -alphaSpan * 0.1 + ',98.335" roving="0" timevalue="' + alphaSpan + '"/>' +
                     alphaMatch[3] + alphaXml.slice(alphaMatch.index + alphaMatch[0].length);
                 timeline.setSelectedFrames(0,1);
                 alphaFrames[0].setMotionObjectXML(alphaXml);
+                alphaFrames = timeline.layers[alphaLayer].frames;
                 rows.push(["tween","smoke_tween_motion_alpha",alphaFrames[0].tweenType,alphaFrames[0].duration,alphaFrames[5].tweenType,alphaFrames[5].startFrame,"","",alphaFrames[10].tweenType].join("\\t"));
             }
             timeline.currentFrame = 0;

@@ -187,7 +187,7 @@ export function assertTweenComparison(records, regions, clippedRotation) {
             `${layer} frame ${frame} scale differs by ${record.scaleError}`,
         );
         assert.ok(
-            record.alphaError <= TWEEN_ALPHA_TOLERANCE,
+            record.alphaError <= (region.alphaTolerance ?? TWEEN_ALPHA_TOLERANCE),
             `${layer} frame ${frame} opacity differs by ${record.alphaError}`,
         );
         // A rotated shape taller than its band is clipped by the band, so its moment axis measures
@@ -482,6 +482,23 @@ export function assertCompactPath(animation, compactRegion) {
     assert.equal(compactPath[0].o.y, 1 / 6, "intermediate Classic ease is exported");
 }
 
+/** Asserts one band's exported layer opacity is a Bézier curve rather than per-frame hold keys.
+ * @param animation Lottie JSON document.
+ * @param region Fixture region flagged `alphaCurve`.
+ */
+export function assertAlphaCurve(animation, region) {
+    // A Motion target exports as a flattened shape layer named after its contour, not the Animate
+    // layer, so the animated opacity property identifies it.
+    const layer = animation.layers.find(({ ks }) => ks?.o?.a === 1);
+    assert.ok(layer, `${region.layer} exports an animated layer opacity`);
+    const keys = layer.ks.o.k;
+    assert.ok(
+        keys.some(({ o, i }) => o && i),
+        `${region.layer} opacity keeps Bézier handles (the curve path, not the hold-key bake)`,
+    );
+    assert.ok(keys.length < TWEEN_FRAME_COUNT, `${region.layer} opacity does not keep one key per frame`);
+}
+
 /** Renders the exported tween animation and compares each frame with Animate's own PNG within ticket tolerance.
  * @param animation Lottie JSON document.
  * @param playerBytes Pinned local lottie-web bundle.
@@ -656,6 +673,10 @@ export async function runTweenComparison({
         await appendFile(logPath, `${JSON.stringify({ event: "tween-size-layers", pairs })}\n`);
     }
     assertGroupRotations(tweenAnimation, fixture.groupRotations);
+    const alphaCurveRegion = fixture.regions.find(({ alphaCurve }) => alphaCurve);
+    if (alphaCurveRegion) {
+        assertAlphaCurve(tweenAnimation, alphaCurveRegion);
+    }
     const compactRegion = fixture.regions.find(({ compactPath }) => compactPath);
     if (compactRegion) {
         assertCompactPath(tweenAnimation, compactRegion);

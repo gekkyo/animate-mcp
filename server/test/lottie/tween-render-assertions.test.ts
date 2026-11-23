@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WIDTH } from "../../verification/smoke/lib/lottie-fixtures.mjs";
 import {
+    assertAlphaCurve,
     assertCompactPath,
     assertGroupRotations,
     assertTweenComparison,
@@ -245,6 +246,55 @@ test("a sliver frame asserts presence and area agreement instead of scale", () =
             ),
         /scale differs/,
     );
+});
+
+test("the alpha curve guard rejects a per-frame hold-key bake", () => {
+    const curve = {
+        layers: [
+            {
+                ks: {
+                    o: {
+                        a: 1,
+                        k: [
+                            { t: 0, s: [100], e: [70], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+                            { t: 10, s: [70] },
+                        ],
+                    },
+                },
+            },
+        ],
+    };
+    assertAlphaCurve(curve, region({ alphaCurve: true }));
+    const bake = {
+        layers: [
+            {
+                ks: {
+                    o: {
+                        a: 1,
+                        k: Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => ({
+                            t: frame,
+                            s: [100 - frame],
+                            h: 1,
+                        })),
+                    },
+                },
+            },
+        ],
+    };
+    assert.throws(() => assertAlphaCurve(bake, region({ alphaCurve: true })), /Bézier handles/);
+    assert.throws(() => assertAlphaCurve({ layers: [] }, region({ alphaCurve: true })), /animated layer opacity/);
+});
+
+test("an alpha tolerance override accepts a known Animate alpha offset", () => {
+    const animate = ink({ area: 400, maxInk: 0.5 });
+    const lottie = ink({ area: 412, maxInk: 0.515 });
+    const strict = region({ checkRotation: false, minRotationChecks: 0 });
+    assert.throws(
+        () => assertTweenComparison([buildTweenRecord(0, strict, animate, lottie)], [strict], false),
+        /opacity differs by 0.015/,
+    );
+    const tolerant = region({ checkRotation: false, minRotationChecks: 0, alphaTolerance: 0.02 });
+    assertTweenComparison([buildTweenRecord(0, tolerant, animate, lottie)], [tolerant], false);
 });
 
 test("rotation checked on fewer frames than minRotationChecks fails", () => {

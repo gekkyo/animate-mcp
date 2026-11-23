@@ -26,6 +26,10 @@ export type TweenRegion = {
     /** Zero-based frames outside the instance's exposure, where neither render shows it. */
     absentFrames?: number[];
     checkRotation?: boolean;
+    /** Opacity tolerance override for a band whose Animate render is known to offset (Motion alpha). */
+    alphaTolerance?: number;
+    /** The band's layer opacity must export as a Bézier curve, not per-frame hold keys. */
+    alphaCurve?: boolean;
     minRotationChecks?: number;
     compactPath?: boolean;
     diagnosticFrames?: number[];
