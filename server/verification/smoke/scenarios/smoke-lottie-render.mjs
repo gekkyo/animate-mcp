@@ -553,7 +553,7 @@ try {
     const playbackRows = symbolReadback.split("\n").map((line) => line.split("\t"));
     for (let frame = 0; frame < FRAME_COUNT; frame++) {
         const readback = playbackRows.find((row) => row[0] === "smoke_color_effect" && Number(row[1]) === frame);
-        assert.equal(readback?.[4], "alpha", `Animate colorMode at parent frame ${frame}`);
+        assert.equal(readback?.[4], "advanced", `Animate colorMode at parent frame ${frame}`);
         assert.equal(readback?.[5], "0", `Animate alpha amount at parent frame ${frame}`);
         const matrixReadback = playbackRows.find(
             (row) => row[0] === "smoke_matrix_degenerate" && Number(row[1]) === frame,

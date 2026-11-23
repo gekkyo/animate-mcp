@@ -25,7 +25,7 @@ export const TWEEN_FIXTURES = {
     // Core coverage: stage rotation, eased and compact Classic spans, a nested Graphic, a Shape tween, a supported Motion span and an alpha-unsupported Motion span.
     // Its boxes fit their bands, so rotation is checked on every frame.
     "classic-mix": {
-        stageHeight: 470,
+        stageHeight: 560,
         specs: [
             {
                 layer: "smoke_tween_rotate",
@@ -63,6 +63,25 @@ export const TWEEN_FIXTURES = {
                 scale: 1.5,
                 ease: 0,
             },
+            // Static instance alpha and a parent x child pair (50 x 50 = 25 % effective).
+            {
+                layer: "smoke_alpha_static",
+                item: "tween_box",
+                x: 60,
+                y: 435,
+                static: true,
+                alpha: 50,
+            },
+            {
+                layer: "smoke_alpha_nested",
+                item: "tween_alpha_inner",
+                container: "tween_alpha_outer",
+                containerAlpha: 50,
+                x: 60,
+                y: 505,
+                static: true,
+                alpha: 50,
+            },
         ],
         regions: [
             {
@@ -98,7 +117,9 @@ export const TWEEN_FIXTURES = {
                 top: 340,
                 bottom: 405,
                 type: "motion object",
-                reason: "motion-not-supported",
+                // Alpha is a supported Motion channel; the DOM percent stays stale, so the sampler
+                // evaluates Alpha_Amount from the XML.
+                reason: "motion",
                 readback: {
                     startType: "motion object",
                     duration: 11,
@@ -106,6 +127,22 @@ export const TWEEN_FIXTURES = {
                     middleStart: 0,
                     endType: "motion object",
                 },
+            },
+            {
+                layer: "smoke_alpha_static",
+                top: 405,
+                bottom: 470,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
+            },
+            {
+                layer: "smoke_alpha_nested",
+                top: 470,
+                bottom: 545,
+                type: "motion",
+                reason: "group",
+                readback: { startType: "none" },
             },
             // The compact Classic ease path is exported as two keys inside this band.
             { layer: "smoke_tween_plain", top: 265, bottom: 340, type: "motion", reason: "bezier", compactPath: true },
@@ -1691,6 +1728,8 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         tween_box_pair: { layers: [[[0, 0, 40, 20]], [[50, 0, 90, 20]]] },
         // The compact ease fixture's own symbol, so its target has exactly one placement.
         tween_box_plain: { layers: [[[0, 0, 40, 20]]] },
+        // A one-frame inner box for the nested instance-alpha bands.
+        tween_alpha_inner: { layers: [[[0, 0, 40, 20]]] },
         // Blank local frame 0 then the box through the last exported frame, so the authoring preview
         // never wraps the Graphic (it blanks a looped Graphic after its first pass).
         tween_empty_first: { layers: [[[0, 0, 40, 20]]], frames: 11, blankFirstFrames: 1 },
@@ -1745,8 +1784,10 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                     }
                     var colorElement = colorFrameData.elements[0];
                     if (!colorElement) throw new Error("Color-effect frame " + colorFrame + " has no element");
-                    colorElement.colorMode = "alpha";
-                    colorElement.colorAlphaPercent = 50;
+                    // A red-channel advanced effect stays unsupported (an alpha-only advanced
+                    // effect can normalize to colorMode "alpha", which the exporter now supports).
+                    colorElement.colorMode = "advanced";
+                    colorElement.colorRedPercent = 80;
                 }
 `
         : "";
@@ -1756,6 +1797,17 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                     if (!hasLibraryItem(spec.container) && !doc.library.addNewItem("graphic", spec.container)) throw new Error("Could not create " + spec.container);
                     doc.library.editItem(spec.container);
                     if (!doc.library.addItemToDocument({x: 0, y: 0}, specItem)) throw new Error("Could not place " + specItem + " in " + spec.container);
+                    if (spec.containerAlpha !== undefined) {
+                        var containerElement = doc.getTimeline().layers[0].frames[0].elements[0];
+                        doc.selectNone();
+                        containerElement.selected = true;
+                        doc.setInstanceAlpha(spec.containerAlpha);
+                        doc.selectNone();
+                        if (containerElement.colorMode !== "alpha" ||
+                            Math.abs(Number(containerElement.colorAlphaPercent) - spec.containerAlpha) > 0.001) {
+                            throw new Error(spec.container + " inner alpha readback differs");
+                        }
+                    }
                     doc.exitEditMode();
                     timeline = doc.getTimeline();
                     specItem = spec.container;
@@ -1924,6 +1976,20 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                     timeline.currentFrame = 0;
                 }
                 if (!doc.library.addItemToDocument({x: spec.x, y: spec.y}, specItem)) throw new Error("Could not place " + specItem);
+                if (spec.alpha !== undefined) {
+                    // The inspector path ("alpha" colorMode) is what the exporter supports; a direct
+                    // colorAlphaPercent write reads "advanced", which stays a color-effect.
+                    var alphaElement = timeline.layers[index].frames[startFrame].elements[0];
+                    doc.selectNone();
+                    alphaElement.selected = true;
+                    doc.setInstanceAlpha(spec.alpha);
+                    doc.selectNone();
+                    if (alphaElement.colorMode !== "alpha" ||
+                        Math.abs(Number(alphaElement.colorAlphaPercent) - spec.alpha) > 0.001) {
+                        throw new Error(spec.layer + " alpha readback differs: " + alphaElement.colorMode + " " +
+                            alphaElement.colorAlphaPercent);
+                    }
+                }
                 // Hold a late static layer's content through the exported range.
                 if (startFrame > 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1} - startFrame, false, startFrame);
                 if (spec.startRotation !== undefined) timeline.layers[index].frames[startFrame].elements[0].rotation = spec.startRotation;
@@ -2048,7 +2114,8 @@ ${colorCode}                if (!spec.noReadback) {
                 mf[0].setMotionObjectXML(motionXml);
                 rows.push(["tween","smoke_tween_motion",mf[0].tweenType,mf[0].duration,mf[5].tweenType,mf[5].startFrame,"","",mf[10].tweenType].join("\\t"));
 
-                // Negative region: an alpha channel keeps this Motion span outside the supported set.
+                // Supported Motion alpha: a 100 -> 70 fade authored through the Motion XML (the DOM
+                // percent does not interpolate) with the span-start color effect that adds the channel.
                 var alphaLayer = timeline.addNewLayer("smoke_tween_motion_alpha", "normal", true);
                 timeline.currentLayer = alphaLayer; timeline.currentFrame = 0;
                 if (!doc.library.addItemToDocument({x:60,y:375}, "tween_box")) throw new Error("Could not place alpha Motion target");
@@ -2057,16 +2124,17 @@ ${colorCode}                if (!spec.noReadback) {
                 timeline.currentFrame = 11;
                 var alphaFrames = timeline.layers[alphaLayer].frames;
                 alphaFrames[11].elements[0].x = 260;
-                // Animate only emits Alpha_Amount after an instance color effect exists; a percent write
-                // does not reach the channel, so author the channel's keyframe through the Motion XML.
                 alphaFrames[0].elements[0].colorMode = "alpha";
                 timeline.setSelectedFrames(0,1);
                 var alphaXml = String(alphaFrames[0].getMotionObjectXML());
                 var alphaChannel = new RegExp('(<Property[^>]*id="Alpha_Amount"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
                 var alphaMatch = alphaChannel.exec(alphaXml);
                 if (!alphaMatch) throw new Error("Alpha_Amount property missing after the color effect");
+                var alphaTimeScale = Number((alphaXml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
+                var alphaSpan = 11 * (alphaTimeScale / (doc.frameRate || 24));
                 alphaXml = alphaXml.slice(0, alphaMatch.index) + alphaMatch[1] +
-                    '<Keyframe anchor="0,50" next="0,50" previous="0,50" roving="0" timevalue="0"/>' +
+                    '<Keyframe anchor="0,100" next="' + alphaSpan * 0.25 + ',92.5" previous="0,100" roving="0" timevalue="0"/>' +
+                    '<Keyframe anchor="0,70" next="0,70" previous="' + -alphaSpan * 0.25 + ',77.5" roving="0" timevalue="' + alphaSpan + '"/>' +
                     alphaMatch[3] + alphaXml.slice(alphaMatch.index + alphaMatch[0].length);
                 timeline.setSelectedFrames(0,1);
                 alphaFrames[0].setMotionObjectXML(alphaXml);

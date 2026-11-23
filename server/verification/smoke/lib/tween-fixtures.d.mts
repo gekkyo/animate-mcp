@@ -75,6 +75,10 @@ export type TweenFixture = {
         endFrame?: number;
         /** Places a held layer with no tween; its readback row is skipped. */
         static?: boolean;
+        /** Instance alpha percent applied to the placed element (colorMode "alpha"). */
+        alpha?: number;
+        /** Instance alpha percent applied to the item placed inside `container`. */
+        containerAlpha?: number;
         /** Skips this spec's readback row without creating a tween. */
         noReadback?: boolean;
         /** Zero-based held frames that receive an alpha color effect. */

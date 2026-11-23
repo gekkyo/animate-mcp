@@ -154,7 +154,7 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
         // Keep MovieClip off-canvas: Animate's editor PNG may hold frame 1 while Lottie plays it.
         place("lottie_movie", "smoke_movieclip", -500, 240);
         place("lottie_single", "smoke_matrix", 300, 300, "single frame", 0, null, 30);
-        place("lottie_loop", "smoke_color_effect", -500, -500, null, undefined, "alpha");
+        place("lottie_loop", "smoke_color_effect", -500, -500, null, undefined, "advanced");
         place("lottie_stroke", "smoke_inner_stroke", -500, -500);
         place("lottie_curve", "smoke_inner_curve", -500, -500);
         place("lottie_text", "smoke_inner_text", -500, -500);
