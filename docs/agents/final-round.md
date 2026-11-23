@@ -1,0 +1,21 @@
+# Final round
+
+Read this before closing a ticket or starting the final round.
+
+## Before the final round
+
+1. After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list. Only an unprobed edge inside the ticket's scope is `unverified:`; an edge the spec excludes is "out of scope", never `unverified:`. When a probe or a review fix disproves a ticket or spec acceptance item, rewrite that item in the same turn.
+2. Review `git diff HEAD` once with both `code-review` and `ponytail-review` and fix every finding, so review fixes never force a second live smoke. A code fix made while probing in real Animate is part of that diff: review it too.
+3. Grep `docs/`, `docs/adr/`, `CHANGELOG.md`, `CODING_STANDARDS.md` and the tests for any claim the change altered and rewrite each hit in the same turn. `docs/` paragraphs are single very long lines: grep with `-o` or a narrow pattern.
+
+## The round (once, not per lane)
+
+1. Run the full `npm test`, `smoke:replay` and the live smoke (`SMOKE_TESTS.md`) with the Shell tool's `background: true`; read the `ℹ tests|pass|fail|skipped` line or the run's `summary.json` once, after the completion notification.
+2. `smoke:replay` takes a recorded run: `npm run smoke:replay -- verification-runs/<run>` (the script adds `--strict`). Replays of runs recorded before the change fail by design; only a new live run closes them.
+3. If JSFL or `convert` changes after the round, rerun `smoke:replay` and the live smoke; earlier run evidence is stale. Test-only or docs-only changes keep it valid.
+
+## After the round passes
+
+1. Run `grep -rn "unverified:" server docs` and resolve every hit the run now covers (a fixture comment waiting for "its first live run" is the usual leftover).
+2. Tick the ticket's checkboxes in `.scratch/<feature>/issues/` and record the run directory there.
+3. Ask the user before committing.
