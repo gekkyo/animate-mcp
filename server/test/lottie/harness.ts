@@ -34,6 +34,7 @@ type TweenSpanFixture = {
     motionTweenRotate?: string;
     motionTweenRotateTimes?: number;
     libraryItem?: string;
+    endLibraryItem?: string;
     symbolType?: string;
 };
 
@@ -79,6 +80,8 @@ type TweenSpanFixture = {
  * @param options.tweenSpan.motionTweenRotate Animate Classic rotation mode.
  * @param options.tweenSpan.motionTweenRotateTimes Animate Classic rotation turn count.
  * @param options.tweenSpan.libraryItem Library item name for this span's stage element.
+ * @param options.tweenSpan.endLibraryItem Library item name for the span's terminal keyframe, when
+ *   the fixture swaps the item at the end.
  * @param options.tweenSpan.symbolType Instance behavior (`symbolType`) for this span's stage element.
  * @param options.tweenSpans Several spans over the same stage layers; defaults to `[tweenSpan]`.
  * @param options.stageMatrices Per-frame element matrices for non-span frames on the first
@@ -616,6 +619,7 @@ export async function runExportLottieJsfl(options: {
         const spanLayer = span.layer ?? 0;
         const instance = symbolInstances[spanLayer];
         const spanItem = span.libraryItem ? symbolTimelines.get(span.libraryItem) : undefined;
+        const endItem = span.endLibraryItem ? symbolTimelines.get(span.endLibraryItem) : undefined;
         if (span.libraryItem && !spanItem) {
             throw new Error(`fixture span names an unknown library item: ${span.libraryItem}`);
         }
@@ -626,6 +630,7 @@ export async function runExportLottieJsfl(options: {
         }
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
             const inSpan = frameIndex < span.end || span.motionObject;
+            const spanFrameItem = frameIndex === span.end && endItem ? endItem : spanItem;
             layers[spanLayer].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
                 duration: inSpan ? span.end - span.start + Number(Boolean(span.motionObject)) : 1,
@@ -637,7 +642,7 @@ export async function runExportLottieJsfl(options: {
                 elements: [
                     {
                         ...instance,
-                        ...(spanItem ? { libraryItem: spanItem } : {}),
+                        ...(spanFrameItem ? { libraryItem: spanFrameItem } : {}),
                         ...(span.symbolType ? { symbolType: span.symbolType } : {}),
                         matrix: span.matrices[inSpan ? 0 : span.end - span.start],
                         colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,

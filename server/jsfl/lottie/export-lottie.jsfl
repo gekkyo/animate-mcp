@@ -239,9 +239,15 @@
         for (var valueIndex = 0; valueIndex < values.length; valueIndex++) {
             if (!isFinite(values[valueIndex])) return false;
         }
-        if (Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) <= 0.0001) return false;
-        var magnitude = Math.max(1, Math.abs(matrix.a), Math.abs(matrix.b), Math.abs(matrix.c), Math.abs(matrix.d));
-        return Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) <= 0.000001 * magnitude * magnitude;
+        var determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+        if (Math.abs(determinant) <= 0.0001) return false;
+        // The shear measure is the correlation of the two axis vectors, relative to their lengths
+        // (|a*c+b*d| / (sx*sy)). Animate rounds matrix members to ~4 decimals, so a rotated, uniformly
+        // scaled instance showed this ratio up to ~6e-5/1.3^2 (~4e-5); 1e-4 is the same bound
+        // groupTransform uses, while a real 1-degree shear stays around 0.017.
+        var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
+        var scaleY = Math.abs(determinant) / scaleX;
+        return Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) <= 0.0001 * scaleX * scaleY;
     }
     /**
      * Compares two instance rows so one static pose can become one instance row.
@@ -1205,6 +1211,7 @@
         for (var groupIndex = 0; groupIndex < groupSpans.length; groupIndex++) {
             // commitGroupSpans recorded this slot at readFrame and extraction did not cancel the group.
             var group = groupSpans[groupIndex], groupSlot = slots[bakeKey(scopeKey, group.layer, group.readFrame)];
+            // A degenerate span (start == end) is a hold key: first and last carry the same pose.
             var a = group.first, b = group.last;
             output.push("G|" + group.start + "|" + group.end + "|" + groupSlot + "|" + group.ease + "|" +
                 [group.anchorX, group.anchorY, a.worldX, a.worldY, a.rotation, a.sx, a.sy,

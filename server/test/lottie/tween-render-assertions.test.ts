@@ -546,6 +546,8 @@ test("group fallback fixtures assert exact reasons, content and readback", () =>
 });
 
 test("group hold fixtures keep content while color effects omit only their exposure", () => {
+    // CODING_STANDARDS §25: the authored within-tolerance band adds coverage rather than relaxing
+    // an assertion; a filtered replay is not evidence and strict replay fails on its skips.
     const fixture = TWEEN_FIXTURES["group-holds"];
     assert.equal(fixture.regions.length, fixture.specs.length, "every hold layer states a readback row");
     assert.ok(
@@ -558,6 +560,14 @@ test("group hold fixtures keep content while color effects omit only their expos
             ["smoke_hold_lead", [0, 1, 2]],
             ["smoke_hold_gap", [5, 6]],
             ["smoke_hold_tail", [10]],
+            ["smoke_hold_off_lead", undefined],
+            ["smoke_hold_off_gap", undefined],
+            ["smoke_hold_off_tail", undefined],
+            ["smoke_hold_one_gap", undefined],
+            ["smoke_hold_equal", undefined],
+            ["smoke_hold_within", undefined],
+            ["smoke_hold_g_multiframe", undefined],
+            ["smoke_hold_mc_multiframe", undefined],
         ],
     );
     const diagnostics = synthesizedDiagnostics(fixture);

@@ -1423,7 +1423,7 @@ test("production export_lottie JSFL bakes the complete instance affine matrix in
         symbols: [
             {
                 name: "Affine",
-                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3, d: 693 / 1000, tx: 74.85, ty: 53.35 },
             },
         ],
     });
@@ -1437,10 +1437,10 @@ test("production export_lottie JSFL bakes the complete instance affine matrix in
             .split(";")
             .map((point) => point.split(",").map(Number)),
         [
-            [79.88, 74.648],
-            [157.736, 119.27600000000001],
-            [133.898, 160.856],
-            [56.041999999999994, 116.22800000000001],
+            [81.826, 74.648],
+            [159.68200000000002, 119.27600000000001],
+            [141.68200000000002, 160.856],
+            [63.82599999999999, 116.22800000000001],
         ],
     );
 });
@@ -1450,7 +1450,7 @@ test("production export_lottie JSFL transforms symbol quadratic controls with th
         symbols: [
             {
                 name: "CurvedAffine",
-                matrix: { a: 1.2976, b: 0.7438, c: -0.3973, d: 693 / 1000, tx: 74.85, ty: 53.35 },
+                matrix: { a: 1.2976, b: 0.7438, c: -0.3, d: 693 / 1000, tx: 74.85, ty: 53.35 },
                 edgeOverrides: [{ isLine: 0, control: [20, 30] }],
             },
         ],
@@ -1460,7 +1460,7 @@ test("production export_lottie JSFL transforms symbol quadratic controls with th
         .split("\n")
         .find((line) => line.startsWith("S|"));
     const transformedPoint = shapeRow?.split("|")[6].split(";")[0].split(",").map(Number);
-    assert.deepEqual(transformedPoint, [79.88, 74.648, 88.883, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
+    assert.deepEqual(transformedPoint, [81.826, 74.648, 91.80199999999999, 0.7438 * 20 + (693 / 1000) * 30 + 53.35]);
 });
 
 test("production export_lottie JSFL keeps rotated parent and scaled child matrices on instance rows", async () => {

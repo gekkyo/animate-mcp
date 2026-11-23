@@ -552,6 +552,119 @@ test("convert holds a gap pose until the next span's key", () => {
     assert.deepEqual(sampleTransform(transform.p.k, 6), [40, 0]);
 });
 
+test("convert writes an explicit off-pose hold key between spans", () => {
+    const result = spanAnimation([
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+        // A degenerate G row: one pose held on frame 3, 40 px and 15 deg away from either span.
+        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+        "G|4|6|0|0|0|0|100|0|30|1|1|130|0|60|1|1",
+    ]);
+    const transform = groupedTransformKeys(result);
+    assert.deepEqual(
+        transform.position.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [0, 0], e: [10, 0] },
+            { t: 2, s: [10, 0], h: 1 },
+            { t: 3, s: [40, 0], h: 1 },
+            { t: 4, s: [100, 0], e: [130, 0] },
+            { t: 6, s: [130, 0] },
+        ],
+    );
+    assert.deepEqual(
+        transform.rotation.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [0], e: [0] },
+            { t: 2, s: [0], h: 1 },
+            { t: 3, s: [15], h: 1 },
+            { t: 4, s: [30], e: [60] },
+            { t: 6, s: [60] },
+        ],
+    );
+    // Frames 2 and 3 hold their own pose; the next span still ramps from its start key.
+    assert.deepEqual(sampleTransform(transform.position, 2), [10, 0]);
+    assert.deepEqual(sampleTransform(transform.position, 3), [40, 0]);
+    assert.deepEqual(sampleTransform(transform.position, 5), [115, 0]);
+});
+
+test("convert writes a tail hold key after the last span", () => {
+    const result = spanAnimation([
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+    ]);
+    const transform = groupedTransformKeys(result);
+    assert.deepEqual(
+        transform.position.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [0, 0], e: [10, 0] },
+            { t: 2, s: [10, 0], h: 1 },
+            { t: 3, s: [40, 0] },
+        ],
+    );
+    assert.deepEqual(
+        transform.rotation.map(({ t, s, e, h }) => ({ t, s, ...(e ? { e } : {}), ...(h ? { h } : {}) })),
+        [
+            { t: 0, s: [0], e: [0] },
+            { t: 2, s: [0], h: 1 },
+            { t: 3, s: [15] },
+        ],
+    );
+    // The span end key holds until the tail key, and the tail key holds through the range end.
+    assert.deepEqual(sampleTransform(transform.position, 2), [10, 0]);
+    assert.deepEqual(sampleTransform(transform.position, 3), [40, 0]);
+    assert.deepEqual(sampleTransform(transform.position, 9), [40, 0]);
+});
+
+test("convert rejects malformed hold rows", () => {
+    // A hold row carries one pose, so its two endpoints must agree.
+    assert.throws(
+        () =>
+            spanAnimation([
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40.1|0|15|1.3|1.3",
+            ]),
+        /hold span with different endpoint poses/,
+    );
+    // A hold cannot hide inside a real span.
+    assert.throws(
+        () =>
+            spanAnimation([
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+                "G|0|6|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+            ]),
+        /hold span inside a tween span/,
+    );
+    // A hold cannot share a span endpoint either.
+    for (const hold of [
+        "G|0|0|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+        "G|2|2|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+    ]) {
+        assert.throws(
+            () =>
+                spanAnimation([
+                    "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+                    "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+                    hold,
+                ]),
+            /hold span inside a tween span/,
+        );
+    }
+    // One hold key per frame.
+    assert.throws(
+        () =>
+            spanAnimation([
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+            ]),
+        /duplicate hold spans/,
+    );
+});
+
 test("convert pads changing path vertex counts and preserves hold keys", () => {
     const rows = [
         "S|0|0|Layer|16711680|1|0,0,0,0;1,0,1,0;1,1,1,1;0,1,0,1",
@@ -1092,6 +1205,30 @@ test("convert composes parent and child viewport offsets in a nested definition"
     assert.equal(inner.h, 407);
     // The root instance compensates only the outer definition's offset.
     assert.deepEqual(result.animation.layers[0].ks.a.k, [10, 5, 0]);
+});
+
+test("convert accepts Animate's rounded rotation matrices and rejects real shear", () => {
+    // A real Animate rotation at scale ~1.3 reads back with cross-term rounding whose relative
+    // magnitude is ~7.7e-6: above the old 1e-6 bound, below the unified 1e-4 bound.
+    const rounded = animation([
+        "I|0|sym|Sym|loop|0|0|3|0.3311004638671875|1.254852294921875|-1.2558746337890625|0.33135986328125|50|100",
+        "A|sym|Sym|1|0|0",
+        "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+    ]);
+    assert.equal(
+        rounded.animation.layers[0].ks.r.k,
+        (Math.atan2(1.254852294921875, 0.3311004638671875) * 180) / Math.PI,
+    );
+    // Non-isotropic scale with a ~1-degree shear: the relative shear (1.7e-2) stays above 1e-4.
+    assert.throws(
+        () =>
+            animation([
+                "I|0|sym|Sym|loop|0|0|3|100|0|0.0001745|0.01|50|100",
+                "A|sym|Sym|1|0|0",
+                "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+            ]),
+        /sheared Lottie symbol matrix/,
+    );
 });
 
 test("convert surfaces symbol diagnostics in their symbol-local frames", () => {

@@ -289,6 +289,9 @@ function parseGroupSpanRow(
     const shape = Number(rawShape);
     const amount = Number(rawEase);
     const transform = transformText.map(Number);
+    // A degenerate row (terminal === start) is an explicit hold key at that frame. A span itself
+    // still needs at least two frames.
+    const isHold = terminal === frame;
     if (
         fields.length !== 17 ||
         !rawEnd ||
@@ -296,7 +299,7 @@ function parseGroupSpanRow(
         !rawEase ||
         !fields[1] ||
         !Number.isInteger(terminal) ||
-        terminal <= frame + 1 ||
+        (!isHold && terminal <= frame + 1) ||
         terminal >= timelineEnd ||
         !Number.isInteger(shape) ||
         shape < 0 ||

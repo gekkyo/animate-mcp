@@ -239,16 +239,10 @@ function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: num
     // A layer transform has no shear channel; the JSFL only references similarity matrices.
     const scaleY = determinant / scaleX;
     const radians = Math.atan2(matrix.b, matrix.a);
-    const cos = Math.cos(radians);
-    const sin = Math.sin(radians);
-    const tolerance =
-        1e-6 * Math.max(1, Math.abs(matrix.a), Math.abs(matrix.b), Math.abs(matrix.c), Math.abs(matrix.d));
-    if (
-        Math.abs(matrix.a - scaleX * cos) > tolerance ||
-        Math.abs(matrix.b - scaleX * sin) > tolerance ||
-        Math.abs(matrix.c + scaleY * sin) > tolerance ||
-        Math.abs(matrix.d - scaleY * cos) > tolerance
-    ) {
+    // The shear measure is the correlation of the two axis vectors, relative to their lengths;
+    // 1e-4 matches the JSFL's groupTransform bound. Animate's ~4-decimal matrix rounding gives
+    // ~4e-5 for a rotated scale-1.3 instance, while a real 1-degree shear is ~0.017.
+    if (Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 1e-4 * scaleX * Math.abs(scaleY)) {
         throw new Error("Animate returned a sheared Lottie symbol matrix.");
     }
     return {
@@ -379,6 +373,40 @@ function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimate
             throw new Error(`Animate returned group spans with different pivots for Lottie slot ${label}.`);
         }
     }
+    /**
+     * Returns the allowed scale difference for one endpoint scale.
+     * @param value Scale ratio at the shared frame.
+     * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
+     */
+    const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
+    // A degenerate G row (start === end) is an explicit hold key: it carries one pose and no
+    // segment. It must not sit inside another span or duplicate another hold.
+    const holds = groupSpans.filter((span) => span.start === span.end);
+    for (const hold of holds) {
+        const { startTransform: start, endTransform: end } = hold;
+        // The JSFL writes one pose into both endpoint fields, so a valid row is exactly equal; a
+        // tolerance would let a malformed row pick one of two different poses silently.
+        const samePose =
+            start.x === end.x &&
+            start.y === end.y &&
+            start.scaleX === end.scaleX &&
+            start.scaleY === end.scaleY &&
+            start.rotation === end.rotation;
+        if (!samePose) {
+            throw new Error(`Animate returned a hold span with different endpoint poses for Lottie slot ${label}.`);
+        }
+        if (
+            groupSpans.some(
+                (span) =>
+                    span !== hold && span.start !== span.end && span.start <= hold.start && hold.start <= span.end,
+            )
+        ) {
+            throw new Error(`Animate returned a hold span inside a tween span for Lottie slot ${label}.`);
+        }
+        if (holds.filter((other) => other.start === hold.start).length > 1) {
+            throw new Error(`Animate returned duplicate hold spans for Lottie slot ${label}.`);
+        }
+    }
     // Unwrap once per span in frame order: each span continues the previous span's rotation
     // rather than jumping to the same pose 360 degrees away. An exact half-turn join has two
     // equally short representatives; both map to the same value here, and a whole turn shift
@@ -395,15 +423,11 @@ function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimate
         previousRotation = start + total;
         rotationBounds.push({ from: [start], to: [start + total] });
     }
-    /**
-     * Returns the allowed scale difference for one endpoint scale.
-     * @param value Scale ratio at the shared frame.
-     * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
-     */
-    const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
     for (let index = 1; index < groupSpans.length; index++) {
         const previous = groupSpans[index - 1];
         const next = groupSpans[index];
+        // A hold cannot share a span endpoint or another hold's frame (validated above), so only
+        // two real spans can meet at a shared key here.
         if (previous.end !== next.start) {
             continue;
         }
@@ -431,7 +455,7 @@ function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimate
     /**
      * Builds one transform property's keys across every G span of the slot.
      * Adjacent spans share their endpoint key; a gap holds the previous pose until the next
-     * span's key. The JSFL rejected layers whose pose does not hold outside their spans.
+     * span's key, and an explicit hold key replaces that default where the hold run's pose differs.
      * @param channel Endpoint values of one transform channel, by span and span index.
      * @returns Lottie keyframes.
      */
@@ -440,6 +464,16 @@ function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimate
         for (const [index, span] of groupSpans.entries()) {
             const { from, to } = channel(span, index);
             const previous = keys.at(-1);
+            if (span.start === span.end) {
+                // The hold key carries only a value; the segment before it holds until this frame.
+                // Holds cannot duplicate a frame (validated above), so a previous key at the same
+                // time would already have been rejected.
+                if (previous) {
+                    previous.h = 1;
+                }
+                keys.push({ t: span.start, s: from });
+                continue;
+            }
             if (previous && previous.e === undefined) {
                 if (previous.t === span.start) {
                     // Both spans key the same frame, so the layer has one pose there. The

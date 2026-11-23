@@ -301,8 +301,91 @@ test("Lottie VM emits one G row per adjacent span of one stage symbol", async ()
     ]);
 });
 
-test("Lottie VM keeps a layer baked when the pose does not hold between its spans", async () => {
+test("Lottie VM keeps a constant off-pose lead hold on the G path", async () => {
+    const frames = pivotFrames(11);
+    const parked = { ...frames[3], tx: frames[3].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+        stageMatrices: {
+            0: parked,
+            1: parked,
+            2: parked,
+            9: frames[8],
+            10: frames[8],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|3|8", "G|0|0"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+    // The explicit hold key carries the parked pose; the span's key pair stays unchanged.
+    const layer = convert(String(run.result)).animation.layers.find(({ nm }) => nm === "Move");
+    assert.ok(layer?.ks.p.a === 1);
+    const keys = (layer.ks.p as { k: { t: number; s: number[]; h?: number }[] }).k;
+    assert.deepEqual(
+        keys.map(({ t, h }) => ({ t, ...(h ? { h } : {}) })),
+        [{ t: 0, h: 1 }, { t: 3 }, { t: 8 }],
+    );
+    assert.ok(Math.abs(keys[0].s[0] - 110) <= 0.01, "the lead key carries the parked world x");
+    assert.ok(Math.abs(keys[1].s[0] - 70) <= 0.01, "the span key keeps the tween's start world x");
+});
+
+test("Lottie VM keeps a constant off-pose gap hold on the G path", async () => {
+    const frames = pivotFrames(10);
+    const parked = { ...frames[2], tx: frames[2].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 10,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: frames.slice(0, 3) },
+            { start: 5, end: 8, ease: 0, matrices: frames.slice(5, 9) },
+        ],
+        stageMatrices: { 3: parked, 4: parked, 9: frames[8] },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|0|2", "G|5|8", "G|3|3"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM keeps a constant off-pose tail hold on the G path", async () => {
+    const frames = pivotFrames(10);
+    const parked = { ...frames[6], tx: frames[6].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 10,
+        tweenSpans: [{ start: 2, end: 6, ease: 0, matrices: frames.slice(2, 7) }],
+        stageMatrices: {
+            0: frames[2],
+            1: frames[2],
+            7: parked,
+            8: parked,
+            9: parked,
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|2|6", "G|7|7"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM groups a one-frame off-pose gap hold", async () => {
     const frames = pivotFrames(7);
+    const parked = frames[3];
     const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 7,
@@ -310,15 +393,17 @@ test("Lottie VM keeps a layer baked when the pose does not hold between its span
             { start: 0, end: 2, ease: 0, matrices: frames.slice(0, 3) },
             { start: 4, end: 6, ease: 0, matrices: frames.slice(4) },
         ],
+        stageMatrices: { 3: parked },
     });
     assert.equal(run.error, undefined);
     const rows = String(run.result).split("\n");
-    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
-    for (const frame of [0, 1, 4, 5]) {
-        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|classic;group=hold:gap@4`), rows.join(";"));
-    }
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|0|2", "G|4|6", "G|3|3"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
 });
-
 test("Lottie VM merges adjacent non-rotating instance spans without a pivot fit", async () => {
     const run = await runGroupExport({
         symbols: [
@@ -576,6 +661,378 @@ test("Lottie VM bakes adjacent spans whose shared frame disagrees", async () => 
     assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
 });
 
+test("Lottie VM bakes a span whose terminal keyframe swaps its item", async () => {
+    // CODING_STANDARDS §9: a guard that refuses a terminal item swap gets its own test.
+    const frames = pivotFrames(7);
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }, { name: "Other", onStage: false }],
+        parentFrameCount: 7,
+        tweenSpan: { start: 0, end: 6, ease: 0, matrices: frames, endLibraryItem: "Other" },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        Array.from({ length: 6 }, (_, frame) => ({ frame, reason: "classic;group=item" })),
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM bakes a terminal item swap before a gap", async () => {
+    const frames = pivotFrames(11);
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }, { name: "Other", onStage: false }],
+        parentFrameCount: 11,
+        tweenSpans: [
+            { start: 0, end: 3, ease: 0, matrices: frames.slice(0, 4), endLibraryItem: "Other" },
+            { start: 5, end: 8, ease: 0, matrices: frames.slice(5, 9) },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        [
+            ...Array.from({ length: 3 }, (_, frame) => ({ frame, reason: "classic;group=item" })),
+            ...Array.from({ length: 3 }, (_, index) => ({
+                frame: index + 5,
+                reason: "classic;group=span-count:1/2",
+            })),
+        ],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM writes a hold key when a run drifts inside tolerance from its first frame", async () => {
+    // CODING_STANDARDS §8: the implicit-hold path leans on the whole run matching the span pose.
+    const frames = pivotFrames(11);
+    /**
+     * Shifts the span-start matrix along x.
+     * @param dx Horizontal offset.
+     * @returns Shifted matrix.
+     */
+    const shifted = (dx: number) => ({ ...frames[3], tx: frames[3].tx + dx });
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+        stageMatrices: { 0: shifted(0.3), 1: shifted(0.3), 2: shifted(0.7), 9: frames[8], 10: frames[8] },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|3|8", "G|0|0"],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("D|")), rows.join(";"));
+});
+
+test("Lottie VM pins a lead hold to the exported range start", async () => {
+    // CODING_STANDARDS §23: a range starting inside a hold pins the from-based hold key.
+    const frames = pivotFrames(11);
+    const parked = { ...frames[5], tx: frames[5].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", firstFrame: 2 }],
+        parentFrameCount: 11,
+        tweenSpan: { start: 5, end: 10, ease: 0, matrices: frames.slice(5, 11) },
+        startFrame: 4,
+        endFrame: 11,
+        stageMatrices: { 0: parked, 1: parked, 2: parked, 3: parked, 4: parked },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("G|3|3|")),
+        rows.join(";"),
+    );
+    const layer = convert(String(run.result)).animation.layers.find(({ nm }) => nm === "Move");
+    assert.ok(layer?.ks.p.a === 1);
+    const keys = (layer.ks.p as { k: { t: number; s: number[]; h?: number }[] }).k;
+    assert.deepEqual(
+        keys.map(({ t, h }) => ({ t, ...(h ? { h } : {}) })),
+        [{ t: 0, h: 1 }, { t: 2 }, { t: 7 }],
+        rows.join(";"),
+    );
+    assert.ok(Math.abs(keys[0].s[0] - 130) <= 0.01, "the hold key starts at the exported range start's pose");
+});
+
+test("Lottie VM pins a gap hold to the exported range start", async () => {
+    // CODING_STANDARDS §23: a range starting inside a hold pins the from-based hold key.
+    const frames = pivotFrames(12);
+    const parked = { ...frames[3], tx: frames[3].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", firstFrame: 2 }],
+        parentFrameCount: 12,
+        tweenSpans: [
+            { start: 0, end: 3, ease: 0, matrices: frames.slice(0, 4) },
+            { start: 8, end: 11, ease: 0, matrices: frames.slice(8, 12) },
+        ],
+        startFrame: 7,
+        endFrame: 12,
+        stageMatrices: { 4: parked, 5: parked, 6: parked, 7: parked },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("G|6|6|")),
+        rows.join(";"),
+    );
+    const layer = convert(String(run.result)).animation.layers.find(({ nm }) => nm === "Move");
+    assert.ok(layer?.ks.p.a === 1);
+    const keys = (layer.ks.p as { k: { t: number; s: number[]; h?: number }[] }).k;
+    assert.deepEqual(
+        keys.map(({ t, h }) => ({ t, ...(h ? { h } : {}) })),
+        [{ t: 0, h: 1 }, { t: 2 }, { t: 5 }],
+        rows.join(";"),
+    );
+});
+
+test("Lottie VM keeps shear decisions in parity across the three matrix checks", async () => {
+    // CODING_STANDARDS §26: the JSFL probes run through runGroupExport, so the same rows reach
+    // convert. §19: the matrices and their expected verdicts are the documented threshold cases.
+    const cases = [
+        {
+            name: "rounded rotation, scale 1",
+            matrix: { a: 0.8660254037844387, b: 0.5, c: -0.500034, d: 0.8660254037844387, tx: 0, ty: 0 },
+            accepted: true,
+        },
+        {
+            name: "rounded rotation, scale 1.3",
+            matrix: {
+                a: 0.3311004638671875,
+                b: 1.254852294921875,
+                c: -1.2558746337890625,
+                d: 0.33135986328125,
+                tx: 0,
+                ty: 0,
+            },
+            accepted: true,
+        },
+        {
+            name: "exact isotropic rotation",
+            matrix: {
+                a: Math.cos(Math.PI / 6),
+                b: Math.sin(Math.PI / 6),
+                c: -Math.sin(Math.PI / 6),
+                d: Math.cos(Math.PI / 6),
+                tx: 0,
+                ty: 0,
+            },
+            accepted: true,
+        },
+        {
+            name: "true shear c=-0.3",
+            matrix: { a: 1.2976, b: 0.7438, c: -0.3, d: 0.693, tx: 0, ty: 0 },
+            accepted: false,
+        },
+        {
+            name: "non-isotropic 1-degree shear",
+            matrix: { a: 100, b: 0, c: 0.0001745, d: 0.01, tx: 0, ty: 0 },
+            accepted: false,
+        },
+        {
+            name: "shear ratio just inside 1e-4",
+            matrix: { a: 1, b: 0, c: 0.00009, d: 1, tx: 0, ty: 0 },
+            accepted: true,
+        },
+        {
+            name: "shear ratio just outside 1e-4",
+            matrix: { a: 1, b: 0, c: 0.00011, d: 1, tx: 0, ty: 0 },
+            accepted: false,
+        },
+    ];
+    const base = await runGroupExport({ symbols: [{ name: "Move" }], parentFrameCount: 2 });
+    assert.equal(base.error, undefined);
+    const groupTransform = (base.context as { groupTransform: (matrix: object) => object | null }).groupTransform;
+    /**
+     * Runs the converter's instance-row matrix check.
+     * @param matrix Wire matrix.
+     * @param matrix.a Matrix a.
+     * @param matrix.b Matrix b.
+     * @param matrix.c Matrix c.
+     * @param matrix.d Matrix d.
+     * @returns True when convert accepts the instance row.
+     */
+    const convertAccepts = (matrix: { a: number; b: number; c: number; d: number }) => {
+        try {
+            convert(
+                [
+                    "META|/tmp/movie.fla|movie.fla|24|550|400|3|0|2",
+                    `I|0|Move|Move|loop|0|0|3|${matrix.a}|${matrix.b}|${matrix.c}|${matrix.d}|0|0`,
+                    "A|Move|Move|1|0|0",
+                    "S|0|0|Inner|#123456|1|0,0;10,0;10,10;0,10",
+                ].join("\n"),
+            );
+            return true;
+        } catch {
+            return false;
+        }
+    };
+    for (const { name, matrix, accepted } of cases) {
+        const grouped = groupTransform(matrix) !== null;
+        const instance = await runGroupExport({
+            symbols: [{ name: "Move", matrix }],
+            parentFrameCount: 2,
+        });
+        const instanceAccepted =
+            instance.error === undefined &&
+            String(instance.result)
+                .split("\n")
+                .some((row) => row.startsWith("I|0|Move|"));
+        assert.equal(grouped, accepted, `${name}: groupTransform`);
+        assert.equal(instanceAccepted, accepted, `${name}: instanceMatrixOk`);
+        assert.equal(convertAccepts(matrix), accepted, `${name}: convert`);
+    }
+    // Known intentional difference (reported, not fixed here): instanceMatrixOk also requires an
+    // absolute determinant above 1e-4, so a tiny uniform scale is refused an instance row while
+    // groupTransform and convert accept it.
+    const tiny = { a: 0.005, b: 0, c: 0, d: 0.005, tx: 0, ty: 0 };
+    assert.equal(groupTransform(tiny) !== null, true, "groupTransform accepts the small-scale rotation");
+    assert.equal(convertAccepts(tiny), true, "convert accepts the small-scale rotation");
+    const tinyRun = await runGroupExport({ symbols: [{ name: "Move", matrix: tiny }], parentFrameCount: 2 });
+    assert.ok(
+        !String(tinyRun.result)
+            .split("\n")
+            .some((row) => row.startsWith("I|")),
+        "instanceMatrixOk's absolute determinant floor flattens the small-scale rotation",
+    );
+});
+
+test("Lottie VM references rounded rotation instances and flattens a sheared matrix", async () => {
+    // CODING_STANDARDS §26: both rows still feed convert via runGroupExport, so a slot or matrix
+    // mismatch fails there as well.
+    const rounded = await runGroupExport({
+        symbols: [
+            {
+                name: "Move",
+                matrix: {
+                    a: 0.3311004638671875,
+                    b: 1.254852294921875,
+                    c: -1.2558746337890625,
+                    d: 0.33135986328125,
+                    tx: 0,
+                    ty: 0,
+                },
+            },
+        ],
+        parentFrameCount: 2,
+    });
+    assert.equal(rounded.error, undefined);
+    assert.ok(
+        String(rounded.result)
+            .split("\n")
+            .some((row) => row.startsWith("I|0|Move|")),
+        String(rounded.result),
+    );
+    const sheared = await runGroupExport({
+        symbols: [
+            {
+                name: "Move",
+                matrix: { a: 100, b: 0, c: 0.0001745, d: 0.01, tx: 0, ty: 0 },
+            },
+        ],
+        parentFrameCount: 2,
+    });
+    assert.equal(sheared.error, undefined);
+    const shearedRows = String(sheared.result).split("\n");
+    assert.ok(!shearedRows.some((row) => row.startsWith("I|")), shearedRows.join(";"));
+    assert.ok(
+        shearedRows.some((row) => row.startsWith("S|") && row.split("|")[3] === "Move"),
+        shearedRows.join(";"),
+    );
+});
+
+test("Lottie VM keeps hold pseudo-spans after instance runs", async () => {
+    // CODING_STANDARDS §26: the hold rows follow the real spans, so groupInstanceRuns still reads
+    // the real span as spans[0] and keeps its playback rows/tm. §8: this ordering is the guarantee,
+    // not a re-check.
+    for (const symbolType of ["graphic", "movie clip"]) {
+        const frames = pivotFrames(11);
+        const parked = { ...frames[3], tx: frames[3].tx + 40 };
+        const run = await runGroupExport({
+            symbols: [{ name: "Move", symbolType, contents: [["shape"], ["shape"], ["shape"]] }],
+            parentFrameCount: 11,
+            tweenSpan: { start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) },
+            stageMatrices: { 0: parked, 1: parked, 2: parked, 9: frames[8], 10: frames[8] },
+        });
+        assert.equal(run.error, undefined, symbolType);
+        const rows = String(run.result).split("\n");
+        assert.deepEqual(
+            rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+            ["G|3|8", "G|0|0"],
+            `${symbolType}: ${rows.join(";")}`,
+        );
+        assert.ok(
+            rows.some((row) => row.startsWith("I|")),
+            `${symbolType}: ${rows.join(";")}`,
+        );
+        const animation = convert(String(run.result)).animation;
+        assert.ok(
+            animation.layers.some((layer) => layer.tm !== undefined),
+            `${symbolType}: the instance row keeps its time remap`,
+        );
+    }
+});
+
+test("Lottie VM keeps a tail hold inside the exported range", async () => {
+    // CODING_STANDARDS §23: a range ending inside the tail keeps the hold key.
+    const frames = pivotFrames(12);
+    const parked = { ...frames[8], tx: frames[8].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", firstFrame: 2 }],
+        parentFrameCount: 12,
+        tweenSpan: { start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) },
+        startFrame: 1,
+        endFrame: 11,
+        stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3], 9: parked, 10: parked },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("G|9|9|")),
+        rows.join(";"),
+    );
+    const layer = convert(String(run.result)).animation.layers.find(({ nm }) => nm === "Move");
+    assert.ok(layer?.ks.p.a === 1);
+    const keys = (layer.ks.p as { k: { t: number; s: number[]; h?: number }[] }).k;
+    assert.deepEqual(
+        keys.map(({ t, h }) => ({ t, ...(h ? { h } : {}) })),
+        [{ t: 0 }, { t: 3 }, { t: 8, h: 1 }, { t: 9 }],
+        rows.join(";"),
+    );
+    const tailKey = keys.at(-1);
+    assert.ok(tailKey);
+    assert.ok(Math.abs(tailKey.s[0] - (parked.tx + parked.a * 10 + parked.c * 20)) <= 0.01);
+});
+
+test("Lottie VM drops hold rows when a grouped layer cancels with slot drift", async () => {
+    // CODING_STANDARDS §8/§9: cancel must drop hold rows, never leave a dead row behind.
+    const frames = pivotFrames(11, 15);
+    const parked = { ...frames[3], tx: frames[3].tx + 40 };
+    const run = await runGroupExport({
+        symbols: [
+            { name: "CoverA", stageLayer: 0 },
+            // The harness selects the span's element by symbol order, so Move sits at index 1.
+            { name: "Move", stageLayer: 1 },
+            { name: "CoverB", stageLayer: 0, stageStartFrame: 3 },
+        ],
+        parentFrameCount: 11,
+        tweenSpan: { layer: 1, start: 3, end: 10, ease: 0, matrices: frames.slice(3, 11) },
+        stageMatrices: { 0: parked, 1: parked, 2: parked },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(run.result, "Move"),
+        Array.from({ length: 7 }, (_, index) => ({ frame: index + 3, reason: "classic;group=slot-drift" })),
+        rows.join(";"),
+    );
+});
+
 test("Lottie VM retries two grouped layers that lose their slots", async () => {
     const frames = pivotFrames(11, 15);
     const run = await runGroupExport({
@@ -766,7 +1223,7 @@ test("Lottie VM bakes a group whose held frames carry a color effect", async () 
     }
 });
 
-test("Lottie VM accepts held poses within group tolerance and bakes beyond it", async () => {
+test("Lottie VM keeps a within-tolerance hold implicit and writes a row beyond it", async () => {
     const frames = pivotFrames(11);
     /**
      * Shifts a stage matrix along x.
@@ -779,45 +1236,7 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
         tx: matrix.tx + dx,
     });
     const spans = [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }];
-    const leadWithin: Record<number, StageMatrix> = {
-        0: shifted(frames[3], 0.3),
-        1: shifted(frames[3], 0.3),
-        2: shifted(frames[3], 0.3),
-        9: shifted(frames[8], 0.2),
-        10: shifted(frames[8], 0.2),
-    };
     const within = await runGroupExport({
-        symbols: [{ name: "Move" }],
-        parentFrameCount: 11,
-        tweenSpans: spans,
-        stageMatrices: leadWithin,
-    });
-    assert.equal(within.error, undefined);
-    const withinRows = String(within.result).split("\n");
-    assert.ok(
-        withinRows.some((row) => row.startsWith("G|3|8|0|0")),
-        withinRows.join(";"),
-    );
-    assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
-    const beyondLead = await runGroupExport({
-        symbols: [{ name: "Move" }],
-        parentFrameCount: 11,
-        tweenSpans: spans,
-        stageMatrices: {
-            0: shifted(frames[3], 1),
-            1: shifted(frames[3], 1),
-            2: shifted(frames[3], 1),
-            9: shifted(frames[8], 0.2),
-            10: shifted(frames[8], 0.2),
-        },
-    });
-    const leadRows = String(beyondLead.result).split("\n");
-    assert.ok(!leadRows.some((row) => row.startsWith("G|")), leadRows.join(";"));
-    assert.ok(
-        leadRows.some((row) => row.includes("classic;group=hold:lead@1")),
-        leadRows.join(";"),
-    );
-    const beyondTail = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 11,
         tweenSpans: spans,
@@ -825,15 +1244,103 @@ test("Lottie VM accepts held poses within group tolerance and bakes beyond it", 
             0: shifted(frames[3], 0.3),
             1: shifted(frames[3], 0.3),
             2: shifted(frames[3], 0.3),
+            9: shifted(frames[8], 0.2),
+            10: shifted(frames[8], 0.2),
+        },
+    });
+    assert.equal(within.error, undefined);
+    const withinRows = String(within.result).split("\n");
+    assert.deepEqual(
+        withinRows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|3|8"],
+        withinRows.join(";"),
+    );
+    assert.ok(!withinRows.some((row) => row.startsWith("D|")), withinRows.join(";"));
+    // A uniform hold 1 px away is off-pose, so both ends get their own explicit hold keys.
+    const beyond = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: spans,
+        stageMatrices: {
+            0: shifted(frames[3], 1),
+            1: shifted(frames[3], 1),
+            2: shifted(frames[3], 1),
             9: shifted(frames[8], 1),
             10: shifted(frames[8], 1),
         },
     });
-    const tailRows = String(beyondTail.result).split("\n");
-    assert.ok(!tailRows.some((row) => row.startsWith("G|")), tailRows.join(";"));
+    assert.equal(beyond.error, undefined);
+    const beyondRows = String(beyond.result).split("\n");
+    assert.deepEqual(
+        beyondRows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|3|8", "G|0|0", "G|9|9"],
+        beyondRows.join(";"),
+    );
+    assert.ok(!beyondRows.some((row) => row.startsWith("D|")), beyondRows.join(";"));
+});
+
+test("Lottie VM bakes a hold that moves, changes item or cannot decompose", async () => {
+    const frames = pivotFrames(11);
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+        stageMatrices: {
+            0: frames[3],
+            1: frames[3],
+            2: { ...frames[3], tx: frames[3].tx + 2 },
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
     assert.ok(
-        tailRows.some((row) => row.includes("classic;group=hold:tail@10")),
-        tailRows.join(";"),
+        rows.some((row) => row.includes("classic;group=hold:lead@3")),
+        rows.join(";"),
+    );
+    // A color effect inside the run keeps the old fallback.
+    const colored = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+        stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3] },
+        stageColorModes: { 1: "alpha" },
+    });
+    const coloredRows = String(colored.result).split("\n");
+    assert.ok(!coloredRows.some((row) => row.startsWith("G|")), coloredRows.join(";"));
+    assert.ok(
+        coloredRows.some((row) => row.includes("classic;group=hold:lead@2")),
+        coloredRows.join(";"),
+    );
+    // A sheared matrix has no group decomposition.
+    const skewed = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
+        stageMatrices: {
+            0: frames[3],
+            1: { ...frames[3], b: frames[3].b + 0.2 },
+            2: frames[3],
+        },
+    });
+    const skewedRows = String(skewed.result).split("\n");
+    assert.ok(!skewedRows.some((row) => row.startsWith("G|")), skewedRows.join(";"));
+    assert.ok(
+        skewedRows.some((row) => row.includes("classic;group=hold:lead@2")),
+        skewedRows.join(";"),
+    );
+    // An item change inside the hold keeps the fallback even when the pose itself is constant.
+    const swapped = await runGroupExport({
+        symbols: [{ name: "Move" }, { name: "Other", onStage: false }],
+        parentFrameCount: 11,
+        tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9), libraryItem: "Other" }],
+        stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3] },
+    });
+    const swappedRows = String(swapped.result).split("\n");
+    assert.ok(!swappedRows.some((row) => row.startsWith("G|")), swappedRows.join(";"));
+    assert.ok(
+        swappedRows.some((row) => row.includes("classic;group=hold:lead@1")),
+        swappedRows.join(";"),
     );
 });
 
@@ -891,9 +1398,17 @@ test("Lottie VM bakes a group whose spans use different symbols", async () => {
     assert.equal(run.error, undefined);
     const rows = String(run.result).split("\n");
     assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    // The shared keyframe belongs to the second span, so the first span ends on another item and
+    // bakes with group=item; the second span is then the only candidate and bakes with span-count.
     assert.deepEqual(
         bakedDiagnostics(run.result, "Move"),
-        Array.from({ length: 10 }, (_, frame) => ({ frame, reason: "classic;group=item" })),
+        [
+            ...Array.from({ length: 5 }, (_, frame) => ({ frame, reason: "classic;group=item" })),
+            ...Array.from({ length: 5 }, (_, index) => ({
+                frame: index + 5,
+                reason: "classic;group=span-count:1/2",
+            })),
+        ],
         rows.join(";"),
     );
 });
@@ -1439,7 +1954,7 @@ test("Lottie VM restarts a nested multi-frame Graphic inside a symbol timeline",
 
 test("Lottie VM bakes a nested multi-frame Graphic tween whose lead hold is a MovieClip instance", async () => {
     // One library item, placed as a MovieClip for the lead hold and as a Graphic on the tween span:
-    // holdsPose sees one item name, but a committed group must not flatten the MovieClip into one
+    // readHoldRun sees one item name, but a committed group must not flatten the MovieClip into one
     // frozen pose under the G row. unverified: this instance-behavior mix was modeled here, not
     // live-probed; the exporter's answer is the diagnostic bake below either way.
     const run = await runGroupExport({

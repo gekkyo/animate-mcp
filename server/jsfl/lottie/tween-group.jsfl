@@ -117,10 +117,13 @@ function groupTargetFits(item, multiFrame) {
  */
 function groupSpanEndpoints(frames, start, end, ease, customEase, total, multiFrame) {
     if (customEase || !isFinite(ease) || Math.abs(ease) > 100) return "unsupported-ease";
-    var endpoints = [];
+    var endpoints = [], endpointItem = null;
     for (var endpointFrame = start; endpointFrame <= end; endpointFrame += end - start) {
         var endpoint = frames[endpointFrame], el = endpoint && endpoint.elements.length === 1 && endpoint.elements[0];
         if (!el || !groupTargetFits(el.libraryItem, multiFrame)) return "classic";
+        // A span that swaps its item before the terminal keyframe cannot share one static symbol.
+        if (endpointItem === null) endpointItem = el.libraryItem.name;
+        else if (el.libraryItem.name !== endpointItem) return "classic;group=item";
         endpoints.push(groupTransform(el.matrix));
     }
     if (!endpoints[0] || !endpoints[1]) return "skew";
@@ -306,40 +309,59 @@ function adjacentSpansAgree(previous, next) {
     return Math.abs(positiveModulo(previous.last.rotation - next.first.rotation + 180) - 180) <= GROUP_ROTATION_TOLERANCE;
 }
 /**
- * Tells whether a frame range holds one single-symbol pose.
- * Held frames repeat one keyframe, so a difference beyond the group tolerances means the pose
- * changed; a color effect is rejected because extraction would flatten it.
+ * Reads one hold run: frames outside the spans whose content is internally constant.
+ * Each frame must hold one eligible item with no color effect and a decomposable matrix, agree
+ * with the run's first frame, and (for the caller's implicit hold) stay within tolerance of the
+ * neighbouring span pose. One scan checks both distances so two half-tolerance drifts cannot add
+ * up to a wrong held pose.
  * @param frames Converted stage-layer frames.
  * @param first First frame index (inclusive).
  * @param last Last frame index (inclusive).
- * @param expected Decomposed transform the frames must keep.
  * @param itemName Library item name the frames must keep.
  * @param multiFrame Whether the target is an admitted multi-frame instance row.
- * @returns -1 when the pose holds, else the first frame that differs.
+ * @param defaultPose Decomposed pose of the neighbouring span endpoint.
+ * @returns The run's first-frame pose/matrix and whether every frame matches the span pose, or
+ *     the first frame that breaks the run.
  */
-function holdsPose(frames, first, last, expected, itemName, multiFrame) {
+function readHoldRun(frames, first, last, itemName, multiFrame, defaultPose) {
+    var expected = null, expectedMatrix = null, matchesDefault = true;
     for (var frameIndex = first; frameIndex <= last; frameIndex++) {
         var frame = frames[frameIndex];
         var element = frame && frame.elements.length === 1 && frame.elements[0];
         var item = element && element.libraryItem;
-        if (!item || item.name !== itemName || !groupTargetFits(item, multiFrame)) return frameIndex;
-        if (element.colorMode && element.colorMode !== "none") return frameIndex;
+        if (!item || item.name !== itemName || !groupTargetFits(item, multiFrame)) return { fail: frameIndex };
+        if (element.colorMode && element.colorMode !== "none") return { fail: frameIndex };
         var actual = groupTransform(element.matrix);
-        if (!actual) return frameIndex;
-        // A held frame differing within the group tolerances is still rendered within tolerance.
-        var errors = groupChannelErrors(actual, expected,
-            Math.sqrt(Math.pow(actual.tx - expected.tx, 2) + Math.pow(actual.ty - expected.ty, 2)));
-        for (var channelIndex = 0; channelIndex < GROUP_CHANNELS.length; channelIndex++) {
-            if (errors[GROUP_CHANNELS[channelIndex][0]] > GROUP_CHANNELS[channelIndex][1]) return frameIndex;
+        if (!actual) return { fail: frameIndex };
+        if (!holdPosesAgree(actual, defaultPose)) matchesDefault = false;
+        if (!expected) {
+            expected = actual;
+            expectedMatrix = element.matrix;
+            continue;
         }
+        if (!holdPosesAgree(actual, expected)) return { fail: frameIndex };
     }
-    return -1;
+    return { transform: expected, matrix: expectedMatrix, matchesDefault: matchesDefault };
+}
+/**
+ * Tells whether two decomposed poses agree within the group tolerances.
+ * @param actual Decomposed actual transform.
+ * @param expected Decomposed expected transform.
+ * @returns True when position, scale and rotation agree.
+ */
+function holdPosesAgree(actual, expected) {
+    var errors = groupChannelErrors(actual, expected,
+        Math.sqrt(Math.pow(actual.tx - expected.tx, 2) + Math.pow(actual.ty - expected.ty, 2)));
+    for (var channelIndex = 0; channelIndex < GROUP_CHANNELS.length; channelIndex++) {
+        if (errors[GROUP_CHANNELS[channelIndex][0]] > GROUP_CHANNELS[channelIndex][1]) return false;
+    }
+    return true;
 }
 /**
  * Commits one scope layer's candidate group spans when they can share one Lottie group.
  * A group holds one static symbol and one pivot, so every tween on the layer must be a
- * candidate, the pivot is fitted across the whole layer, and the pose must hold on every
- * exported frame outside the spans. A layer of non-rotating instance spans needs no pivot fit
+ * candidate, the pivot is fitted across the whole layer, and every frame outside the spans is a
+ * constant hold run. A layer of non-rotating instance spans needs no pivot fit
  * (the origin is exact). Frames outside the spans are suppressed so the layer emits one local
  * shape row (or one instance row when the target is a nested symbol).
  * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`).
@@ -362,27 +384,45 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     for (var targetIndex = 0; targetIndex < candidates.length; targetIndex++) {
         if (!candidates[targetIndex].instanceTarget) everyInstanceTarget = false;
     }
-    // A multi-frame instance row carries playback, so the held frames around the spans are verified
-    // like a one-frame target's: a Graphic restarts at each keyframe, a MovieClip keeps playing.
-    // Each hold is checked against the target of the span whose pose it holds.
+    // A hold run must be internally constant, but it may sit at any distance from the neighbouring
+    // span: a frame range around the spans that agrees with itself becomes an explicit hold key, and
+    // only a run that moves, changes item, carries a color effect or has a skewed matrix bakes.
+    var holdKeys = [];
+    /**
+     * Validates one hold run and records its explicit key when the span-pose hold is not accurate.
+     * @param holdFirst First hold frame.
+     * @param holdLast Last hold frame.
+     * @param multiFrame Whether the neighbouring target is an admitted multi-frame instance row.
+     * @param defaultPose Span endpoint pose the implicit hold would use.
+     * @param kind Diagnostic kind (`lead`, `gap` or `tail`).
+     * @returns Null when handled, else the bake reason.
+     */
+    function recordHold(holdFirst, holdLast, multiFrame, defaultPose, kind) {
+        var run = readHoldRun(layerFrames, holdFirst, holdLast, itemName, multiFrame, defaultPose);
+        if (run.fail !== undefined) return "classic;group=hold:" + kind + "@" + (run.fail + 1);
+        if (!run.matchesDefault) {
+            holdKeys.push({ frame: holdFirst, matrix: run.matrix, transform: run.transform });
+        }
+        return null;
+    }
     for (var index = 0; index < candidates.length; index++) {
         var candidate = candidates[index];
         if (candidate.item !== itemName) return "classic;group=item";
-        var holdFrom = index === 0 ? from : candidates[index - 1].end;
-        if (holdFrom <= candidate.start - 1) {
-            var holdFrame = holdsPose(layerFrames, holdFrom, candidate.start - 1,
-                index === 0 ? candidate.first : candidates[index - 1].last, itemName,
-                candidate.multiFrame === true);
-            if (holdFrame >= 0) {
-                return "classic;group=hold:" + (index === 0 ? "lead" : "gap") + "@" + (holdFrame + 1);
-            }
+        // The previous span's terminal keyframe carries the span end pose; the hold starts after it.
+        var holdFirst = index === 0 ? from : candidates[index - 1].end + 1;
+        var holdLast = candidate.start - 1;
+        if (holdFirst <= holdLast) {
+            var defaultPose = index === 0 ? candidate.first : candidates[index - 1].last;
+            var failure = recordHold(holdFirst, holdLast, candidate.multiFrame === true, defaultPose,
+                index === 0 ? "lead" : "gap");
+            if (failure) return failure;
         }
     }
     var lastSpan = candidates[candidates.length - 1];
-    if (lastSpan.end <= to) {
-        var tailFrame = holdsPose(layerFrames, lastSpan.end, to, lastSpan.last, itemName,
-            lastSpan.multiFrame === true);
-        if (tailFrame >= 0) return "classic;group=hold:tail@" + (tailFrame + 1);
+    var tailFirst = lastSpan.end + 1;
+    if (tailFirst <= to) {
+        var tailFailure = recordHold(tailFirst, to, lastSpan.multiFrame === true, lastSpan.last, "tail");
+        if (tailFailure) return tailFailure;
     }
     // Adjacent spans share one keyframe; the converter collapses that key only when both
     // endpoint poses agree. Reject the layer before the pivot fit so the wire rows cannot disagree.
@@ -405,6 +445,18 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
         span.readFrame = from;
         span.scope = scope;
         state.groupSpans.push(span);
+    }
+    // A hold is a degenerate span (start == end): the G row carries its pivot world position and
+    // the converter turns it into a plain key. It follows the real spans so layer scans see them first.
+    for (var holdIndex = 0; holdIndex < holdKeys.length; holdIndex++) {
+        var hold = holdKeys[holdIndex];
+        var holdPose = { tx: hold.transform.tx, ty: hold.transform.ty, rotation: hold.transform.rotation,
+            sx: hold.transform.sx, sy: hold.transform.sy,
+            worldX: hold.matrix.tx + hold.matrix.a * anchor.x + hold.matrix.c * anchor.y,
+            worldY: hold.matrix.ty + hold.matrix.b * anchor.x + hold.matrix.d * anchor.y };
+        state.groupSpans.push({ layer: layerIndex, start: hold.frame, end: hold.frame, ease: 0,
+            first: holdPose, last: holdPose, item: itemName, symbolType: "", instanceTarget: false,
+            multiFrame: false, anchorX: anchor.x, anchorY: anchor.y, readFrame: from, scope: scope });
     }
     state.groupStarts[bakeKey(scope, layerIndex, from)] = true;
     for (var suppressFrame = from + 1; suppressFrame <= to; suppressFrame++) {
