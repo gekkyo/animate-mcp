@@ -91,7 +91,7 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 
 **Easing approximation**: two cubic Bézier path keys for an eligible Classic translate/scale span, checked against Animate's per-frame values; otherwise the span stays a Baked tween (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
-**Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for eligible rotating Classic tween spans instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale. One group can carry several or partial spans on a layer: adjacent spans share an endpoint key and a gap holds with `h: 1`.
+**Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for eligible rotating Classic tween spans instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale. One group can carry several or partial spans on a layer: adjacent spans share an endpoint key, a gap holds with `h: 1`, and an off-pose hold run gets its own degenerate `G` hold key (a moving or color-effect run bakes).
 
 **Pivot**: the local point `c` that a rotating Classic tween moves along an eased straight world-space path. The group transform uses `c` as its anchor and its world position as the animated position; the exporter solves `c` from converted frame matrices.
 
