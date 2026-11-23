@@ -2,13 +2,8 @@ import { join, resolve } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type ZodType, z } from "zod";
 import { exportsDir } from "../core/paths.js";
-import {
-    registerToolDefinition,
-    TIMELINES_PER_RUN,
-    type ToolDefinition,
-    type ToolDeps,
-    type ToolExtra,
-} from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps, type ToolExtra } from "../core/tool-definition.js";
+import { TIMELINES_PER_RUN } from "./limits.js";
 import { type ExportData, safeName, writeExport } from "./workspace/export.js";
 import { prepareExport } from "./workspace/export-workspace.js";
 
@@ -93,8 +88,8 @@ export const exportScriptsTool: ToolDefinition<typeof EXPORT_SCRIPTS_INPUT> = {
                 { __docName: document ?? "", ...(items !== undefined ? { __items: items } : {}) },
                 schema,
             );
-        const exportData: ExportData = await runJsflOnce("scripts/export-scenes", undefined, EXPORT_DATA_RESULT);
-        const libraryList = await runJsflOnce("scripts/export-library", null, LIBRARY_LIST_RESULT);
+        const exportData: ExportData = await runJsflOnce("frame-scripts/export-scenes", undefined, EXPORT_DATA_RESULT);
+        const libraryList = await runJsflOnce("frame-scripts/export-library", null, LIBRARY_LIST_RESULT);
         const linkedBySymbolName = new Map(
             libraryList.symbols.map(
                 /** Extracts a symbol's name and linked class.
@@ -117,7 +112,7 @@ export const exportScriptsTool: ToolDefinition<typeof EXPORT_SCRIPTS_INPUT> = {
                 (symbol) => symbol.name,
             );
             try {
-                const chunk = await runJsflOnce("scripts/export-library", names, LIBRARY_EXPORT_RESULT);
+                const chunk = await runJsflOnce("frame-scripts/export-library", names, LIBRARY_EXPORT_RESULT);
                 exportData.symbols.push(...chunk.symbols);
                 if (chunk.warning) {
                     warnings.push(chunk.warning);

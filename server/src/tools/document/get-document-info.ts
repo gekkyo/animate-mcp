@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { isGreensockInstalled } from "../../greensock/greensock.js";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 
 const DOCUMENT_INFO_SCHEMA = z
     .object({

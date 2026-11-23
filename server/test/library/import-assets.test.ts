@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { z } from "zod";
-import { createJsflRunner, type ToolDeps } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { registerImportAssets } from "../../src/tools/library/import-assets.js";
 
 /**

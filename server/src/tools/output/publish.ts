@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 
 export type Diagnostic = {
     location: string;

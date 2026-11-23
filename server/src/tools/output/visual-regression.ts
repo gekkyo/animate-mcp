@@ -5,7 +5,7 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { PNG } from "pngjs";
 import { z } from "zod";
 import { baselinesDir, capturesDir, isInside } from "../core/paths.js";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 import { comparePixels, decodePng } from "./lib/image-diff.js";
 
 const RANGE = z

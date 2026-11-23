@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SaxesParser } from "saxes";
-import type { ToolDeps } from "../../src/tools/core/shared.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { runSetAirDescriptor } from "../../src/tools/output/set-air-descriptor.js";
 import { text, withServer } from "../helpers/fake-animate.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";

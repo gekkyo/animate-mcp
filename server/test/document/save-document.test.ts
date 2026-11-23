@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
 import { registerSaveDocument } from "../../src/tools/document/save-document.js";
 
 type FakeDocument = { name: string; pathURI?: string };

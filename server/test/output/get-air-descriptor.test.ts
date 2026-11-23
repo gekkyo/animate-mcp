@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { ToolDeps } from "../../src/tools/core/shared.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { runGetAirDescriptor } from "../../src/tools/output/get-air-descriptor.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
 import { registerOpenDocument } from "../../src/tools/document/open-document.js";
 
 type FakeDocument = { name: string; pathURI?: string; type: string; asVersion?: string };

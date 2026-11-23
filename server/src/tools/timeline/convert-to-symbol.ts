@@ -1,6 +1,6 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 
 const ELEMENT_REFERENCE = z.union([z.number().int().nonnegative(), z.string().min(1)]);
 const REGISTRATION_POINT = z.enum([

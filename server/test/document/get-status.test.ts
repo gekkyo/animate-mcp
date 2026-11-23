@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolDeps } from "../../src/tools/core/shared.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { registerGetStatus } from "../../src/tools/document/get-status.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 

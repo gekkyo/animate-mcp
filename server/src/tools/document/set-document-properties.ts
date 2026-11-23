@@ -1,6 +1,6 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 
 const SET_DOCUMENT_PROPERTIES_INPUT = {
     width: z.number().int().min(1).max(3840).optional(),

@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ProgressNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { INSTRUCTIONS } from "../../src/index.js";
 import { registerEntrances } from "../../src/tools/core/entrance.js";
-import type { ToolDefinition } from "../../src/tools/core/shared.js";
+import type { ToolDefinition } from "../../src/tools/core/tool-definition.js";
 import { text, withServer } from "../helpers/fake-animate.js";
 
 test("entrances search exact names, all query terms, and prioritize name matches", { timeout: 20_000 }, async () => {

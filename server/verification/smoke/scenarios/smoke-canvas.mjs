@@ -9,14 +9,14 @@ import { registerCloseDocument } from "../../../dist/tools/document/close-docume
 import { registerGetDocumentInfo } from "../../../dist/tools/document/get-document-info.js";
 import { registerOpenDocument } from "../../../dist/tools/document/open-document.js";
 import { registerSaveDocument } from "../../../dist/tools/document/save-document.js";
+import { registerApplyScripts } from "../../../dist/tools/frame-scripts/apply-scripts.js";
+import { registerExportScripts } from "../../../dist/tools/frame-scripts/export-scripts.js";
+import { registerInstallGreensock } from "../../../dist/tools/frame-scripts/install-greensock.js";
 import { registerEditLibrary } from "../../../dist/tools/library/edit-library.js";
 import { registerCaptureFrame } from "../../../dist/tools/output/capture-frame.js";
 import { registerPublish } from "../../../dist/tools/output/publish.js";
 import { registerReadOutput } from "../../../dist/tools/output/read-output.js";
 import { registerTestMovie } from "../../../dist/tools/output/test-movie.js";
-import { registerApplyScripts } from "../../../dist/tools/scripts/apply-scripts.js";
-import { registerExportScripts } from "../../../dist/tools/scripts/export-scripts.js";
-import { registerInstallGreensock } from "../../../dist/tools/scripts/install-greensock.js";
 import { registerConvertToSymbol } from "../../../dist/tools/timeline/convert-to-symbol.js";
 import { registerEditElements } from "../../../dist/tools/timeline/edit-elements.js";
 import { registerEditTimeline } from "../../../dist/tools/timeline/edit-timeline.js";

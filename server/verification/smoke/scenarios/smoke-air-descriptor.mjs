@@ -12,7 +12,7 @@ import { closeDocumentByPath, toolHandler } from "../lib/smoke-lib.mjs";
 
 assert.equal(await isAnimateRunning(), true, "Animate must already be running; refusing to launch it");
 
-const source = join(process.cwd(), "air-sample");
+const source = join(process.cwd(), "server/verification/assets/air-sample");
 const openDocument = toolHandler(registerOpenDocument);
 const getAirDescriptor = toolHandler(registerGetAirDescriptor);
 const setAirDescriptor = toolHandler(registerSetAirDescriptor);

@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
-import { type JsflRunner, validateJsflResult } from "../../src/tools/core/shared.js";
+import { validateJsflResult } from "../../src/tools/core/run-jsfl.js";
+import type { JsflRunner } from "../../src/tools/core/tool-definition.js";
 
 /** Builds a recording JSFL seam for tool tests.
  * @param results Canned decoded results keyed by JSFL entry

@@ -1,13 +1,8 @@
 import { resolve } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import {
-    registerToolDefinition,
-    TIMELINES_PER_RUN,
-    type ToolDefinition,
-    type ToolDeps,
-    type ToolExtra,
-} from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps, type ToolExtra } from "../core/tool-definition.js";
+import { TIMELINES_PER_RUN } from "./limits.js";
 import type { AppliedNewScript, ApplyPayload, TimelineFingerprint } from "./workspace/apply-contract.js";
 import { collectChanges, recordApplied } from "./workspace/export-workspace.js";
 
@@ -163,7 +158,7 @@ export const applyScriptsTool: ToolDefinition<typeof APPLY_SCRIPTS_INPUT> = {
                 ...(libraryFingerprint ? { libraryFingerprint } : {}),
             };
             return deps.jsfl.run(
-                "scripts/apply-scenes",
+                "frame-scripts/apply-scenes",
                 {
                     __docName: exportedDocument,
                     __edits: payload.edits,

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { z } from "zod";
-import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
 import { registerCloseDocument } from "../../src/tools/document/close-document.js";
 
 type FakeDocument = {

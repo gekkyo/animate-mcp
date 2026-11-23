@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
-import { createJsflRunner, invokeToolDefinition, type ToolDeps, type ToolExtra } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
+import { invokeToolDefinition, type ToolDeps, type ToolExtra } from "../../src/tools/core/tool-definition.js";
 import { getDocumentInfoTool } from "../../src/tools/document/get-document-info.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 

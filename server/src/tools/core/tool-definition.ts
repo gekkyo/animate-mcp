@@ -1,52 +1,16 @@
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { ZodType } from "zod";
-import { bundle, jsflRun } from "../../runtime/jsfl-bundle.js";
 import type { createRunner } from "../../runtime/runner.js";
-
-export type ToolDeps = {
-    runner: Pick<ReturnType<typeof createRunner>, "execute">;
-    jsfl: JsflRunner;
-};
 
 export type JsflRunner = {
     run: <T>(entry: string, vars: Record<string, unknown>, schema: ZodType<T>, opts?: number) => Promise<T>;
 };
 
-/** Validates decoded JSFL output and names the entry in failures.
- * @param entry JSFL entry path
- * @param result Decoded JSON result
- * @param schema Result schema
- * @returns Validated result
- */
-export function validateJsflResult<T>(entry: string, result: unknown, schema: ZodType<T>): T {
-    const parsed = schema.safeParse(result);
-    if (!parsed.success) {
-        throw new Error(`JSFL entry "${entry}" returned invalid data: ${parsed.error.message}`);
-    }
-    return parsed.data;
-}
-
-/** Creates the validated JSFL call seam used by tools.
- * @param runner Runner that executes generated JSFL
- * @returns JSFL call seam
- */
-export function createJsflRunner(runner: ToolDeps["runner"]): JsflRunner {
-    return {
-        async run<T>(entry: string, vars: Record<string, unknown>, schema: ZodType<T>, opts?: number): Promise<T> {
-            const code = jsflRun(entry, vars, bundle);
-            const result = await runner.execute(code, opts);
-            let decoded: unknown;
-            try {
-                decoded = JSON.parse(String(result));
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                throw new Error(`JSFL entry "${entry}" returned invalid JSON: ${message}`);
-            }
-            return validateJsflResult(entry, decoded, schema);
-        },
-    };
-}
+export type ToolDeps = {
+    runner: Pick<ReturnType<typeof createRunner>, "execute">;
+    jsfl: JsflRunner;
+};
 
 export type ToolExtra = Parameters<ToolCallback>[0];
 
@@ -138,6 +102,3 @@ export function registerToolDefinition<S, D extends Pick<ToolDeps, "runner">>(
         handler as never,
     );
 }
-
-/** Timelines handled per Run (to avoid timeouts) */
-export const TIMELINES_PER_RUN = 10;

@@ -9,7 +9,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { PNG } from "pngjs";
 import type { ZodType } from "zod";
-import { type ToolDeps, type ToolExtra, validateJsflResult } from "../../src/tools/core/shared.js";
+import { validateJsflResult } from "../../src/tools/core/run-jsfl.js";
+import type { ToolDeps, ToolExtra } from "../../src/tools/core/tool-definition.js";
 import { registerVisualRegression, visualRegressionTool } from "../../src/tools/output/visual-regression.js";
 
 /**

@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
 import { convert } from "../../src/tools/lottie/convert.js";
 import { registerExportLottie } from "../../src/tools/lottie/export-lottie.js";
 

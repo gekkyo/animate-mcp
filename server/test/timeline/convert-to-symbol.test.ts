@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { z } from "zod";
-import { createJsflRunner, type ToolDeps } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { registerConvertToSymbol } from "../../src/tools/timeline/convert-to-symbol.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 

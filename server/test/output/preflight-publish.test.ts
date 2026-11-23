@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
-import type { ToolDeps } from "../../src/tools/core/shared.js";
-import { validateJsflResult } from "../../src/tools/core/shared.js";
+import { validateJsflResult } from "../../src/tools/core/run-jsfl.js";
+import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
 import { runPreflightPublish } from "../../src/tools/output/preflight-publish.js";
 
 const fixture = JSON.parse(await readFile("server/test/fixtures/preflight-publish/active-canvas.json", "utf8")) as {

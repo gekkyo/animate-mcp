@@ -123,8 +123,8 @@ const JSFL_GLOBAL_CALLS = new Set([
 const JSFL_CALL_EXCEPTIONS: Record<string, Set<string>> = {
     "library/index": new Set(["restore"]), // Returned by withEditUnlockedLayers from the edit-state dependency.
     "library/ops": new Set(["callback"]), // Higher-order parameter of withSelectedLibraryItem.
-    "scripts/apply-scenes": new Set(["restore"]), // Returned by withTimelineEdit from the edit-state dependency.
-    "scripts/export-library": new Set(["restore"]), // Returned by withTimelineEdit from the edit-state dependency.
+    "frame-scripts/apply-scenes": new Set(["restore"]), // Returned by withTimelineEdit from the edit-state dependency.
+    "frame-scripts/export-library": new Set(["restore"]), // Returned by withTimelineEdit from the edit-state dependency.
     "shared/edit-state": new Set(["callback", "fn", "restore"]), // Callbacks are parameters; restore is returned by saveEditState.
 };
 

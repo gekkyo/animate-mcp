@@ -3,12 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ZodType } from "zod";
-import {
-    invokeToolDefinition,
-    type ToolDeps,
-    type ToolExtra,
-    validateJsflResult,
-} from "../../src/tools/core/shared.js";
+import { validateJsflResult } from "../../src/tools/core/run-jsfl.js";
+import { invokeToolDefinition, type ToolDeps, type ToolExtra } from "../../src/tools/core/tool-definition.js";
 import { testMovieTool } from "../../src/tools/output/test-movie.js";
 import { text, withServer } from "../helpers/fake-animate.js";
 

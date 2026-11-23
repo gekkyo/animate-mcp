@@ -5,7 +5,7 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { SaxesParser } from "saxes";
 import { z } from "zod";
 import { isInside } from "../core/paths.js";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 import { AIR_DESCRIPTOR_FIELDS, missingAirDescriptorDetail, resolveAirDescriptor } from "./get-air-descriptor.js";
 
 const INPUT = z.strictObject({

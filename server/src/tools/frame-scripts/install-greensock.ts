@@ -8,7 +8,7 @@ import {
     installGreensock,
     isGreensockInstalled,
 } from "../../greensock/greensock.js";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 
 const INSTALL_GREENSOCK_INPUT = { confirm: z.boolean().optional(), document: z.string().optional() };
 const GREENSOCK_DOCUMENT_INFO_RESULT = z
@@ -36,7 +36,7 @@ export const installGreensockTool: ToolDefinition<typeof INSTALL_GREENSOCK_INPUT
      */
     run: async ({ confirm, document }: Parameters<ToolCallback<typeof INSTALL_GREENSOCK_INPUT>>[0], deps: ToolDeps) => {
         const info = await deps.jsfl.run(
-            "scripts/install-greensock-info",
+            "frame-scripts/install-greensock-info",
             { __docName: document ?? "" },
             GREENSOCK_DOCUMENT_INFO_RESULT,
         );

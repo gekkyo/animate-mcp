@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { createJsflRunner } from "../../src/tools/core/shared.js";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
 import { registerInspectTimeline } from "../../src/tools/timeline/inspect-timeline.js";
 import { stateLog, text, withServer } from "../helpers/fake-animate.js";
 

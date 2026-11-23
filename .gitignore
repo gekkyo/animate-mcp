@@ -9,8 +9,8 @@ reports/
 research_notes/
 /verification-runs/
 *.ai
-air-sample/*.p12
-air-sample/*.mobileprovision
-air-sample/RECOVER_*
-air-sample/リカバリ_*
+server/verification/assets/air-sample/*.p12
+server/verification/assets/air-sample/*.mobileprovision
+server/verification/assets/air-sample/RECOVER_*
+server/verification/assets/air-sample/リカバリ_*
 .serena

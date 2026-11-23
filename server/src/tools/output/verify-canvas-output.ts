@@ -6,7 +6,7 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import type { Browser } from "playwright-core";
 import { z } from "zod";
 import { isInside } from "../core/paths.js";
-import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/shared.js";
+import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 import { runPublish } from "./publish.js";
 
 const INPUT = {

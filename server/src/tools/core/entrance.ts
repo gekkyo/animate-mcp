@@ -7,7 +7,7 @@ import {
     TOOL_DESCRIPTION_PREVIEW_LENGTH,
     type ToolDefinition,
     type ToolDeps,
-} from "./shared.js";
+} from "./tool-definition.js";
 
 const SEARCH_INPUT = { query: z.string().min(1) };
 const EXECUTE_INPUT = {

@@ -6,7 +6,7 @@ import {
     TOOL_DESCRIPTION_PREVIEW_LENGTH,
     type ToolDefinition,
     type ToolDeps,
-} from "./shared.js";
+} from "./tool-definition.js";
 
 const INSTRUCTIONS_HEADER = `Read and write Adobe Animate timeline scripts as files.
 
