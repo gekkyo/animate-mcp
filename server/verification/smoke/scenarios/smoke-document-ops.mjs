@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
 import { registerCloseDocument } from "../../../dist/tools/document/close-document.js";
+import { registerGetStatus } from "../../../dist/tools/document/get-status.js";
 import { registerOpenDocument } from "../../../dist/tools/document/open-document.js";
 import { registerSaveDocument } from "../../../dist/tools/document/save-document.js";
 import { registerConvertToSymbol } from "../../../dist/tools/timeline/convert-to-symbol.js";
@@ -15,6 +16,7 @@ const runJsfl = toolHandler(registerRunJsfl);
 const openDocument = toolHandler(registerOpenDocument);
 const saveDocument = toolHandler(registerSaveDocument);
 const closeDocument = toolHandler(registerCloseDocument);
+const getStatus = toolHandler(registerGetStatus);
 const convertToSymbol = toolHandler(registerConvertToSymbol);
 /** Extracts the first text result from a tool response.
  * @param result Tool response.
@@ -123,6 +125,19 @@ try {
     console.log(
         "Active-window timing: separate activation Run succeeded; rectangle added only to the disposable document.",
     );
+
+    const status = verifyTool(await getStatus({}), "get_status for the disposable document");
+    assert.ok(Array.isArray(status.documents), "get_status returned no document list");
+    assert.ok(
+        status.documents.some((doc) => doc.name === documentName),
+        "get_status did not list the disposable document",
+    );
+    assert.equal(
+        status.activeDocument?.name,
+        documentName,
+        "get_status did not report the disposable document as active",
+    );
+    console.log(`get_status: ${status.documents.length} open docs; active=${status.activeDocument.name}.`);
 
     const converted = verifyTool(
         await convertToSymbol({

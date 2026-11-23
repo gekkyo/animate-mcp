@@ -42,6 +42,15 @@ const verifyTool = (result, description) => {
  */
 const near = (actual, expected, description) =>
     assert.ok(Math.abs(actual - expected) < 0.1, `${description}: ${actual}`);
+/** Runs JSFL and returns its result after checking for tool errors.
+ * @param code JSFL source to execute.
+ * @returns JSFL result value.
+ */
+const runValue = async (code) => {
+    const result = await runJsfl({ code });
+    assert.equal(result.isError, undefined, message(result));
+    return result.structuredContent?.result;
+};
 
 const tempDir = await mkdtemp(join(tmpdir(), "animate-mcp-edit-elements-"));
 const smokePath = join(tempDir, "edit-elements-as3.fla");
@@ -182,6 +191,38 @@ try {
             `inspect ${kind} tween`,
         );
         const x = before.layers[0].elements[0].x;
+        const interiorDefault = verifyTool(
+            await inspectTimeline({ document: documentName, timeline: 0, layers: [layer], frame: 3 }),
+            `inspect ${kind} tween interior`,
+        );
+        assert.deepEqual(
+            verifyTool(
+                await inspectTimeline({
+                    document: documentName,
+                    timeline: 0,
+                    layers: [layer],
+                    frame: 3,
+                    geometry: false,
+                }),
+                `inspect ${kind} tween interior with explicit default geometry`,
+            ),
+            interiorDefault,
+            "geometry:false changed default output",
+        );
+        const interiorElement = verifyTool(
+            await inspectTimeline({ document: documentName, timeline: 0, layers: [layer], frame: 3, geometry: true }),
+            `inspect ${kind} tween interior geometry`,
+        ).layers[0].elements[0];
+        assert.equal(interiorElement.interpolated, true);
+        assert.ok(Number.isFinite(interiorElement.x) && Number.isFinite(interiorElement.y));
+        assert.ok(Number.isFinite(interiorElement.scaleX) && Number.isFinite(interiorElement.rotation));
+        assert.ok(Number.isFinite(interiorElement.bounds?.left) && Number.isFinite(interiorElement.bounds?.top));
+        assert.equal(
+            Number(await runValue("fl.getDocumentDOM().getTimeline().currentFrame")),
+            0,
+            "inspection did not restore frame",
+        );
+        console.log(`${kind} tween interior geometry: interpolated; geometry present; currentFrame restored.`);
         const rejected = await editElements({
             document: documentName,
             timeline: 0,
@@ -326,12 +367,21 @@ try {
         near(swappedGraphic.scaleY, 0.8, `${targetDocument}: graphic scaleY after swap`);
         near(swappedGraphic.rotation, 35, `${targetDocument}: graphic rotation after swap`);
         const inspectedGraphic = verifyTool(
-            await inspectTimeline({ document: targetDocument, timeline: 0, layers: ["graphic"], frame: 1 }),
+            await inspectTimeline({
+                document: targetDocument,
+                timeline: 0,
+                layers: ["graphic"],
+                frame: 1,
+                geometry: true,
+            }),
             `${targetDocument}: inspect swapped graphic`,
         ).layers[0].elements[0];
         assert.equal(inspectedGraphic.loop, "single frame");
         assert.equal(inspectedGraphic.firstFrame, 2);
-        console.log(`${targetDocument}: graphic loop/firstFrame range and symbol swap preservation: passed`);
+        assert.equal(inspectedGraphic.symbolFrameCount, 3);
+        console.log(
+            `${targetDocument}: graphic loop/firstFrame/symbolFrameCount range and symbol swap preservation: passed`,
+        );
     }
 
     const placed = verifyTool(
