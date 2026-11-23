@@ -16,6 +16,6 @@ Read this before closing a ticket or starting the final round.
 
 ## After the round passes
 
-1. Run `grep -rn "unverified:" server docs` and resolve every hit the run now covers (a fixture comment waiting for "its first live run" is the usual leftover).
+1. Run `npm run check:added-unverified` and judge every listed line against the label-scope rule in `CODING_STANDARDS.md`: an edge inside the ticket's scope stays labelled; anything else is rewritten as a plain reason or "out of scope". A claim must not present an unmeasured range as measured.
 2. Tick the ticket's checkboxes in `.scratch/<feature>/issues/` and record the run directory there.
 3. Ask the user before committing.

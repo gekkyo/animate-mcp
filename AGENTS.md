@@ -1,6 +1,6 @@
 ## Commands
 
-Run `npm run lint|build|test` from the repo root. `server/` has no package.json. `npm test` takes about 2 minutes; its summary lines start with `ℹ tests|pass|fail|skipped`.
+Run `npm run lint|build|test` from the repo root. `server/` has no package.json. `npm test` writes summary lines starting with `ℹ tests|pass|fail|skipped`.
 Before closing each implementation lane, run Biome, ESLint and `npm run check:diff-noise` on changed lintable files and relevant focused tests (`npx tsx --test <file>`; the runner is not vitest).
 
 When briefing an implementation lane, name the `CODING_STANDARDS.md` rules its change touches and require tests that satisfy them; JSFL slot/instance-run tests feed the extraction through `stageLayerNames` (`server/test/lottie/payload.ts`) so collisions fail in `convert`. A briefing can state current behavior: check it with a focused VM test before building on it, and report a contradiction in the same turn.
