@@ -34,12 +34,14 @@
     "prepare": "npm run build",
     "build": "tsc --project server/tsconfig.json",
     "test": "tsx --test \"server/test/**/*.test.ts\"",
+    "test:summary": "node server/scripts/test-summary.mjs",
     "test:coverage": "tsx --test --experimental-test-coverage \"server/test/**/*.test.ts\"",
     "test:verification": "node --test \"server/verification/test/*.test.mjs\"",
     "start": "node server/dist/index.js",
     "call": "node server/scripts/call-tool.mjs",
     "check:diff-noise": "node server/scripts/check-diff-noise.mjs",
     "check:added-unverified": "node server/scripts/check-added-unverified.mjs",
+    "check:probe-citations": "node server/scripts/check-probe-citations.mjs",
     "smoke": "node server/verification/smoke/smoke-all.mjs",
     "smoke:bin": "node server/verification/smoke/smoke-bin.mjs",
     "smoke:replay": "node server/verification/smoke/replay-lottie-render.mjs --strict",
@@ -47,7 +49,7 @@
     "verify:prompt": "node server/verification/verify-batch.mjs prompt",
     "verify:all": "node server/verification/verify-batch.mjs all",
     "test:prompt-e2e": "npm run build && node --test \"server/verification/prompt-e2e/test/*.test.mjs\"",
-    "lint": "biome check && tsc --noEmit --project server/tsconfig.json && tsc --noEmit --project server/test/tsconfig.json && eslint \"server/**/*.ts\" \"server/**/*.mjs\" \"server/jsfl/**/*.jsfl\" && node server/scripts/check-jsfl-duplicate-functions.mjs && node server/verification/smoke/check-doc-run-citations.mjs",
+    "lint": "biome check && tsc --noEmit --project server/tsconfig.json && tsc --noEmit --project server/test/tsconfig.json && eslint \"server/**/*.ts\" \"server/**/*.mjs\" \"server/jsfl/**/*.jsfl\" && node server/scripts/check-jsfl-duplicate-functions.mjs && node server/verification/smoke/check-doc-run-citations.mjs && node server/scripts/check-probe-citations.mjs",
     "format": "biome check --write"
   },
   "dependencies": {
