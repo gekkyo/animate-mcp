@@ -94,7 +94,7 @@ function groupChannelErrors(actual, expected, positionError) {
  * Tells whether a span target keeps the group path's one-frame assumption.
  * A multi-frame item fits only for an admitted instance target, whose rows carry its playback `tm`
  * (one per tween keyframe for a Graphic, one for a MovieClip's continuous appearance; see
- * `instanceSpanTarget` in the entry).
+ * `instanceSpanTarget` in lottie/extraction.jsfl).
  * @param item Animate Library item, possibly missing.
  * @param multiFrame Whether an admitted multi-frame instance target is allowed.
  * @returns True for a one-frame item, or an admitted multi-frame item.
@@ -156,7 +156,7 @@ function addGroupSpan(groups, frames, layer, start, end, ease, customEase, total
     // groupSpanEndpoints proved both endpoints' items exist, so the name read below is safe.
     groups.push({ layer: layer, start: start, end: end, ease: ease, customEase: customEase,
         first: endpoints[0], last: endpoints[1], item: item.name,
-        // The entry picks per-keyframe runs or one appearance run from this token.
+        // lottie/extraction.jsfl picks per-keyframe runs or one appearance run from this token.
         symbolType: instanceBehavior(startEl),
         instanceTarget: instanceTarget, multiFrame: multiFrame });
     return "group";
@@ -364,7 +364,7 @@ function holdPosesAgree(actual, expected) {
  * constant hold run. A layer of non-rotating instance spans needs no pivot fit
  * (the origin is exact). Frames outside the spans are suppressed so the layer emits one local
  * shape row (or one instance row when the target is a nested symbol).
- * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`).
+ * @param state Span maps owned by export-lottie.jsfl (`groupSpans`, `groupStarts`, `groupSuppress`).
  * @param scope Library item name, or an empty string for the main timeline.
  * @param layerFrames Converted scope-layer frames.
  * @param layerIndex Zero-based scope layer index.
@@ -476,7 +476,7 @@ function scopeMapKey(scope) {
 /**
  * Turns a committed group layer back into baked output after extraction proved it unsafe.
  * The caller re-runs extraction so the layer reads world coordinates at every frame.
- * @param state Span maps owned by the entry (`groupSpans`, `groupStarts`, `groupSuppress`,
+ * @param state Span maps owned by export-lottie.jsfl (`groupSpans`, `groupStarts`, `groupSuppress`,
  *     `groupSlots`, `bakeResults`) plus the exported frame range.
  * @param scope Library item name, or an empty string for the main timeline.
  * @param layerIndex Zero-based scope layer index.

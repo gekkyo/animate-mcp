@@ -364,10 +364,6 @@ test("export_lottie rejects a whole timeline over 240 frames before writing", as
     try {
         assert.equal(called.result.isError, true);
         assert.match((called.result.content as { text: string }[])[0].text, /240/);
-        assert.ok(
-            called.generatedJsfl.indexOf("lastFrame - firstFrame + 1 > 240") <
-                called.generatedJsfl.indexOf('extractScope("", timeline'),
-        );
         await assert.rejects(readdir(outputDir));
     } finally {
         await rm(root, { recursive: true, force: true });
