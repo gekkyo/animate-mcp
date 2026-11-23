@@ -63,6 +63,30 @@ export type LayerOpacityCurveKey = {
 };
 /** A Motion alpha curve over one flattened layer slot. */
 export type LayerOpacityCurve = { start: number; end: number; slot: number; keys: LayerOpacityCurveKey[] };
+/** One Motion transform curve key: frame, x/y values, hold flag and outgoing/incoming handles. */
+export type MotionTransformCurveKey = {
+    frame: number;
+    x: number;
+    y: number;
+    /** True for a baked hold key (handles are ignored). */
+    hold: boolean;
+    nextDelta: number;
+    nextX: number;
+    nextY: number;
+    previousDelta: number;
+    previousX: number;
+    previousY: number;
+};
+/** A Motion transform curve over one instance slot: position, rotation or scale. */
+export type MotionTransformCurve = {
+    start: number;
+    end: number;
+    slot: number;
+    property: "p" | "r" | "s";
+    keys: MotionTransformCurveKey[];
+};
+/** A Motion transform point (the pivot rotation and scale act about) in asset space. */
+export type MotionTransformAnchor = { start: number; slot: number; x: number; y: number };
 /** A symbol definition: its own timeline of contours, spans and nested instances in symbol-local time. */
 export type ExportSymbol = {
     id: string;
@@ -73,6 +97,8 @@ export type ExportSymbol = {
     instances: ExportInstance[];
     opacities: LayerOpacity[];
     opacityCurves: LayerOpacityCurve[];
+    transformCurves: MotionTransformCurve[];
+    transformAnchors: MotionTransformAnchor[];
     diagnostics: LottieDiagnostic[];
     /** Non-negative shift that moves the definition's content into a precomp viewport. */
     offsetX: number;
@@ -455,6 +481,165 @@ function parseOpacityCurveRow(fields: string[], frameBase: number): LayerOpacity
 }
 
 /**
+ * Parses one Motion transform anchor row.
+ * @param fields Row fields.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @returns Parsed transform point in asset space.
+ */
+function parseTransformAnchorRow(fields: string[], frameBase: number): MotionTransformAnchor {
+    const [, startText, slotText, xText, yText] = fields;
+    const start = Number(startText) - frameBase;
+    const slot = Number(slotText);
+    const x = Number(xText);
+    const y = Number(yText);
+    if (
+        fields.length !== 5 ||
+        !startText ||
+        !slotText ||
+        !xText ||
+        !yText ||
+        !Number.isFinite(start) ||
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+    ) {
+        throw new Error(`Animate returned an invalid Lottie Motion transform point at slot ${slotText ?? "?"}.`);
+    }
+    return { start, slot, x, y };
+}
+
+/**
+ * Parses one Motion transform curve row in local frames.
+ * @param fields Row fields.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @returns Parsed position, rotation or scale curve.
+ */
+function parseTransformCurveRow(fields: string[], frameBase: number): MotionTransformCurve {
+    const [, startText, endText, slotText, propertyText, keyText] = fields;
+    const start = Number(startText) - frameBase;
+    const end = Number(endText) - frameBase;
+    const slot = Number(slotText);
+    const property = propertyText as MotionTransformCurve["property"];
+    if (
+        fields.length !== 6 ||
+        !startText ||
+        !endText ||
+        !slotText ||
+        !keyText ||
+        (property !== "p" && property !== "r" && property !== "s") ||
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        end <= start
+    ) {
+        throw new Error(`Animate returned an invalid Lottie Motion transform curve at frame ${startText ?? "?"}.`);
+    }
+    const keys = keyText.split(";").map((part) => {
+        const values = part.split(",").map(Number);
+        if (values.length !== 10 || values.some((value) => !Number.isFinite(value))) {
+            throw new Error(`Animate returned invalid Lottie Motion transform keys at frame ${startText}.`);
+        }
+        if (values[3] !== 0 && values[3] !== 1) {
+            throw new Error(`Animate returned invalid Lottie Motion transform keys at frame ${startText}.`);
+        }
+        return {
+            frame: values[0] - frameBase,
+            x: values[1],
+            y: values[2],
+            hold: values[3] === 1,
+            nextDelta: values[4],
+            nextX: values[5],
+            nextY: values[6],
+            previousDelta: values[7],
+            previousX: values[8],
+            previousY: values[9],
+        };
+    });
+    /**
+     * Tells whether one curve segment can be written as one Lottie easing.
+     * @param key Segment start key.
+     * @param next Segment end key.
+     * @returns True when the handles and the shared X/Y easing are valid.
+     */
+    const validSegment = (key: MotionTransformCurveKey, next: MotionTransformCurveKey) => {
+        const duration = next.frame - key.frame;
+        if (!(duration > 0) || key.nextDelta < -1e-6 || key.nextDelta > duration + 1e-6) {
+            return false;
+        }
+        if (next.previousDelta > 1e-6 || next.previousDelta < -duration - 1e-6) {
+            return false;
+        }
+        if (property === "r") {
+            return true;
+        }
+        const deltaX = next.x - key.x;
+        const deltaY = next.y - key.y;
+        const flatX = Math.abs(deltaX) < 1e-9;
+        const flatY = Math.abs(deltaY) < 1e-9;
+        // Both flat holds; one flat dimension borrows the moving dimension's easing.
+        if (flatX || flatY) {
+            return true;
+        }
+        const outYx = (key.nextX - key.x) / deltaX;
+        const outYy = (key.nextY - key.y) / deltaY;
+        const inYx = (next.previousX - key.x) / deltaX;
+        const inYy = (next.previousY - key.y) / deltaY;
+        return Math.abs(outYx - outYy) <= 1e-4 && Math.abs(inYx - inYy) <= 1e-4;
+    };
+    const invalid =
+        keys.length < 2 ||
+        Math.abs(keys[0].frame - start) > 1e-6 ||
+        Math.abs(keys[keys.length - 1].frame - end) > 1e-6 ||
+        keys.some((key, index) => index > 0 && key.frame <= keys[index - 1].frame) ||
+        keys.some((key, index) => index < keys.length - 1 && !key.hold && !validSegment(key, keys[index + 1]));
+    if (invalid) {
+        throw new Error(`Animate returned invalid Lottie Motion transform keys at frame ${startText}.`);
+    }
+    return { start, end, slot, property, keys };
+}
+
+/**
+ * Adds one Motion transform point row to a scope, refusing a duplicate slot/start.
+ * @param anchors Scope transform points.
+ * @param fields Row fields.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @param where Scope description used in errors.
+ */
+function pushTransformAnchor(
+    anchors: MotionTransformAnchor[],
+    fields: string[],
+    frameBase: number,
+    where: string,
+): void {
+    const anchor = parseTransformAnchorRow(fields, frameBase);
+    if (anchors.some((entry) => entry.start === anchor.start && entry.slot === anchor.slot)) {
+        throw new Error(`Animate returned duplicate Lottie Motion transform point ${anchor.slot}${where}.`);
+    }
+    anchors.push(anchor);
+}
+
+/**
+ * Adds one Motion transform curve row to a scope, refusing a duplicate start/slot/property.
+ * @param curves Scope transform curves.
+ * @param fields Row fields.
+ * @param frameBase Offset from the wire frame to the local frame.
+ * @param where Scope description used in errors.
+ */
+function pushTransformCurve(curves: MotionTransformCurve[], fields: string[], frameBase: number, where: string): void {
+    const curve = parseTransformCurveRow(fields, frameBase);
+    if (
+        curves.some(
+            (entry) => entry.start === curve.start && entry.slot === curve.slot && entry.property === curve.property,
+        )
+    ) {
+        throw new Error(`Animate returned duplicate Lottie Motion transform curve ${curve.slot}${where}.`);
+    }
+    curves.push(curve);
+}
+
+/**
  * Parses one instance row of the current scope.
  * @param fields Row fields.
  * @param frameCount Parent scope length that the visible range must fit.
@@ -563,6 +748,8 @@ export function parseExtraction(
     instances: ExportInstance[];
     opacities: LayerOpacity[];
     opacityCurves: LayerOpacityCurve[];
+    transformCurves: MotionTransformCurve[];
+    transformAnchors: MotionTransformAnchor[];
     symbols: ExportSymbol[];
     diagnostics: LottieDiagnostic[];
 } {
@@ -622,6 +809,8 @@ export function parseExtraction(
     const instances: ExportInstance[] = [];
     const opacities: LayerOpacity[] = [];
     const opacityCurves: LayerOpacityCurve[] = [];
+    const transformCurves: MotionTransformCurve[] = [];
+    const transformAnchors: MotionTransformAnchor[] = [];
     const symbols: ExportSymbol[] = [];
     // A section is one symbol's timeline; stage rows precede every section.
     let scope: ExportSymbol | undefined;
@@ -668,6 +857,8 @@ export function parseExtraction(
                 instances: [],
                 opacities: [],
                 opacityCurves: [],
+                transformCurves: [],
+                transformAnchors: [],
                 diagnostics: [],
                 offsetX,
                 offsetY,
@@ -681,7 +872,11 @@ export function parseExtraction(
             continue;
         }
         if (scope) {
-            // Symbol rows mirror stage rows in symbol-local frames.
+            // Symbol rows mirror stage rows in symbol-local frames; T rows carry no frame.
+            if (rowType === "T") {
+                pushTransformAnchor(scope.transformAnchors, fields, 0, ` in Lottie symbol ${scope.id}`);
+                continue;
+            }
             const localFrame = Number(fields[1]);
             if (!Number.isInteger(localFrame) || localFrame < 0 || localFrame >= scope.frames.length) {
                 throw new Error(`Animate returned a row outside the timeline of Lottie symbol ${scope.id}.`);
@@ -728,9 +923,15 @@ export function parseExtraction(
                     throw new Error(`Animate returned duplicate Lottie layer opacity curve ${curve.slot} ${where}.`);
                 }
                 scope.opacityCurves.push(curve);
+            } else if (rowType === "M") {
+                pushTransformCurve(scope.transformCurves, fields, 0, ` ${where}`);
             } else {
                 throw new Error(`Animate returned an unknown Lottie symbol record ${rowType}.`);
             }
+            continue;
+        }
+        if (rowType === "T") {
+            pushTransformAnchor(transformAnchors, fields, startFrameIndex, "");
             continue;
         }
         const frameText = fields[1];
@@ -787,6 +988,8 @@ export function parseExtraction(
                 throw new Error(`Animate returned duplicate Lottie layer opacity curve ${curve.slot}.`);
             }
             opacityCurves.push(curve);
+        } else if (rowType === "M") {
+            pushTransformCurve(transformCurves, fields, startFrameIndex, "");
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -820,6 +1023,8 @@ export function parseExtraction(
         instances,
         opacities,
         opacityCurves,
+        transformCurves,
+        transformAnchors,
         symbols,
         diagnostics: uniqueDiagnostics,
     };

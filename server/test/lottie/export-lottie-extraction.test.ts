@@ -121,6 +121,100 @@ test("export_lottie decodes a C row through the tool", async () => {
     }
 });
 
+test("export_lottie decodes Motion transform rows through the tool", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-motion-transform-"));
+    const outputDir = join(root, "out");
+    const path = join(root, "movie.fla");
+    const rows = [
+        "I|0|sym|Sym|loop|0|0|3|1|0|0|1|100|100|100",
+        "T|0|0|40|50",
+        "M|0|2|0|p|0,140,110,0,0.5,240,135,0,140,110;2,340,160,0,0,340,160,-0.5,340,160",
+        "M|0|2|0|r|0,0,0,0,0.5,30,0,0,0,0;2,60,0,0,0,60,0,-0.5,60,0",
+        "M|0|2|0|s|0,100,100,0,0.5,125,125,0,100,100;2,150,150,0,0,150,150,-0.5,150,150",
+        "A|sym|Sym|3|0|0",
+    ];
+    const called = await callExportLottie(path, { outputDir }, extractionWithRows(path, rows, 0, 2, 3));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const layer = animation.layers.find(({ ty }: { ty: number }) => ty === 0);
+        assert.deepEqual(layer.ks.a, { a: 0, k: [40, 50, 0] });
+        assert.deepEqual(layer.ks.p.k, [
+            {
+                t: 0,
+                s: [140, 110, 0],
+                e: [340, 160, 0],
+                o: { x: 0.25, y: 0.5 },
+                i: { x: 0.75, y: 1 },
+            },
+            { t: 2, s: [340, 160, 0] },
+        ]);
+        assert.deepEqual(layer.ks.r.k[0], {
+            t: 0,
+            s: [0],
+            e: [60],
+            o: { x: 0.25, y: 0.5 },
+            i: { x: 0.75, y: 1 },
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie refuses a Motion transform curve whose range misses its instance row", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-motion-transform-end-"));
+    const outputDir = join(root, "out");
+    const path = join(root, "movie.fla");
+    const rows = [
+        "I|0|sym|Sym|loop|0|0|3|1|0|0|1|100|100|100",
+        "T|0|0|40|50",
+        // Every curve ends at frame 1 while the instance row is visible through frame 2; silently
+        // dropping all three would leave a static layer, so the conversion must refuse it.
+        "M|0|1|0|p|0,140,110,0,0.5,240,135,0,140,110;1,340,160,0,0,340,160,-0.5,340,160",
+        "M|0|1|0|r|0,0,0,0,0.5,30,0,0,0,0;1,60,0,0,0,60,0,-0.5,60,0",
+        "M|0|1|0|s|0,100,100,0,0.5,125,125,0,100,100;1,150,150,0,0,150,150,-0.5,150,150",
+        "A|sym|Sym|3|0|0",
+    ];
+    const called = await callExportLottie(path, { outputDir }, extractionWithRows(path, rows, 0, 2, 3));
+    try {
+        assert.equal(called.result.isError, true);
+        assert.match(JSON.stringify(called.result), /incomplete Lottie Motion transform curves/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
+test("export_lottie decodes a multi-segment Motion transform curve", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-motion-multi-"));
+    const outputDir = join(root, "out");
+    const path = join(root, "movie.fla");
+    const rows = [
+        "I|0|sym|Sym|loop|0|0|3|1|0|0|1|100|100|100",
+        "T|0|0|40|50",
+        "M|0|2|0|p|0,140,110,0,0.333,190,122.5,0,140,110;1,240,135,0,0.333,290,147.5,-0.333,240,135;2,340,160,0,0,340,160,-0.333,290,147.5",
+        "M|0|2|0|r|0,0,0,0,0.333,15,0,0,0,0;1,30,0,0,0.333,45,0,-0.333,30,0;2,60,0,0,0,60,0,-0.333,45,0",
+        "M|0|2|0|s|0,100,100,0,0.333,112.5,112.5,0,100,100;1,125,125,0,0.333,137.5,137.5,-0.333,125,125;2,150,150,0,0,150,150,-0.333,137.5,137.5",
+        "A|sym|Sym|3|0|0",
+    ];
+    const called = await callExportLottie(path, { outputDir }, extractionWithRows(path, rows, 0, 2, 3));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const layer = animation.layers.find(({ ty }: { ty: number }) => ty === 0);
+        assert.deepEqual(
+            layer.ks.p.k.map(({ t }: { t: number }) => t),
+            [0, 1, 2],
+        );
+        assert.equal(layer.ks.r.k.length, 3);
+        assert.equal(layer.ks.s.k.length, 3);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
 test("later ranges start instance rows and the flattened fallback at the same symbol frame", async () => {
     /**
      * Reads the first x of the first shape row at a stage frame.

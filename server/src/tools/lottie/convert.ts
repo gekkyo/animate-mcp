@@ -10,6 +10,7 @@ import {
     type LayerOpacity,
     type LayerOpacityCurve,
     type LottieDiagnostic,
+    type MotionTransformCurve,
     parseExtraction,
 } from "./protocol.js";
 
@@ -453,6 +454,8 @@ type ScopeInput = {
     instances: ExportInstance[];
     opacities: LayerOpacity[];
     opacityCurves: LayerOpacityCurve[];
+    transformCurves: MotionTransformCurve[];
+    transformAnchors: { start: number; slot: number; x: number; y: number }[];
     diagnostics: LottieDiagnostic[];
     /** Offset from a local frame to the 1-based frame number used in diagnostics. */
     frameBase: number;
@@ -626,6 +629,56 @@ function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimate
         sa: { a: 0, k: 0 },
         nm: "Transform",
     };
+}
+
+/**
+ * Builds one Motion transform property's Lottie keys.
+ * The JSFL writes either curve keys with handles or per-frame hold keys.
+ * @param curve Position, rotation or scale curve.
+ * @returns Lottie keyframes.
+ */
+function motionTransformProperty(curve: MotionTransformCurve): LottieKey<number[]>[] {
+    /**
+     * Shapes one key's value array for its property.
+     * @param x X ordinate (the only ordinate for rotation).
+     * @param y Y ordinate.
+     * @returns Lottie value array.
+     */
+    const values = (x: number, y: number) => {
+        if (curve.property === "r") {
+            return [x];
+        }
+        return curve.property === "p" ? [x, y, 0] : [x, y, 100];
+    };
+    return curve.keys.map((key, index) => {
+        if (key.hold) {
+            return { t: key.frame, s: values(key.x, key.y), h: 1 };
+        }
+        const next = curve.keys[index + 1];
+        if (!next) {
+            return { t: key.frame, s: values(key.x, key.y) };
+        }
+        const duration = next.frame - key.frame;
+        const deltaX = next.x - key.x;
+        const deltaY = curve.property === "r" ? 0 : next.y - key.y;
+        const flatX = Math.abs(deltaX) < 1e-9;
+        const flatY = Math.abs(deltaY) < 1e-9;
+        // A zero-delta segment holds; a flat dimension borrows the moving one's easing.
+        if (curve.property === "r" ? flatX : flatX && flatY) {
+            return { t: key.frame, s: values(key.x, key.y), h: 1 };
+        }
+        const delta = flatX ? deltaY : deltaX;
+        const nextHandle = flatX ? key.nextY : key.nextX;
+        const previousHandle = flatX ? next.previousY : next.previousX;
+        const value = flatX ? key.y : key.x;
+        return {
+            t: key.frame,
+            s: values(key.x, key.y),
+            e: values(next.x, next.y),
+            o: { x: key.nextDelta / duration, y: (nextHandle - value) / delta },
+            i: { x: 1 + next.previousDelta / duration, y: (previousHandle - value) / delta },
+        };
+    });
 }
 
 /**
@@ -907,7 +960,36 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             symbol.offsetY,
             instance.alpha,
         );
-        if (span) {
+        // A Motion transform run carries its own p/r/s curves and pivot; a Classic group span on the
+        // same slot belongs to another run, so the Motion rows take precedence.
+        const motionCurves = scope.transformCurves.filter(
+            (curve) => curve.slot === instance.index && curve.start === instance.visibleStart,
+        );
+        const motionAnchor = scope.transformAnchors.find(
+            (anchor) => anchor.slot === instance.index && anchor.start === instance.visibleStart,
+        );
+        if (motionCurves.length > 0) {
+            const byProperty = new Map(motionCurves.map((curve) => [curve.property, curve]));
+            for (const property of ["p", "r", "s"] as const) {
+                const curve = byProperty.get(property);
+                // The filter already pinned the start; the end must still cover the instance row.
+                if (!curve || curve.end !== instance.visibleEnd - 1) {
+                    throw new Error(
+                        `Animate returned incomplete Lottie Motion transform curves for slot ${instance.index}.`,
+                    );
+                }
+            }
+            if (!motionAnchor) {
+                throw new Error(`Animate returned a Lottie Motion transform curve without its pivot.`);
+            }
+            layerTransform = {
+                o: { a: 0, k: instance.alpha },
+                a: { a: 0, k: [motionAnchor.x, motionAnchor.y, 0] },
+                p: { a: 1, k: motionTransformProperty(byProperty.get("p")!) },
+                r: { a: 1, k: motionTransformProperty(byProperty.get("r")!) },
+                s: { a: 1, k: motionTransformProperty(byProperty.get("s")!) },
+            };
+        } else if (span) {
             const spans = scope.groupSpans
                 .filter((candidate) => candidate.slot === instanceSlot)
                 .sort((a, b) => a.start - b.start);
@@ -1081,6 +1163,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 instances: symbol.instances,
                 opacities: symbol.opacities,
                 opacityCurves: symbol.opacityCurves,
+                transformCurves: symbol.transformCurves,
+                transformAnchors: symbol.transformAnchors,
                 diagnostics: symbol.diagnostics,
                 frameBase: 0,
             },
@@ -1106,6 +1190,8 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             instances: input.instances,
             opacities: input.opacities,
             opacityCurves: input.opacityCurves,
+            transformCurves: input.transformCurves,
+            transformAnchors: input.transformAnchors,
             diagnostics: input.diagnostics,
             frameBase: input.startFrameIndex,
         },

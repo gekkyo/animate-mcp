@@ -3702,6 +3702,804 @@ test("Lottie export holds the last curve value after a Motion alpha span", async
     });
 });
 
+/**
+ * Builds a Motion XML whose position, rotation and scale channels carry two keys.
+ * Position anchors are deltas from the span start; rotation is degrees and scale percent.
+ * @param channels Channel start/end anchors.
+ * @param channels.x Position X anchors (a delta from the span start).
+ * @param channels.y Position Y anchors (a delta from the span start).
+ * @param channels.rotation Rotation anchors in degrees.
+ * @param channels.scale Scale anchors in percent.
+ * @param curve Normalized cubic control points.
+ * @param spanLength Frames between the span's keyframes.
+ * @param xCurve Optional separate X control points, so a test can make X and Y differ.
+ * @param transformPoint Transform point percentages of the symbol bounds.
+ * @param alpha Optional constant Alpha_Amount anchor.
+ * @returns Motion object XML.
+ */
+const motionTransformXml = (
+    channels: { x: [number, number]; y: [number, number]; rotation: [number, number]; scale: [number, number] },
+    curve: [number, number, number, number] = [0.25, 0.25, 0.75, 0.75],
+    spanLength = 2,
+    xCurve: [number, number, number, number] = curve,
+    transformPoint: [number, number] = [0.5, 0.5],
+    alpha?: number,
+) => {
+    const timeScale = 24000;
+    const duration = spanLength * (timeScale / 24);
+    /**
+     * Writes one two-key channel with the same normalized handles.
+     * @param id Property id.
+     * @param start Start anchor.
+     * @param end End anchor.
+     * @param points Normalized cubic control points for this channel.
+     * @returns Property XML.
+     */
+    const channel = (id: string, start: number, end: number, points = curve) => {
+        const delta = end - start;
+        return `<Property id="${id}"><Keyframe anchor="0,${start}" next="${duration * points[0]},${start + delta * points[1]}" previous="0,${start}" roving="0" timevalue="0"/><Keyframe anchor="0,${end}" next="0,${end}" previous="${-duration * (1 - points[2])},${start + delta * points[3]}" roving="0" timevalue="${duration}"/></Property>`;
+    };
+    const colors =
+        alpha === undefined
+            ? ""
+            : `<PropertyContainer id="Colors"><Property id="Alpha_Amount"><Keyframe anchor="0,${alpha}" next="0,${alpha}" previous="0,${alpha}" roving="0" timevalue="0"/></Property></PropertyContainer>`;
+    return `<AnimationCore TimeScale="${timeScale}" Version="1" duration="${duration}"><TimeMap strength="0" type="Quadratic"/><Settings orientToPath="0" xformPtXOffsetPct="${transformPoint[0]}" xformPtYOffsetPct="${transformPoint[1]}" xformPtZOffsetPixels="0"/><PropertyContainer id="Basic_Motion">${channel("Motion_X", ...channels.x, xCurve)}${channel("Motion_Y", ...channels.y)}${channel("Rotation_Z", ...channels.rotation)}</PropertyContainer><PropertyContainer id="Transformation">${channel("Scale_X", ...channels.scale)}${channel("Scale_Y", ...channels.scale)}</PropertyContainer>${colors}</AnimationCore>`;
+};
+
+/**
+ * Builds the stage matrix of a Motion pose about a transform point.
+ * @param progress Curve progress from 0 to 1.
+ * @param localT Transform point in symbol-local coordinates (the Move symbol's (40,50) by default).
+ * @param localT.x Transform point X.
+ * @param localT.y Transform point Y.
+ * @param startPose Span-start origin.
+ * @param startPose.x Span-start origin X.
+ * @param startPose.y Span-start origin Y.
+ * @returns Animate-style matrix.
+ */
+const transformPose = (
+    progress: number,
+    localT: { x: number; y: number } = { x: 40, y: 50 },
+    startPose: { x: number; y: number } = { x: 100, y: 60 },
+) => {
+    const radians = (60 * progress * Math.PI) / 180;
+    const scale = 1 + 0.5 * progress;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const t = { x: startPose.x + localT.x + 200 * progress, y: startPose.y + localT.y + 50 * progress };
+    return {
+        a: cos * scale,
+        b: sin * scale,
+        c: -sin * scale,
+        d: cos * scale,
+        tx: t.x - (localT.x * cos - localT.y * sin) * scale,
+        ty: t.y - (localT.x * sin + localT.y * cos) * scale,
+    };
+};
+
+/**
+ * Solves one normalized cubic's value at a time fraction.
+ * @param curve Normalized control points.
+ * @param target Time fraction.
+ * @returns Value fraction.
+ */
+const curveProgress = (curve: [number, number, number, number], target: number) => {
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 60; step++) {
+        const mid = (low + high) / 2;
+        const inverse = 1 - mid;
+        const x = 3 * inverse * inverse * mid * curve[0] + 3 * inverse * mid * mid * curve[2] + mid ** 3;
+        if (x < target) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    const u = (low + high) / 2;
+    const inverse = 1 - u;
+    return 3 * inverse * inverse * u * curve[1] + 3 * inverse * u * u * curve[3] + u ** 3;
+};
+
+test("Lottie export writes a Motion transform span as instance p/r/s curves", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({
+                x: [0, 200],
+                y: [0, 50],
+                rotation: [0, 60],
+                scale: [100, 150],
+            }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("T|0|0|40|50")),
+        rows.join(";"),
+    );
+    for (const property of ["p", "r", "s"]) {
+        assert.ok(
+            rows.some((row) => row.startsWith(`M|0|2|0|${property}|`)),
+            rows.join(";"),
+        );
+    }
+    // A fully curved transform needs no tween-baked diagnostic.
+    assert.ok(!rows.some((row) => row.includes("|tween-baked|motion")), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.a, { a: 0, k: [40, 50, 0] });
+    assert.deepEqual(layer.ks.p, {
+        a: 1,
+        k: [
+            {
+                t: 0,
+                s: [140, 110, 0],
+                e: [340, 160, 0],
+                o: { x: 0.25, y: 0.25 },
+                i: { x: 0.75, y: 0.75 },
+            },
+            { t: 2, s: [340, 160, 0] },
+        ],
+    });
+    assert.deepEqual(layer.ks.r, {
+        a: 1,
+        k: [
+            { t: 0, s: [0], e: [60], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [60] },
+        ],
+    });
+    assert.deepEqual(layer.ks.s, {
+        a: 1,
+        k: [
+            {
+                t: 0,
+                s: [100, 100, 100],
+                e: [150, 150, 100],
+                o: { x: 0.25, y: 0.25 },
+                i: { x: 0.75, y: 0.75 },
+            },
+            { t: 2, s: [150, 150, 100] },
+        ],
+    });
+});
+
+test("Lottie export bakes one Motion transform property when its X and Y curves differ", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            // X and Y differ in both value and time handles, so position cannot share one easing.
+            motionXML: motionTransformXml(
+                { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                [0.25, 0.8, 0.75, 0.75],
+                2,
+                [0.4, 0.25, 0.75, 0.75],
+            ),
+            matrices: [transformPose(0), transformPose(curveProgress([0.25, 0.8, 0.75, 0.75], 0.5)), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const progress = curveProgress([0.25, 0.8, 0.75, 0.75], 0.5);
+    const rows = String(run.result).split("\n");
+    // A partly baked transform still reports its bake.
+    assert.ok(rows.includes("D|1|Move|tween-baked|motion"), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    // Position keeps one hold key per frame; rotation and scale still curve.
+    assert.deepEqual(layer.ks.p, {
+        a: 1,
+        k: [
+            { t: 0, s: [140, 110, 0], h: 1 },
+            { t: 1, s: [140 + 200 * progress, 110 + 50 * progress, 0], h: 1 },
+            { t: 2, s: [340, 160, 0], h: 1 },
+        ],
+    });
+    assert.equal(layer.ks.r.a, 1);
+    assert.ok((layer.ks.r.k as Array<{ o?: unknown }>).some((key) => key.o));
+});
+
+test("Lottie export keeps a Motion span flattened when no transform curve is writable", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            // Single-key channels carry no handles, so every property stays baked.
+            motionXML: `<AnimationCore TimeScale="24000" Version="1" duration="2000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer></AnimationCore>`,
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("T|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("S|0|0|Move|")),
+        rows.join(";"),
+    );
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+});
+
+test("Lottie export reads Motion transform curves in a range that starts after frame 0", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        startFrame: 3,
+        endFrame: 5,
+        tweenSpan: {
+            start: 2,
+            end: 4,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({
+                x: [0, 200],
+                y: [0, 50],
+                rotation: [0, 60],
+                scale: [100, 150],
+            }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("M|2|4|0|p|")),
+        rows.join(";"),
+    );
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    assert.deepEqual(
+        (layer.ks.p.k as Array<{ t: number }>).map(({ t }) => t),
+        [0, 2],
+    );
+    assert.deepEqual((layer.ks.p.k as Array<{ s: number[] }>)[0].s, [140, 110, 0]);
+});
+
+test("Lottie export stops a static instance run at a Motion transform span", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", symbolType: "movie clip", matrix: transformPose(0) }],
+        parentFrameCount: 4,
+        tweenSpan: {
+            start: 1,
+            end: 3,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({
+                x: [0, 200],
+                y: [0, 50],
+                rotation: [0, 60],
+                scale: [100, 150],
+            }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layers = animationOf(run.result).layers.filter(({ ty }) => ty === 0);
+    // The held lead is its own static run; the span's row must not swallow it or overlap it.
+    const staticLayer = layers.find(({ ip }) => ip === 0);
+    assert.ok(staticLayer);
+    assert.equal(staticLayer.op, 1);
+    const motionLayer = layers.find(({ ip }) => ip === 1);
+    assert.ok(motionLayer);
+    assert.equal(motionLayer.op, 4);
+});
+
+test("Lottie export writes several Motion transform spans in one slot", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 6,
+        tweenSpans: [
+            {
+                start: 0,
+                end: 1,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml(
+                    { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                    [0.25, 0.25, 0.75, 0.75],
+                    1,
+                ),
+                matrices: [transformPose(0), transformPose(1)],
+            },
+            {
+                start: 3,
+                end: 4,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml(
+                    { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                    [0.25, 0.25, 0.75, 0.75],
+                    1,
+                ),
+                matrices: [transformPose(0), transformPose(1)],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("M|0|1|0|p|")),
+        rows.join(";"),
+    );
+    assert.ok(
+        rows.some((row) => row.startsWith("M|3|4|0|p|")),
+        rows.join(";"),
+    );
+    const layers = animationOf(run.result).layers.filter(({ ty }) => ty === 0);
+    const curved = layers.filter((layer: { ks: { p: { a?: number } } }) => layer.ks.p.a === 1);
+    assert.equal(curved.length, 2);
+    // Two Motion runs and the static frames between them never overlap.
+    assert.deepEqual(
+        layers.map(({ ip, op }: { ip: number; op: number }) => [ip, op]).sort((a, b) => a[0] - b[0]),
+        [
+            [0, 2],
+            [2, 3],
+            [3, 5],
+            [5, 6],
+        ],
+    );
+});
+
+test("Lottie export keeps a Motion transform span flattened when the range ends inside it", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        startFrame: 1,
+        endFrame: 2,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("T|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("S|0|0|Move|")),
+        rows.join(";"),
+    );
+    assert.ok(rows.includes("D|0|Move|tween-baked|motion"), rows.join(";"));
+});
+
+test("Lottie export keeps a Motion transform span flattened when the range starts inside it", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 6,
+        startFrame: 2,
+        endFrame: 5,
+        tweenSpan: {
+            start: 0,
+            end: 4,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml(
+                { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                [0.25, 0.25, 0.75, 0.75],
+                4,
+            ),
+            matrices: [0, 0.25, 0.5, 0.75, 1].map((progress) => transformPose(progress)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("S|1|0|Move|")),
+        rows.join(";"),
+    );
+});
+
+test("Lottie export flattens a Motion transform span with a mirrored frame", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 100], y: [0, 100], rotation: [0, 0], scale: [100, -100] }),
+            matrices: [
+                { a: 1, b: 0, c: 0, d: 1, tx: 100, ty: 100 },
+                { a: -0.5, b: 0, c: 0, d: 1, tx: 150, ty: 150 },
+                { a: -1, b: 0, c: 0, d: 1, tx: 200, ty: 200 },
+            ],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("S|0|0|Move|")),
+        rows.join(";"),
+    );
+});
+
+test("Lottie export holds flat Motion rotation and scale keys", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 0], scale: [100, 100] }),
+            matrices: [0, 0.5, 1].map((progress) => ({
+                a: 1,
+                b: 0,
+                c: 0,
+                d: 1,
+                tx: 140 + 200 * progress,
+                ty: 110 + 50 * progress,
+            })),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    // A zero-delta segment holds instead of writing null easing handles.
+    assert.deepEqual(layer.ks.r, {
+        a: 1,
+        k: [
+            { t: 0, s: [0], h: 1 },
+            { t: 2, s: [0] },
+        ],
+    });
+    assert.deepEqual(layer.ks.s, {
+        a: 1,
+        k: [
+            { t: 0, s: [100, 100, 100], h: 1 },
+            { t: 2, s: [100, 100, 100] },
+        ],
+    });
+});
+
+test("Lottie export flattens a Motion transform span whose pivot estimate misses the poses", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+            matrices: [transformPose(0), { ...transformPose(0.5), tx: transformPose(0.5).tx + 2 }, transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("S|0|0|Move|")),
+        rows.join(";"),
+    );
+    assert.ok(rows.includes("D|1|Move|tween-baked|motion"), rows.join(";"));
+});
+
+test("Lottie export flattens adjacent Motion transform spans instead of double-covering their join", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpans: [
+            {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml(
+                    { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                    [0.25, 0.25, 0.75, 0.75],
+                    2,
+                ),
+                matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+            },
+            {
+                start: 2,
+                end: 4,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml(
+                    { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                    [0.25, 0.25, 0.75, 0.75],
+                    2,
+                ),
+                matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("T|")), rows.join(";"));
+    // Both spans stay sampled and baked; neither disappears from the export.
+    for (const frame of [0, 3, 4]) {
+        assert.ok(
+            rows.some((row) => row.startsWith(`S|${frame}|0|Move|`)),
+            rows.join(";"),
+        );
+    }
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+});
+
+test("Lottie export writes the Motion transform point in the shifted asset space", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        shapePoints: [
+            [-20, -10],
+            [20, -10],
+            [20, 10],
+            [-20, 10],
+        ],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+            matrices: [
+                transformPose(0, { x: 0, y: 0 }),
+                transformPose(0.5, { x: 0, y: 0 }),
+                transformPose(1, { x: 0, y: 0 }),
+            ],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    // The symbol bounds start at (-20,-10), so the viewport shifts content by (21,11).
+    assert.deepEqual(layer.ks.a, { a: 0, k: [21, 11, 0] });
+    assert.deepEqual((layer.ks.p.k as Array<{ s: number[] }>)[0].s, [100, 60, 0]);
+});
+
+test("Lottie export reads a non-default Motion transform point percentage", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml(
+                { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                [0.25, 0.25, 0.75, 0.75],
+                2,
+                [0.25, 0.25, 0.75, 0.75],
+                [0.25, 0.75],
+            ),
+            matrices: [
+                transformPose(0, { x: 25, y: 65 }),
+                transformPose(0.5, { x: 25, y: 65 }),
+                transformPose(1, { x: 25, y: 65 }),
+            ],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.a, { a: 0, k: [25, 65, 0] });
+    assert.deepEqual((layer.ks.p.k as Array<{ s: number[] }>)[0].s, [125, 125, 0]);
+});
+
+test("Lottie export carries a constant Motion alpha from the XML onto the instance row", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionTransformXml(
+                { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                [0.25, 0.25, 0.75, 0.75],
+                2,
+                [0.25, 0.25, 0.75, 0.75],
+                [0.5, 0.5],
+                50,
+            ),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, { a: 0, k: 50 });
+});
+
+test("Lottie export curves position when only one Motion axis moves", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 0], y: [0, 50], rotation: [0, 0], scale: [100, 100] }),
+            matrices: [0, 0.5, 1].map((progress) => ({
+                a: 1,
+                b: 0,
+                c: 0,
+                d: 1,
+                tx: 140,
+                ty: 110 + 50 * progress,
+            })),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    // A flat X borrows the moving Y's easing.
+    assert.deepEqual(layer.ks.p, {
+        a: 1,
+        k: [
+            { t: 0, s: [180, 160, 0], e: [180, 210, 0], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [180, 210, 0] },
+        ],
+    });
+});
+
+test("Lottie export reports a Motion bake when the curved span cannot become an instance row", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", itemType: "button" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    // The sampling pass suppressed the diagnostic for the fully curved span; the flatten fallback
+    // must report it again.
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+});
+
+test("Lottie export treats Motion alpha handle overshoot as animated", async () => {
+    const overshoot =
+        '<PropertyContainer id="Colors"><Property id="Alpha_Amount"><Keyframe anchor="0,100" next="500,120" previous="0,100" roving="0" timevalue="0"/><Keyframe anchor="0,100" next="0,100" previous="-500,80" roving="0" timevalue="2000"/></Property></PropertyContainer>';
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            // Equal alpha anchors with handles outside the segment range: the channel still animates,
+            // so the span must keep the flattened alpha curve rather than a static instance alpha.
+            motionXML: motionTransformXml({
+                x: [0, 200],
+                y: [0, 50],
+                rotation: [0, 60],
+                scale: [100, 150],
+            }).replace("</AnimationCore>", `${overshoot}</AnimationCore>`),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("M|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("C|0|2|0|")),
+        rows.join(";"),
+    );
+});
+
+/**
+ * Builds a Motion XML whose p/r/s channels carry three linear keys (a multi-segment span).
+ * @param channels Channel values at the three keys.
+ * @param channels.x Position X values.
+ * @param channels.y Position Y values.
+ * @param channels.rotation Rotation values in degrees.
+ * @param channels.scale Scale values in percent.
+ * @param spanLength Frames between the first and last keyframes.
+ * @returns Motion object XML.
+ */
+const motionMultiSegmentXml = (
+    channels: {
+        x: [number, number, number];
+        y: [number, number, number];
+        rotation: [number, number, number];
+        scale: [number, number, number];
+    },
+    spanLength = 2,
+) => {
+    const timeScale = 24000;
+    const duration = spanLength * (timeScale / 24);
+    const middle = duration / 2;
+    const third = middle / 3;
+    /**
+     * Writes one three-key linear channel.
+     * @param id Property id.
+     * @param values Channel values at the three keys.
+     * @returns Property XML.
+     */
+    const channel = (id: string, values: [number, number, number]) => {
+        const [first, second, last] = values;
+        return `<Property id="${id}"><Keyframe anchor="0,${first}" next="${third},${first + (second - first) / 3}" previous="0,${first}" roving="0" timevalue="0"/><Keyframe anchor="0,${second}" next="${third},${second + (last - second) / 3}" previous="${-third},${second - (second - first) / 3}" roving="0" timevalue="${middle}"/><Keyframe anchor="0,${last}" next="0,${last}" previous="${-third},${last - (last - second) / 3}" roving="0" timevalue="${duration}"/></Property>`;
+    };
+    return `<AnimationCore TimeScale="${timeScale}" Version="1" duration="${duration}"><TimeMap strength="0" type="Quadratic"/><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5" xformPtZOffsetPixels="0"/><PropertyContainer id="Basic_Motion">${channel("Motion_X", channels.x)}${channel("Motion_Y", channels.y)}${channel("Rotation_Z", channels.rotation)}</PropertyContainer><PropertyContainer id="Transformation">${channel("Scale_X", channels.scale)}${channel("Scale_Y", channels.scale)}</PropertyContainer></AnimationCore>`;
+};
+
+test("Lottie export writes a multi-segment Motion transform curve", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "none",
+            motionXML: motionMultiSegmentXml({
+                x: [0, 100, 200],
+                y: [0, 25, 50],
+                rotation: [0, 30, 60],
+                scale: [100, 125, 150],
+            }),
+            matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.includes("|tween-baked|motion")), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(layer);
+    for (const property of ["p", "r", "s"] as const) {
+        assert.deepEqual(
+            (layer.ks[property].k as Array<{ t: number }>).map(({ t }) => t),
+            [0, 1, 2],
+        );
+    }
+    const middleKey = layer.ks.p.k[1] as {
+        t: number;
+        s: number[];
+        e: number[];
+        o: { x: number; y: number };
+        i: { x: number; y: number };
+    };
+    assert.equal(middleKey.t, 1);
+    assert.deepEqual(middleKey.s, [240, 135, 0]);
+    assert.deepEqual(middleKey.e, [340, 160, 0]);
+    assert.ok(Math.abs(middleKey.o.x - 1 / 3) < 1e-9 && Math.abs(middleKey.o.y - 1 / 3) < 1e-9);
+    assert.ok(Math.abs(middleKey.i.x - 2 / 3) < 1e-9 && Math.abs(middleKey.i.y - 2 / 3) < 1e-9);
+});
+
 test("Lottie export splits an instance run when its alpha changes", async () => {
     const run = await runGroupExport({
         symbols: [{ name: "Move" }],

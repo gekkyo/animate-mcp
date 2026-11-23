@@ -93,7 +93,7 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 
 **Color effect**: an instance's brightness, tint or advanced color setting. Alpha is not a Color effect here: it is Instance alpha. A Lottie export reports a Color effect as `color-effect` and leaves the instance out.
 
-**Motion curve**: a Motion tween channel written as Lottie keyframes with Bézier handles taken from the Motion XML, instead of one hold key per frame. Only alpha is implemented; position, rotation and scale are planned. A channel whose handles cannot be written as Lottie segments, or whose span falls outside the exported range, stays a Baked tween.
+**Motion curve**: a Motion tween channel written as Lottie keyframes with Bézier handles taken from the Motion XML, instead of one hold key per frame. Alpha rides the layer opacity; position, rotation and scale ride an instance row's `p`/`r`/`s` (position and scale only when both dimensions share one normalized curve). A channel whose handles cannot be written as Lottie segments, whose span falls outside the exported range, or whose estimated transform point misses the sampled poses stays a Baked tween.
 
 **Easing approximation**: two cubic Bézier path keys for an eligible Classic translate/scale span, checked against Animate's per-frame values; otherwise the span stays a Baked tween (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 

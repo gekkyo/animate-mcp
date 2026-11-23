@@ -240,6 +240,87 @@ test("protocol reads layer opacity curve keys in scope-local frames", () => {
     ]);
 });
 
+test("protocol parses Motion transform anchors and curves in scope-local frames", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|6|2|4";
+    const rows = [
+        "T|2|0|40|50",
+        "M|2|4|0|p|2,140,110,0,0.5,240,135,0,140,110;4,340,160,0,0,340,160,-0.5,340,160",
+        "M|2|4|0|r|2,0,0,0,0.5,30,0,0,0,0;4,60,0,0,0,60,0,-0.5,60,0",
+        "M|2|4|0|s|2,100,100,0,0.5,125,125,0,100,100;4,150,150,0,0,150,150,-0.5,150,150",
+    ];
+    const parsed = parseExtraction([meta, ...rows].join("\n"), false);
+    assert.deepEqual(parsed.transformAnchors, [{ start: 0, slot: 0, x: 40, y: 50 }]);
+    assert.deepEqual(
+        parsed.transformCurves.map(({ property }) => property),
+        ["p", "r", "s"],
+    );
+    assert.deepEqual(parsed.transformCurves[0], {
+        start: 0,
+        end: 2,
+        slot: 0,
+        property: "p",
+        keys: [
+            {
+                frame: 0,
+                x: 140,
+                y: 110,
+                hold: false,
+                nextDelta: 0.5,
+                nextX: 240,
+                nextY: 135,
+                previousDelta: 0,
+                previousX: 140,
+                previousY: 110,
+            },
+            {
+                frame: 2,
+                x: 340,
+                y: 160,
+                hold: false,
+                nextDelta: 0,
+                nextX: 340,
+                nextY: 160,
+                previousDelta: -0.5,
+                previousX: 340,
+                previousY: 160,
+            },
+        ],
+    });
+});
+
+test("protocol validates Motion transform curves and rejects mismatched X/Y easing", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|6|0|4";
+    const valid = "M|0|2|0|p|0,140,110,0,0.5,240,135,0,140,110;2,340,160,0,0,340,160,-0.5,340,160";
+    for (const row of [
+        // The Y outgoing value handle no longer matches the X curve.
+        "M|0|2|0|p|0,140,110,0,0.5,240,145,0,140,110;2,340,160,0,0,340,160,-0.5,340,160",
+        // Keys must start and end on the row's frames.
+        "M|0|2|0|p|0,140,110,0,0.5,240,135,0,140,110;3,340,160,0,0,340,160,-0.5,340,160",
+        // An outgoing time handle longer than its segment cannot be written.
+        "M|0|2|0|p|0,140,110,0,3,240,135,0,140,110;2,340,160,0,0,340,160,-0.5,340,160",
+        // The hold flag is 0 or 1.
+        "M|0|2|0|p|0,140,110,2,0.5,240,135,0,140,110;2,340,160,0,0,340,160,-0.5,340,160",
+    ]) {
+        assert.throws(() => parseExtraction([meta, row].join("\n"), false), /Motion transform/, row);
+    }
+    assert.doesNotThrow(() => parseExtraction([meta, valid].join("\n"), false));
+    // One dimension may stay flat: the moving dimension's easing carries both.
+    assert.doesNotThrow(() =>
+        parseExtraction(
+            [meta, "M|0|2|0|p|0,140,110,0,0.5,240,110,0,140,110;2,340,110,0,0,340,110,-0.5,340,110"].join("\n"),
+            false,
+        ),
+    );
+    assert.throws(
+        () => parseExtraction([meta, valid, valid].join("\n"), false),
+        /duplicate Lottie Motion transform curve/,
+    );
+    assert.throws(
+        () => parseExtraction([meta, "T|0|0|40|50", "T|0|0|40|50"].join("\n"), false),
+        /duplicate Lottie Motion transform point/,
+    );
+});
+
 test("protocol rejects duplicate layer opacity rows in one scope frame", () => {
     const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
     assert.throws(
