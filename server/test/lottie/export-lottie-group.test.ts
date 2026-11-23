@@ -3443,6 +3443,119 @@ test("Lottie export samples a Motion span inside a library symbol", async () => 
     assert.deepEqual(verticesAt(run.result, 2)?.[0], [220, 20]);
 });
 
+test("Lottie export bakes a mirrored Motion span instead of omitting it", async () => {
+    // A -1 scale reads rotation NaN with the flip on skewY 180 (probe); the sampler must still build
+    // the mirrored matrix. The 0.01 frame is the near-zero crossing, not a degenerate matrix.
+    const flipped = { a: -1, b: 0, c: 0, d: 1, tx: 110, ty: 0 };
+    const crossing = { a: 0.01, b: 0, c: 0, d: 1, tx: 60, ty: 0 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [rotation(0, 10, 0), crossing, flipped] },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+    // The mirrored frame keeps y and reflects x about the instance origin.
+    assert.deepEqual(verticesAt(run.result, 2)?.[0], [100, 20]);
+    const crossingVertex = verticesAt(run.result, 1)?.[0] ?? [];
+    assert.ok(Math.abs(Number(crossingVertex[0]) - 60.1) < 0.001, `crossing x: ${crossingVertex[0]}`);
+});
+
+test("Lottie export bakes Y-flipped and rotated-mirror Motion spans", async () => {
+    // A -1 Scale_Y reads skewX 180 / skewY 0; a -1 Scale_X combined with a 30 deg rotation reads
+    // skewX ~30 / skewY ~-150 (probe). Both must rebuild the mirrored matrix from those angles.
+    const flipY = { a: 1, b: 0, c: 0, d: -1, tx: 110, ty: 0 };
+    const radians = Math.PI / 6;
+    const rotatedMirror = {
+        a: -Math.cos(radians),
+        b: -Math.sin(radians),
+        c: -Math.sin(radians),
+        d: Math.cos(radians),
+        tx: 110,
+        ty: 0,
+    };
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [rotation(0, 10, 0), flipY, rotatedMirror] },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+    // The Y flip keeps x and mirrors y about the instance origin.
+    assert.deepEqual(verticesAt(run.result, 1)?.[0], [120, -20]);
+    const mirroredVertex = verticesAt(run.result, 2)?.[0] ?? [];
+    assert.ok(Math.abs(Number(mirroredVertex[0]) - 91.339746) < 0.001, `rotated-mirror x: ${mirroredVertex[0]}`);
+    assert.ok(Math.abs(Number(mirroredVertex[1]) - 12.320508) < 0.001, `rotated-mirror y: ${mirroredVertex[1]}`);
+});
+
+test("Lottie export hoists a MovieClip whose placement carries a Motion span at each sampled pose", async () => {
+    const matrices = [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)];
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Host",
+                contents: [["nested:Clip"], ["nested:Clip"], ["nested:Clip"]],
+                innerMotion: true,
+                innerMatrices: matrices,
+            },
+            { name: "Clip", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result)
+        .split("\n")
+        .filter((row) => row.startsWith("I|") && row.split("|")[2] === "Clip")
+        .map((row) => row.split("|"));
+    // The stale element matrix would collapse every frame into one run at the start pose; the sampler
+    // gives one hoist run per sampled pose, each covering its own frame.
+    assert.deepEqual(
+        rows.map((row) => Number(row[12])),
+        [10, 110, 210],
+    );
+    assert.deepEqual(
+        rows.map((row) => [Number(row[6]), Number(row[7])]),
+        [
+            [0, 1],
+            [1, 2],
+            [2, 3],
+        ],
+    );
+    // The clip stays out of the Graphic definition, so the hoisted runs are its only representation.
+    assert.ok(String(run.result).includes("A|Host|Host|3|"), String(run.result));
+    assert.doesNotMatch(String(run.result), /nested-movieclip/);
+});
+
+test("Lottie export hoists a MovieClip under a stage Graphic that carries a Motion span", async () => {
+    const matrices = [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)];
+    const run = await runGroupExport({
+        symbols: [
+            { name: "Host", contents: [["nested:Clip"]] },
+            { name: "Clip", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result)
+        .split("\n")
+        .filter((row) => row.startsWith("I|") && row.split("|")[2] === "Clip")
+        .map((row) => row.split("|"));
+    // The stage element's own matrix read stays stale; the hoist walk must take the sampled pose.
+    assert.deepEqual(
+        rows.map((row) => Number(row[12])),
+        [10, 110, 210],
+    );
+});
+
 test("Lottie export samples a symbol Motion span on the copy and leaves the original unmodified", async () => {
     const run = await runGroupExport({
         symbols: [

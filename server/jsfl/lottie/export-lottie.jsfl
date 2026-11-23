@@ -890,7 +890,18 @@
         var rotation = Number(element.rotation);
         var sx = element.scaleX === undefined ? 1 : Number(element.scaleX);
         var sy = element.scaleY === undefined ? 1 : Number(element.scaleY);
-        if (!isFinite(x) || !isFinite(y) || !isFinite(rotation) || !isFinite(sx) || !isFinite(sy)) return null;
+        if (!isFinite(x) || !isFinite(y) || !isFinite(sx) || !isFinite(sy)) return null;
+        if (!isFinite(rotation)) {
+            // A mirrored Motion frame (negative scale) reads rotation NaN and carries the flip in the two
+            // axis angles: a -1 Scale_X reads skewX 0 / skewY 180, a -1 Scale_Y reads 180 / 0, and a
+            // -1 Scale_X with a 30 deg rotation reads 29.86 / -150.14, with positive scale magnitudes
+            // (probe: docs/animate-quirks.md Motion item). Decompose the angles like a skew.
+            var skewX = Number(element.skewX), skewY = Number(element.skewY);
+            if (!isFinite(skewX) || !isFinite(skewY)) return null;
+            var skewXRadians = skewX * Math.PI / 180, skewYRadians = skewY * Math.PI / 180;
+            return { a: sx * Math.cos(skewYRadians), b: sx * Math.sin(skewYRadians),
+                c: -sy * Math.sin(skewXRadians), d: sy * Math.cos(skewXRadians), tx: x, ty: y };
+        }
         var radians = rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
         return { a: sx * cos, b: sx * sin, c: -sy * sin, d: sy * cos, tx: x, ty: y };
     }
@@ -2114,14 +2125,16 @@
      * @param layerIndex Stage layer holding the outermost instance.
      * @param layerName Stage layer name.
      * @param records Candidate records for this stage frame.
+     * @param matrixOverride Sampled Motion matrix for this instance, or undefined for its own matrix.
      */
-    function collectHoistFrame(instance, parentMatrix, elapsed, path, layerIndex, layerName, records) {
+    function collectHoistFrame(instance, parentMatrix, elapsed, path, layerIndex, layerName, records, matrixOverride) {
         var item = instance && instance.libraryItem;
         if (!item || !item.timeline || !symbolElement(instance)) return;
         var symbolType = instanceBehavior(instance);
         if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) return;
         if (instance.colorMode && instance.colorMode !== "none") return;
-        var matrix = composeInstanceMatrix(parentMatrix, instance.matrix);
+        // A Motion frame's own matrix read stays stale; the sampler's per-frame matrix is authoritative.
+        var matrix = composeInstanceMatrix(parentMatrix, matrixOverride || instance.matrix);
         if (!matrix) return;
         // Reading a definition's own frames must see the saved (or baked) timeline, like extraction does.
         refreshItem(item);
@@ -2137,6 +2150,8 @@
             if (frame && tweenFrameOmitted(frame, bakeKey(item.name, innerLayerIndex, innerFrame))) continue;
             var elements = frame && frame.elements ? frame.elements : [];
             var frameStart = Number((frame && frame.startFrame) || 0);
+            // A Motion span's target matrix comes from the sampler; its element matrix stays stale.
+            var childMotion = motionMatrices[bakeKey(item.name, innerLayerIndex, innerFrame)];
             // Reverse order keeps the front element first, so its hoisted row takes the lower slot.
             for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                 var child = elements[elementIndex];
@@ -2152,13 +2167,13 @@
                         itemName: child.libraryItem.name,
                         item: child.libraryItem,
                         name: String(child.name || child.libraryItem.name),
-                        matrix: composeInstanceMatrix(matrix, child.matrix),
+                        matrix: composeInstanceMatrix(matrix, childMotion || child.matrix),
                         layerIndex: layerIndex,
                         layerName: layerName
                     });
                 } else if (childType === SYMBOL_GRAPHIC) {
                     collectHoistFrame(child, matrix, innerFrame - frameStart, childPath, layerIndex, layerName,
-                        records);
+                        records, childMotion);
                 }
             }
         }
@@ -2201,8 +2216,10 @@
                 // A stage MovieClip's children have a MovieClip ancestor, so they never hoist.
                 var symbolType = instanceBehavior(element);
                 if (symbolType !== SYMBOL_GRAPHIC) continue;
+                // A Motion span on the stage element keeps its own matrix read stale; use the sampler.
                 collectHoistFrame(element, null, frameIndex - Number(frame.startFrame || 0),
-                    layerIndex + "|" + elementIndex, layerIndex, String(layer.name || "Layer " + layerIndex), records);
+                    layerIndex + "|" + elementIndex, layerIndex, String(layer.name || "Layer " + layerIndex), records,
+                    motionMatrices[bakeKey("", layerIndex, frameIndex)]);
             }
         }
         hoistRecordCache[frameIndex] = records;

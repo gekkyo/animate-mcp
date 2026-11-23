@@ -26,6 +26,45 @@ function displayedInnerFrame(first: number, loop: string, elapsed: number, count
 /** One Animate tween matrix. */
 export type StageMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
 
+/**
+ * Models the pose Animate reads from a live Motion frame.
+ * A mirrored pose (negative determinant) reads rotation NaN with the two axis angles carrying the
+ * flip (a -1 Scale_X reads skewX 0 / skewY 180, a -1 Scale_Y reads skewX 180 / skewY 0, and a
+ * rotated mirror reads e.g. 29.86 / -150.14), while the scale magnitudes stay positive.
+ * @param matrix Frame matrix.
+ * @returns Pose values as the live element properties read.
+ */
+function motionPose(matrix: StageMatrix) {
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const scaleY = Math.hypot(matrix.c, matrix.d);
+    if (determinant < 0) {
+        const skewY = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+        const skewX = (Math.atan2(-matrix.c, matrix.d) * 180) / Math.PI;
+        return { rotation: Number.NaN, skewX, skewY, scaleX, scaleY };
+    }
+    const rotation = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+    return { rotation, skewX: rotation, skewY: rotation, scaleX, scaleY };
+}
+
+/**
+ * Defines the live Motion property reads on a stubbed instance element.
+ * @param element Element stub that receives the getters.
+ * @param matrixFor Reads the matrix of the frame being displayed.
+ * @returns Nothing.
+ */
+function defineMotionPose(element: Record<string, unknown>, matrixFor: () => StageMatrix) {
+    Object.defineProperties(element, {
+        x: { enumerable: true, get: () => matrixFor().tx },
+        y: { enumerable: true, get: () => matrixFor().ty },
+        rotation: { enumerable: true, get: () => motionPose(matrixFor()).rotation },
+        scaleX: { enumerable: true, get: () => motionPose(matrixFor()).scaleX },
+        scaleY: { enumerable: true, get: () => motionPose(matrixFor()).scaleY },
+        skewX: { enumerable: true, get: () => motionPose(matrixFor()).skewX },
+        skewY: { enumerable: true, get: () => motionPose(matrixFor()).skewY },
+    });
+}
+
 type TweenSpanFixture = {
     layer?: number;
     start: number;
@@ -482,31 +521,7 @@ export async function runExportLottieJsfl(options: {
                     });
                     for (const element of frame.elements as Record<string, unknown>[]) {
                         if ("nestedName" in element) {
-                            Object.defineProperties(element, {
-                                x: { enumerable: true, get: () => matrixAt(symbolCurrentFrame).tx },
-                                y: { enumerable: true, get: () => matrixAt(symbolCurrentFrame).ty },
-                                rotation: {
-                                    enumerable: true,
-                                    get: () => {
-                                        const matrix = matrixAt(symbolCurrentFrame);
-                                        return (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
-                                    },
-                                },
-                                scaleX: {
-                                    enumerable: true,
-                                    get: () => {
-                                        const matrix = matrixAt(symbolCurrentFrame);
-                                        return Math.hypot(matrix.a, matrix.b);
-                                    },
-                                },
-                                scaleY: {
-                                    enumerable: true,
-                                    get: () => {
-                                        const matrix = matrixAt(symbolCurrentFrame);
-                                        return Math.hypot(matrix.c, matrix.d);
-                                    },
-                                },
-                            });
+                            defineMotionPose(element, () => matrixAt(symbolCurrentFrame));
                         }
                     }
                 });
@@ -726,31 +741,7 @@ export async function runExportLottieJsfl(options: {
                  */
                 const frameAt = (index: number) =>
                     span.matrices[Math.max(0, Math.min(span.matrices.length - 1, index))];
-                Object.defineProperties(element, {
-                    x: { enumerable: true, get: () => frameAt(currentFrame - span.start).tx },
-                    y: { enumerable: true, get: () => frameAt(currentFrame - span.start).ty },
-                    rotation: {
-                        enumerable: true,
-                        get: () => {
-                            const matrix = frameAt(currentFrame - span.start);
-                            return (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
-                        },
-                    },
-                    scaleX: {
-                        enumerable: true,
-                        get: () => {
-                            const matrix = frameAt(currentFrame - span.start);
-                            return Math.hypot(matrix.a, matrix.b);
-                        },
-                    },
-                    scaleY: {
-                        enumerable: true,
-                        get: () => {
-                            const matrix = frameAt(currentFrame - span.start);
-                            return Math.hypot(matrix.c, matrix.d);
-                        },
-                    },
-                });
+                defineMotionPose(element, () => frameAt(currentFrame - span.start));
             }
             layers[spanLayer].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
