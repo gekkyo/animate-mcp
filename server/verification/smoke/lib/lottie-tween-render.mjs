@@ -602,6 +602,37 @@ export async function runTweenComparison({
     const sizeBytes = Buffer.byteLength(JSON.stringify(tweenAnimation));
     await writeFile(join(tweenDir, "size.json"), `${JSON.stringify({ bytes: sizeBytes }, null, 2)}\n`);
     await appendFile(logPath, `${JSON.stringify({ event: "tween-size", bytes: sizeBytes })}\n`);
+    if (fixture.sizeLayers) {
+        /**
+         * Measures one exported layer's JSON bytes plus the assets it references.
+         * @param layer Exported root layer.
+         * @returns Serialized byte count.
+         */
+        const layerBytes = (layer) =>
+            Buffer.byteLength(
+                JSON.stringify({
+                    layers: [layer],
+                    assets: tweenAnimation.assets.filter(({ id }) => layer.refId === id),
+                }),
+            );
+        const pairs = fixture.sizeLayers.map(({ group, baked }) => {
+            const groupLayer = tweenAnimation.layers.find(({ nm }) => nm === group);
+            const bakedLayer = tweenAnimation.layers.find(({ nm }) => nm === baked);
+            assert.ok(
+                groupLayer && bakedLayer && groupLayer !== bakedLayer,
+                `size pair ${group}/${baked} needs two exported layers`,
+            );
+            const groupBytes = layerBytes(groupLayer),
+                bakedBytes = layerBytes(bakedLayer);
+            assert.ok(
+                groupBytes < bakedBytes,
+                `size pair ${group}/${baked}: grouped ${groupBytes} B is not below baked ${bakedBytes} B`,
+            );
+            return { group, baked, groupBytes, bakedBytes };
+        });
+        await writeFile(join(tweenDir, "size-layers.json"), `${JSON.stringify(pairs, null, 2)}\n`);
+        await appendFile(logPath, `${JSON.stringify({ event: "tween-size-layers", pairs })}\n`);
+    }
     assertGroupRotations(tweenAnimation, fixture.groupRotations);
     const compactRegion = fixture.regions.find(({ compactPath }) => compactPath);
     if (compactRegion) {

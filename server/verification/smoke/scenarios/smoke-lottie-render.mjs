@@ -40,6 +40,11 @@ import { TWEEN_FIXTURES } from "../lib/tween-fixtures.mjs";
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
 const BUNDLED_PLAYER = fileURLToPath(new URL("../../assets/lottie.min.js", import.meta.url));
 const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}`;
+// Optional fixture subset for a focused re-probe: LOTTIE_FIXTURES=group-holds,hold-size.
+const fixtureFilter = (process.env.LOTTIE_FIXTURES ?? "").split(",").filter(Boolean);
+for (const name of fixtureFilter) {
+    assert.ok(name in TWEEN_FIXTURES, `unknown LOTTIE_FIXTURES entry: ${name}`);
+}
 const outputDir = join(REPOSITORY, "verification-runs", `lottie-render-${runId}`);
 const animatePngDir = join(outputDir, "animate-png");
 const lottieDir = join(outputDir, "lottie");
@@ -896,6 +901,9 @@ try {
 
     // Classic tweens live in their own documents, split so a bulk stage read in one cannot leave the other stale.
     for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
+        if (fixtureFilter.length > 0 && !fixtureFilter.includes(name)) {
+            continue;
+        }
         const fixtureDir = join(tweenDir, name);
         await Promise.all([
             mkdir(join(fixtureDir, "animate-png"), { recursive: true }),
@@ -1087,6 +1095,8 @@ try {
             ? { version: PLAYER_VERSION, sha256: browserMetadata.sha256, path: browserMetadata.playerPath }
             : null,
         browserPath: browserMetadata?.browserPath ?? process.env.LOTTIE_BROWSER_PATH ?? null,
+        // A filtered run is a dev-only partial probe, not full live evidence.
+        tweenFixtureFilter: fixtureFilter.length > 0 ? fixtureFilter : null,
         frameCount: renderResult?.frames.length ?? 0,
         frames: renderResult?.frames ?? [],
         error: failure ? String(failure?.stack ?? failure) : null,

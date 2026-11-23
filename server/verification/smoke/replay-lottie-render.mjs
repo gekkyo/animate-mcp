@@ -159,6 +159,21 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
                 skipped.push(`${name}: ${layer} readback missing evidence`);
             }
         }
+        // A rotation expectation names its layer; one absent from the recording is a newer fixture
+        // layer, so state that skip explicitly instead of dropping it silently. --strict fails on
+        // any such skip, which keeps an older run from counting as evidence for the new layer.
+        const missingRotations = (view.groupRotations ?? []).filter(
+            (rotation) => rotation.layer !== undefined && !layers.has(rotation.layer),
+        );
+        for (const rotation of missingRotations) {
+            skipped.push(`${name}: ${rotation.layer} rotation expectation missing evidence (newer fixture layer)`);
+        }
+        view = {
+            ...view,
+            groupRotations: (view.groupRotations ?? []).filter(
+                (rotation) => rotation.layer === undefined || layers.has(rotation.layer),
+            ),
+        };
         assertTweenReadback(readback, view);
     } else {
         skipped.push(`${name}: readback (tween-readback.tsv)`);

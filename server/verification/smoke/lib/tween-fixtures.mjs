@@ -396,7 +396,7 @@ export const TWEEN_FIXTURES = {
                 keys: [{ frame: 3 }, { frame: 8, rotation: 100 }],
                 spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
             },
-            // A static keyframe at frame 5 changes the gap pose, so the layer must bake.
+            // The gap pose moves between frames 5 and 6, so the hold run is not constant and bakes.
             {
                 layer: "smoke_tween_spans_negative",
                 x: 60,
@@ -405,7 +405,8 @@ export const TWEEN_FIXTURES = {
                 keys: [
                     { frame: 4, rotation: 40 },
                     { frame: 5, rotation: 130 },
-                    { frame: 7, rotation: 130 },
+                    { frame: 6, rotation: 140 },
+                    { frame: 7, rotation: 140 },
                     { frame: 10, rotation: 160 },
                 ],
                 spans: [
@@ -455,7 +456,7 @@ export const TWEEN_FIXTURES = {
                 type: "motion",
                 reason: "classic",
                 // The baked detail names the group fallback cause; the held gap's frame must be asserted.
-                detail: "group=hold:gap@6",
+                detail: "group=hold:gap@7",
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
                 diagnosticFrames: [0, 1, 2, 3, 7, 8, 9],
@@ -570,7 +571,12 @@ export const TWEEN_FIXTURES = {
                 checkRotation: true,
                 minRotationChecks: TWEEN_FRAME_COUNT,
                 readback: { startType: "motion", duration: 5, middleStart: 5 },
-                expectedDiagnostics: expectedBaked([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], "classic", "group=item"),
+                // The shared keyframe belongs to the second span, so the first span ends on the
+                // swapped item and bakes with group=item; the second is the only candidate then.
+                expectedDiagnostics: [
+                    ...expectedBaked([0, 1, 2, 3, 4], "classic", "group=item"),
+                    ...expectedBaked([5, 6, 7, 8, 9], "classic", "group=span-count:1/2"),
+                ],
             },
             {
                 layer: "smoke_tween_span_count",
@@ -608,7 +614,7 @@ export const TWEEN_FIXTURES = {
     // Color effects on lead/gap/tail held frames: each layer must bake with the hold detail and still
     // report the color-effect omission on the affected exposure.
     "group-holds": {
-        stageHeight: 300,
+        stageHeight: 990,
         specs: [
             {
                 layer: "smoke_hold_lead",
@@ -652,6 +658,119 @@ export const TWEEN_FIXTURES = {
                 ],
                 spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
                 colorFrames: [10],
+            },
+            // Off-pose holds without a color effect: each run is constant, 40 px / 15 deg / 1.3x
+            // away from its neighbouring span, and must take the group path with a hold key.
+            {
+                layer: "smoke_hold_off_lead",
+                x: 60,
+                y: 315,
+                keys: [
+                    { frame: 0, x: 20, rotation: 0, scale: 1.3 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_hold_off_gap",
+                x: 60,
+                y: 405,
+                keys: [
+                    { frame: 3, x: 300, rotation: 60 },
+                    { frame: 4, x: 340, rotation: 75, scale: 1.3 },
+                    { frame: 7, x: 200, rotation: 100 },
+                    { frame: 10, x: 380, rotation: 130 },
+                ],
+                spans: [
+                    { start: 0, end: 3, ease: 0, rotateMode: "auto", times: 0 },
+                    { start: 7, end: 10, ease: 0, rotateMode: "auto", times: 0 },
+                ],
+            },
+            {
+                layer: "smoke_hold_off_tail",
+                x: 60,
+                y: 495,
+                keys: [
+                    { frame: 0, x: 60, rotation: 0 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75 },
+                    { frame: 9, x: 420, rotation: 90, scale: 1.3 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            // A one-frame gap: the degenerate hold row covers a single frame.
+            {
+                layer: "smoke_hold_one_gap",
+                x: 60,
+                y: 585,
+                keys: [
+                    { frame: 3, x: 300, rotation: 60 },
+                    { frame: 4, x: 340, rotation: 75, scale: 1.3 },
+                    { frame: 5, x: 200, rotation: 100 },
+                    { frame: 10, x: 380, rotation: 130 },
+                ],
+                spans: [
+                    { start: 0, end: 3, ease: 0, rotateMode: "auto", times: 0 },
+                    { start: 5, end: 10, ease: 0, rotateMode: "auto", times: 0 },
+                ],
+            },
+            // The lead equals the span start pose: no hold row, and the layer still groups.
+            {
+                layer: "smoke_hold_equal",
+                x: 60,
+                y: 675,
+                keys: [
+                    { frame: 0, x: 60, rotation: 15 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            // A lead within the group tolerance of the span pose: it stays implicit (no hold key)
+            // and the exported pose must still match the published 0.4 px / 0.4 % / 0.4 deg offset.
+            {
+                layer: "smoke_hold_within",
+                x: 60,
+                y: 765,
+                keys: [
+                    { frame: 0, x: 60.4, rotation: 15.4, scale: 1.004 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            // Off-pose lead on a three-frame Graphic: one instance row per tween keyframe shares its
+            // `tm` with the hold pseudo-span.
+            {
+                layer: "smoke_hold_g_multiframe",
+                item: "tween_hold_g3",
+                x: 60,
+                y: 855,
+                keys: [
+                    { frame: 0, x: 20, rotation: 0, scale: 1.3 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            // Off-pose gap on a three-frame MovieClip: one instance row carries its `tm` through the
+            // hold pseudo-span.
+            {
+                layer: "smoke_hold_mc_multiframe",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 945,
+                keys: [
+                    { frame: 3, x: 300, rotation: 60 },
+                    { frame: 4, x: 340, rotation: 75, scale: 1.3 },
+                    { frame: 7, x: 200, rotation: 100 },
+                    { frame: 10, x: 380, rotation: 130 },
+                ],
+                spans: [
+                    { start: 0, end: 3, ease: 0, rotateMode: "auto", times: 0 },
+                    { start: 7, end: 10, ease: 0, rotateMode: "auto", times: 0 },
+                ],
             },
         ],
         regions: [
@@ -700,9 +819,161 @@ export const TWEEN_FIXTURES = {
                     ...expectedColorEffect([10]),
                 ],
             },
+            {
+                layer: "smoke_hold_off_lead",
+                top: 270,
+                bottom: 360,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_hold_off_gap",
+                top: 360,
+                bottom: 450,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "motion", duration: 3, middleStart: 4 },
+            },
+            {
+                layer: "smoke_hold_off_tail",
+                top: 450,
+                bottom: 540,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_hold_one_gap",
+                top: 540,
+                bottom: 630,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "motion", duration: 3, middleStart: 5 },
+            },
+            {
+                layer: "smoke_hold_equal",
+                top: 630,
+                bottom: 720,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_hold_within",
+                top: 720,
+                bottom: 810,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_hold_g_multiframe",
+                top: 810,
+                bottom: 900,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_hold_mc_multiframe",
+                top: 900,
+                bottom: 990,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "motion", duration: 3, middleStart: 4 },
+            },
         ],
-        // Every hold layer bakes, so no transform is expected.
-        groupRotations: [],
+        // One transform per grouped off-pose layer; explicit hold keys add their own rotation key.
+        groupRotations: [
+            { layer: "smoke_hold_off_lead", rotations: [0, 15, 75] },
+            { layer: "smoke_hold_off_gap", rotations: [0, 60, 75, 100, 130] },
+            { layer: "smoke_hold_off_tail", rotations: [0, 15, 75, 90] },
+            { layer: "smoke_hold_one_gap", rotations: [0, 60, 75, 100, 130] },
+            { layer: "smoke_hold_equal", rotations: [15, 15, 75] },
+            { layer: "smoke_hold_within", rotations: [15, 15, 75] },
+            // A multi-frame Graphic exports one row per authoring keyframe, and each row repeats
+            // the shared G transform; the MovieClip keeps one continuous row.
+            { layer: "smoke_hold_g_multiframe", rotations: [0, 15, 75] },
+            { layer: "smoke_hold_g_multiframe", rotations: [0, 15, 75] },
+            { layer: "smoke_hold_g_multiframe", rotations: [0, 15, 75] },
+            { layer: "smoke_hold_g_multiframe", rotations: [0, 15, 75] },
+            { layer: "smoke_hold_mc_multiframe", rotations: [0, 60, 75, 100, 130] },
+        ],
+        includeShapeMotion: false,
+    },
+    // One constant off-pose hold (groups) against the same span whose lead moves by 2 px (bakes):
+    // the live run records both layers' JSON bytes as the measured size gate.
+    "hold-size": {
+        stageHeight: 200,
+        specs: [
+            {
+                layer: "smoke_size_group",
+                x: 60,
+                y: 45,
+                keys: [
+                    { frame: 0, x: 20, rotation: 0, scale: 1.3 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75, scale: 1.5 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+            {
+                layer: "smoke_size_baked",
+                x: 60,
+                y: 135,
+                keys: [
+                    { frame: 0, x: 20, rotation: 0, scale: 1.3 },
+                    { frame: 2, x: 22, rotation: 0, scale: 1.3 },
+                    { frame: 3, x: 60, rotation: 15 },
+                    { frame: 8, x: 380, rotation: 75, scale: 1.5 },
+                ],
+                spans: [{ start: 3, end: 8, ease: 0, rotateMode: "auto", times: 0 }],
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_size_group",
+                top: 0,
+                bottom: 90,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 6,
+                readback: { startType: "none", middleStart: 3 },
+            },
+            {
+                layer: "smoke_size_baked",
+                top: 90,
+                bottom: 180,
+                type: "motion",
+                reason: "classic",
+                detail: "group=hold:lead@3",
+                checkRotation: true,
+                minRotationChecks: 6,
+                diagnosticFrames: [3, 4, 5, 6, 7],
+                readback: { startType: "none", middleStart: 3 },
+            },
+        ],
+        groupRotations: [{ layer: "smoke_size_group", rotations: [0, 15, 75] }],
+        // Exported names: the grouped side is the tween_box instance row, the baked side a shape layer.
+        sizeLayers: [{ group: "tween_box", baked: "Rectangle" }],
         includeShapeMotion: false,
     },
     // Nested-wire cases the JSFL now emits as instance rows: a static nested Graphic, and a
@@ -1142,6 +1413,10 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         tween_empty_first: { layers: [[[0, 0, 40, 20]]], frames: 11, blankFirstFrames: 1 },
         // Long enough for a single-frame remap to reach past a short exposure.
         tween_box_long7: { layers: [[[0, 0, 40, 20]]], frames: 7 },
+        // Multi-frame stage targets: the same box held on three local frames, one Graphic and one
+        // MovieClip, so the hold pseudo-span shares an instance row with its `tm`.
+        tween_hold_g3: { layers: [[[0, 0, 40, 20]]], frames: 3 },
+        tween_hold_mc3: { layers: [[[0, 0, 40, 20]]], frames: 3, itemType: "movie clip" },
     };
     const itemNames = new Set();
     for (const spec of specs) {
@@ -1266,7 +1541,7 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
             var extraItems = ${JSON.stringify(extraItems)};
             for (var extraItemIndex = 0; extraItemIndex < extraItems.length; extraItemIndex++) {
                 var extraItem = extraItems[extraItemIndex];
-                if (!hasLibraryItem(extraItem.name) && !doc.library.addNewItem("graphic", extraItem.name)) throw new Error("Could not create " + extraItem.name);
+                if (!hasLibraryItem(extraItem.name) && !doc.library.addNewItem(extraItem.itemType || "graphic", extraItem.name)) throw new Error("Could not create " + extraItem.name);
                 doc.library.editItem(extraItem.name);
                 var itemTimeline = doc.getTimeline();
                 if (extraItem.frames) itemTimeline.insertFrames(extraItem.frames - 1);
@@ -1400,7 +1675,9 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                     for (var keyIndex = 0; keyIndex < keySpecs.length; keyIndex++) {
                         var keySpec = keySpecs[keyIndex];
                         timeline.currentFrame = keySpec.frame;
-                        timeline.insertKeyframe(keySpec.frame);
+                        // The placement already starts a keyframe at frame 0; inserting one there
+                        // pushes the original element to frame 1 and breaks the held lead run.
+                        if (keySpec.frame !== 0) timeline.insertKeyframe(keySpec.frame);
                         var keyElement = timeline.layers[index].frames[keySpec.frame].elements[0];
                         if (keySpec.rotation !== undefined) keyElement.rotation = keySpec.rotation;
                         if (keySpec.scale !== undefined) { keyElement.scaleX = keySpec.scale; keyElement.scaleY = keySpec.scale; }
