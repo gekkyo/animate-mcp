@@ -89,6 +89,10 @@ _Avoid_: JSFL's `createMotionTween`, which actually makes a Classic tween.
 
 **Baked tween**: a tween span that a Lottie export writes as one hold key per frame from Animate's interpolation; used for supported Classic and Shape spans that cannot take a group transform, compact path or instance row, and reported as `tween-baked` (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
+**Instance alpha**: the opacity of a symbol instance (Animate's Color effect "Alpha"), written to the Lottie instance layer's opacity. A nested instance's alpha is the product of its ancestors' and its own. A Motion tween's alpha is baked per frame like its other channels (see Baked tween).
+
+**Color effect**: an instance's brightness, tint or advanced color setting. Alpha is not a Color effect here: it is Instance alpha. A Lottie export reports a Color effect as `color-effect` and leaves the instance out.
+
 **Easing approximation**: two cubic Bézier path keys for an eligible Classic translate/scale span, checked against Animate's per-frame values; otherwise the span stays a Baked tween (see [Lottie diagnostics](docs/lottie-diagnostics.md)).
 
 **Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for eligible rotating Classic tween spans instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale. One group can carry several or partial spans on a layer: adjacent spans share an endpoint key, a gap holds with `h: 1`, and an off-pose hold run gets its own degenerate `G` hold key (a moving or color-effect run bakes).

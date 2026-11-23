@@ -7,6 +7,7 @@ import {
     type ExportSymbol,
     type GroupSpan,
     type InstanceMatrix,
+    type LayerOpacity,
     type LottieDiagnostic,
     parseExtraction,
 } from "./protocol.js";
@@ -224,13 +225,51 @@ function pathShape(frame: ExportShape, vertexCount: number) {
 }
 
 /**
+ * Builds one layer's opacity property from its flattened alpha rows.
+ * An `O` row exists only while the layer's alpha is below 100, so a frame that has a shape row
+ * (`S`) but no `O` row is fully opaque; frames without a shape row (inside a compact ease or a
+ * group span) keep the previous value.
+ * @param rows Alpha rows of the whole scope.
+ * @param slot Sibling slot the layer occupies.
+ * @param frames Scope frames, used to tell shape frames from compact/group span frames.
+ * @param frameCount Scope frame count.
+ * @returns Static opacity or hold keys; 100 where the layer has no row yet.
+ */
+function opacityProperty(rows: LayerOpacity[], slot: number, frames: ExportFrame[], frameCount: number): LottieOpacity {
+    const byFrame = new Map(rows.filter((row) => row.slot === slot).map((row) => [row.frame, row.alpha]));
+    const values: number[] = [];
+    let current = 100;
+    for (let frame = 0; frame < frameCount; frame++) {
+        const value = byFrame.get(frame);
+        const hasShape = Object.keys(frames[frame] ?? {}).some((key) => key.startsWith(`${slot}:`));
+        if (value !== undefined) {
+            current = value;
+        } else if (hasShape) {
+            current = 100;
+        }
+        values.push(current);
+    }
+    if (values.every((value) => value === values[0])) {
+        return { a: 0, k: values[0] };
+    }
+    const keys: { t: number; s: number[]; h?: number }[] = [];
+    for (const [frame, value] of values.entries()) {
+        if (frame === 0 || value !== values[frame - 1]) {
+            keys.push({ t: frame, s: [value], h: 1 });
+        }
+    }
+    return { a: 1, k: keys };
+}
+
+/**
  * Decomposes an instance matrix into Lottie layer transform properties, refusing shear.
  * @param matrix Animate element matrix (a, b, c, d, tx, ty).
  * @param offsetX Symbol viewport offset that the referenced asset applies to its content.
  * @param offsetY Symbol viewport offset that the referenced asset applies to its content.
+ * @param alpha Instance layer opacity (0-100).
  * @returns Static layer transform properties.
  */
-function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: number) {
+function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: number, alpha: number) {
     const scaleX = Math.hypot(matrix.a, matrix.b);
     const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
     if (!(scaleX > 0) || !Number.isFinite(determinant)) {
@@ -246,7 +285,7 @@ function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: num
         throw new Error("Animate returned a sheared Lottie symbol matrix.");
     }
     return {
-        o: { a: 0 as const, k: 100 },
+        o: { a: 0 as const, k: alpha },
         r: { a: 0 as const, k: (radians * 180) / Math.PI },
         p: { a: 0 as const, k: [matrix.tx, matrix.ty, 0] },
         // The asset content is shifted by its viewport offset, so the anchor takes the same shift.
@@ -349,6 +388,7 @@ type ScopeInput = {
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
+    opacities: LayerOpacity[];
     diagnostics: LottieDiagnostic[];
     /** Offset from a local frame to the 1-based frame number used in diagnostics. */
     frameBase: number;
@@ -742,7 +782,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     nm: "Rectangle",
                     sr: 1,
                     ks: {
-                        o: { a: 0, k: 100 },
+                        o: opacityProperty(scope.opacities, shapeIndex, scope.frames, frameCount),
                         r: { a: 0, k: 0 },
                         p: { a: 0, k: [0, 0, 0] },
                         a: { a: 0, k: [0, 0, 0] },
@@ -797,7 +837,12 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             throw new Error(`Animate returned both a contour and a symbol instance in Lottie slot ${instanceSlot}.`);
         }
         const span = scope.groupSpans.find((candidate) => candidate.slot === instanceSlot);
-        let layerTransform: LottieLayer["ks"] = instanceTransform(instance.matrix, symbol.offsetX, symbol.offsetY);
+        let layerTransform: LottieLayer["ks"] = instanceTransform(
+            instance.matrix,
+            symbol.offsetX,
+            symbol.offsetY,
+            instance.alpha,
+        );
         if (span) {
             const spans = scope.groupSpans
                 .filter((candidate) => candidate.slot === instanceSlot)
@@ -806,7 +851,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             // The pivot and eased position keys of a G span are a layer transform; no extra mapping.
             // Rotation keys stay one-value arrays, the shape lottie-web reads for layer transforms.
             layerTransform = {
-                o: animated.o,
+                o: { a: 0, k: instance.alpha },
                 r: animated.r,
                 p: animated.p,
                 // The asset content is shifted by its offset, so the anchor takes the same shift.
@@ -826,11 +871,11 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
         const op = Math.max(instance.visibleEnd, remapMax + 1);
         if (op > instance.visibleEnd && instance.visibleEnd < frameCount) {
             // A raised op must not reveal the instance past its exposure; the parent comp does not
-            // end there, so hold full opacity until the visible end and zero afterwards.
+            // end there, so hold the instance alpha until the visible end and zero afterwards.
             layerTransform.o = {
                 a: 1,
                 k: [
-                    { t: 0, s: [100], h: 1 },
+                    { t: 0, s: [instance.alpha], h: 1 },
                     { t: instance.visibleEnd, s: [0] },
                 ],
             };
@@ -970,6 +1015,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 easeSpans: symbol.easeSpans,
                 groupSpans: symbol.groupSpans,
                 instances: symbol.instances,
+                opacities: symbol.opacities,
                 diagnostics: symbol.diagnostics,
                 frameBase: 0,
             },
@@ -993,6 +1039,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             easeSpans: input.easeSpans,
             groupSpans: input.groupSpans,
             instances: input.instances,
+            opacities: input.opacities,
             diagnostics: input.diagnostics,
             frameBase: input.startFrameIndex,
         },

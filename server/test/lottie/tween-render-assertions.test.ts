@@ -1073,14 +1073,18 @@ test("fixture generator authors only the new group fallbacks that need symbols",
     // The shared builder emits the Shape/Motion branch for every fixture; only its `includeShapeMotion`
     // fixtures execute it, so the Motion alpha color effect may appear in this inert branch.
     const holds = code("group-holds");
-    assert.match(holds, /colorMode = "alpha"/);
-    assert.match(holds, /colorAlphaPercent = 50/);
+    assert.match(holds, /colorMode = "advanced"/);
+    assert.match(holds, /colorRedPercent = 80/);
     assert.doesNotMatch(holds, /tween_box_pair|swapElement|spec\.container/);
     // classic-mix names only its compact-lane symbol beyond the default tween_box, and it creates the
-    // Motion alpha channel through a color effect plus a Motion XML keyframe.
+    // Motion alpha channel through a color effect plus a Motion XML keyframe; its nested alpha band
+    // builds a container and applies both instance alphas through the inspector path.
     const plain = code("classic-mix");
     assert.match(plain, /"tween_box_plain"/);
     assert.match(plain, /colorMode = "alpha"/);
     assert.match(plain, /Alpha_Amount/);
-    assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement|spec\.container/);
+    assert.match(plain, /"tween_alpha_inner"/);
+    assert.match(plain, /doc\.library\.editItem\(spec\.container\)/);
+    assert.match(plain, /doc\.setInstanceAlpha\(spec\.alpha\)/);
+    assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement/);
 });

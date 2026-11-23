@@ -1,4 +1,4 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
@@ -45,9 +45,13 @@ export type ExportInstance = {
     /** Last scope-local frame the instance is visible, exclusive. */
     visibleEnd: number;
     matrix: InstanceMatrix;
+    /** Instance alpha (Animate's Color effect alpha) as a 0-100 layer opacity. */
+    alpha: number;
     /** A MovieClip's runtime playhead at each visible frame, in visible-range order. */
     playheads?: number[];
 };
+/** One flattened layer's alpha at one scope-local frame. */
+export type LayerOpacity = { frame: number; slot: number; alpha: number };
 /** A symbol definition: its own timeline of contours, spans and nested instances in symbol-local time. */
 export type ExportSymbol = {
     id: string;
@@ -56,6 +60,7 @@ export type ExportSymbol = {
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
+    opacities: LayerOpacity[];
     diagnostics: LottieDiagnostic[];
     /** Non-negative shift that moves the definition's content into a precomp viewport. */
     offsetX: number;
@@ -354,6 +359,31 @@ function parseDiagnosticRow(fields: string[], frame: number): LottieDiagnostic {
 }
 
 /**
+ * Parses one flattened layer's opacity row in local frames.
+ * @param fields Row fields.
+ * @param localFrame Scope-local frame.
+ * @returns Layer opacity entry.
+ */
+function parseOpacityRow(fields: string[], localFrame: number): LayerOpacity {
+    const [, , slotText, alphaText] = fields;
+    const slot = Number(slotText);
+    const alpha = Number(alphaText);
+    if (
+        fields.length !== 4 ||
+        !slotText ||
+        !Number.isInteger(slot) ||
+        slot < 0 ||
+        !alphaText ||
+        !Number.isFinite(alpha) ||
+        alpha < 0 ||
+        alpha > 100
+    ) {
+        throw new Error(`Animate returned an invalid Lottie layer opacity at frame ${localFrame + 1}.`);
+    }
+    return { frame: localFrame, slot, alpha };
+}
+
+/**
  * Parses one instance row of the current scope.
  * @param fields Row fields.
  * @param frameCount Parent scope length that the visible range must fit.
@@ -362,12 +392,14 @@ function parseDiagnosticRow(fields: string[], frame: number): LottieDiagnostic {
 function parseInstanceRow(fields: string[], frameCount: number): ExportInstance {
     const [, indexText, rawId, rawName, playback, firstFrameText, visibleStartText, visibleEndText] = fields;
     const matrixText = fields.slice(8, 14);
-    const playheadText = fields[14];
+    const alphaText = fields[14];
+    const playheadText = fields[15];
     const index = Number(indexText);
     const firstFrame = Number(firstFrameText);
     const visibleStart = Number(visibleStartText);
     const visibleEnd = Number(visibleEndText);
     const matrix = matrixText.map(Number);
+    const alpha = Number(alphaText);
     let symbol: string;
     let name: string;
     try {
@@ -382,7 +414,7 @@ function parseInstanceRow(fields: string[], frameCount: number): ExportInstance 
      */
     const invalidInstance = () => new Error(`Animate returned an invalid Lottie symbol instance ${name || symbol}.`);
     if (
-        (fields.length !== 14 && fields.length !== 15) ||
+        (fields.length !== 15 && fields.length !== 16) ||
         !indexText ||
         !Number.isInteger(index) ||
         index < 0 ||
@@ -399,7 +431,11 @@ function parseInstanceRow(fields: string[], frameCount: number): ExportInstance 
         visibleEnd <= visibleStart ||
         visibleEnd > frameCount ||
         matrix.length !== 6 ||
-        matrixText.some((value) => !value || !Number.isFinite(Number(value)))
+        matrixText.some((value) => !value || !Number.isFinite(Number(value))) ||
+        !alphaText ||
+        !Number.isFinite(alpha) ||
+        alpha < 0 ||
+        alpha > 100
     ) {
         throw invalidInstance();
     }
@@ -427,6 +463,7 @@ function parseInstanceRow(fields: string[], frameCount: number): ExportInstance 
         visibleStart,
         visibleEnd,
         matrix: { a, b, c, d, tx, ty },
+        alpha,
         ...(playheads ? { playheads } : {}),
     };
 }
@@ -453,6 +490,7 @@ export function parseExtraction(
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
+    opacities: LayerOpacity[];
     symbols: ExportSymbol[];
     diagnostics: LottieDiagnostic[];
 } {
@@ -510,6 +548,7 @@ export function parseExtraction(
     const easeSpans: EaseSpan[] = [];
     const groupSpans: GroupSpan[] = [];
     const instances: ExportInstance[] = [];
+    const opacities: LayerOpacity[] = [];
     const symbols: ExportSymbol[] = [];
     // A section is one symbol's timeline; stage rows precede every section.
     let scope: ExportSymbol | undefined;
@@ -554,6 +593,7 @@ export function parseExtraction(
                 easeSpans: [],
                 groupSpans: [],
                 instances: [],
+                opacities: [],
                 diagnostics: [],
                 offsetX,
                 offsetY,
@@ -600,6 +640,14 @@ export function parseExtraction(
                 );
             } else if (rowType === "D") {
                 scope.diagnostics.push(parseDiagnosticRow(fields, localFrame));
+            } else if (rowType === "O") {
+                const opacity = parseOpacityRow(fields, localFrame);
+                if (scope.opacities.some((entry) => entry.frame === opacity.frame && entry.slot === opacity.slot)) {
+                    throw new Error(
+                        `Animate returned duplicate Lottie layer opacity ${opacity.slot}:${localFrame + 1} ${where}.`,
+                    );
+                }
+                scope.opacities.push(opacity);
             } else {
                 throw new Error(`Animate returned an unknown Lottie symbol record ${rowType}.`);
             }
@@ -645,6 +693,14 @@ export function parseExtraction(
                 throw new Error(`Animate returned duplicate shape slot ${slot} at frame ${absoluteFrame + 1}.`);
             }
             frames[localFrame][slot] = shape;
+        } else if (rowType === "O") {
+            const opacity = parseOpacityRow(fields, absoluteFrame - startFrameIndex);
+            if (opacities.some((entry) => entry.frame === opacity.frame && entry.slot === opacity.slot)) {
+                throw new Error(
+                    `Animate returned duplicate Lottie layer opacity ${opacity.slot}:${absoluteFrame + 1}.`,
+                );
+            }
+            opacities.push(opacity);
         } else {
             throw new Error("Animate returned an unknown Lottie extraction record.");
         }
@@ -676,6 +732,7 @@ export function parseExtraction(
         easeSpans,
         groupSpans,
         instances,
+        opacities,
         symbols,
         diagnostics: uniqueDiagnostics,
     };

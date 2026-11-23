@@ -861,7 +861,7 @@ test("Lottie VM keeps shear decisions in parity across the three matrix checks",
             convert(
                 [
                     "META|/tmp/movie.fla|movie.fla|24|550|400|3|0|2",
-                    `I|0|Move|Move|loop|0|0|3|${matrix.a}|${matrix.b}|${matrix.c}|${matrix.d}|0|0`,
+                    `I|0|Move|Move|loop|0|0|3|${matrix.a}|${matrix.b}|${matrix.c}|${matrix.d}|0|0|100`,
                     "A|Move|Move|1|0|0",
                     "S|0|0|Inner|#123456|1|0,0;10,0;10,10;0,10",
                 ].join("\n"),
@@ -1206,7 +1206,7 @@ test("Lottie VM bakes a group whose held frames carry a color effect", async () 
             parentFrameCount: 11,
             tweenSpans: spans,
             stageMatrices,
-            stageColorModes: { [colorFrame]: "alpha" },
+            stageColorModes: { [colorFrame]: "brightness" },
         });
         assert.equal(run.error, undefined, name);
         const rows = String(run.result).split("\n");
@@ -1304,7 +1304,7 @@ test("Lottie VM bakes a hold that moves, changes item or cannot decompose", asyn
         parentFrameCount: 11,
         tweenSpans: [{ start: 3, end: 8, ease: 0, matrices: frames.slice(3, 9) }],
         stageMatrices: { 0: frames[3], 1: frames[3], 2: frames[3] },
-        stageColorModes: { 1: "alpha" },
+        stageColorModes: { 1: "brightness" },
     });
     const coloredRows = String(colored.result).split("\n");
     assert.ok(!coloredRows.some((row) => row.startsWith("G|")), coloredRows.join(";"));
@@ -1493,7 +1493,8 @@ test("Lottie export keeps the tween diagnostic when a Classic span cannot be bak
         assert.ok(!refusedRows.some((row) => row.includes("tween-baked")));
     }
 
-    // unverified: alpha interpolation was not observable on real Animate, so a color effect is never converted.
+    // Classic alpha is deferred (docs/instance-alpha/deferred.md): the span stays unconverted and
+    // omitted with a plain `tween` diagnostic, unchanged by the instance-alpha support.
     const tinted = await runGroupExport({
         ...fixture,
         tweenSpan: { start: 0, end: 3, matrices, startColorMode: "alpha" },
@@ -3251,9 +3252,31 @@ test("Lottie export bakes Shape tween vertices on a symbol timeline", async () =
     assert.match(String(run.result), /D\|1\|Inner\|tween-baked\|shape/);
 });
 
-/** Motion XML whose alpha channel animates, so the span is outside the supported channel set. */
-const MOTION_ALPHA_XML =
-    '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Colors"><Property id="Alpha_Amount"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/><Keyframe anchor="0,50" next="0,50" previous="0,50" roving="0" timevalue="10000"/></Property></PropertyContainer></AnimationCore>';
+/**
+ * Builds a Motion XML that fades instance alpha linearly over a span (24 fps, TimeScale 24000).
+ * @param startPercent Alpha at the span start.
+ * @param endPercent Alpha at the terminal keyframe.
+ * @param spanLength Frames between the span's keyframes.
+ * @returns Motion object XML with position/rotation/scale at their defaults.
+ */
+const motionFadeXml = (startPercent: number, endPercent: number, spanLength: number) => {
+    const timeScale = 24000;
+    const duration = spanLength * (timeScale / 24);
+    /**
+     * Reads the linear alpha at one curve fraction.
+     * @param fraction Curve fraction from 0 to 1.
+     * @returns Alpha percent at that fraction.
+     */
+    const at = (fraction: number) => startPercent + (endPercent - startPercent) * fraction;
+    return `<AnimationCore TimeScale="${timeScale}" Version="1" duration="${duration}"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Colors"><Property id="Alpha_Amount"><Keyframe anchor="0,${startPercent}" next="${duration * 0.25},${at(0.25)}" previous="0,${startPercent}" roving="0" timevalue="0"/><Keyframe anchor="0,${endPercent}" next="0,${endPercent}" previous="${-duration * 0.25},${at(0.75)}" roving="0" timevalue="${duration}"/></Property></PropertyContainer></AnimationCore>`;
+};
+
+/**
+ * Reads the animation a run's rows decode to.
+ * @param payload Raw JSFL result.
+ * @returns Decoded Lottie animation.
+ */
+const animationOf = (payload: unknown) => convert(String(payload)).animation;
 
 /**
  * Builds a rotation matrix with a uniform scale, like Animate's live Motion pose reads.
@@ -3296,7 +3319,7 @@ test("Lottie export samples a supported Motion span through the baked path", asy
     assert.ok(Math.abs(Number(end[0]) - 87.6795) < 0.01, `end x: ${end[0]}`);
 });
 
-test("Lottie export keeps an alpha-animated Motion span omitted", async () => {
+test("Lottie export bakes a Motion alpha fade into layer opacity keys", async () => {
     const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
@@ -3304,17 +3327,235 @@ test("Lottie export keeps an alpha-animated Motion span omitted", async () => {
             start: 0,
             end: 2,
             motionObject: true,
-            motionXML: MOTION_ALPHA_XML,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionFadeXml(100, 0, 2),
             matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
         },
     });
-    assert.equal(run.error, undefined);
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    // The DOM alpha stays 100 on a Motion frame, so the fade comes from the XML curve.
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer, "the faded target exports as a shape layer");
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], h: 1 },
+            { t: 1, s: [50], h: 1 },
+            { t: 2, s: [0], h: 1 },
+        ],
+    });
+});
+
+test("Lottie export multiplies alpha through a flattened symbol chain", async () => {
+    const sheared = { a: 1, b: 0, c: 0.05, d: 1, tx: 0, ty: 0 };
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Outer",
+                matrix: sheared,
+                colorMode: "alpha",
+                colorAlphaPercent: 50,
+                contents: [["nested:Inner"], ["nested:Inner"]],
+                childColorMode: "alpha",
+                childColorAlphaPercent: 50,
+            },
+            { name: "Inner", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 2,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("I|")), rows.join(";"));
+    assert.ok(rows.includes("O|0|0|25"), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, { a: 0, k: 25 });
+});
+
+test("Lottie export restores full opacity when a slot leaves an alpha instance", async () => {
+    // The sheared target flattens, so its alpha rides on the shape layer; the later raw shape in
+    // the same slot has no O row and must be fully opaque again.
+    const sheared = { a: 1, b: 0, c: 0.05, d: 1, tx: 0, ty: 0 };
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Fade",
+                matrix: sheared,
+                colorMode: "alpha",
+                colorAlphaPercent: 50,
+                shapeFrames: [6, 7, 8, 9, 10],
+            },
+        ],
+        parentFrameCount: 11,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [50], h: 1 },
+            { t: 6, s: [100], h: 1 },
+        ],
+    });
+});
+
+test("Lottie export ends a Motion alpha fade at full opacity", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 70,
+            motionXML: motionFadeXml(70, 100, 2),
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    // Alpha 100 needs no O row; the shape frame must still read back as fully opaque.
+    assert.ok(rows.includes("O|0|0|70"), rows.join(";"));
+    assert.ok(rows.includes("O|1|0|85"), rows.join(";"));
+    assert.ok(!rows.some((row) => row.startsWith("O|2|")), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [70], h: 1 },
+            { t: 1, s: [85], h: 1 },
+            { t: 2, s: [100], h: 1 },
+        ],
+    });
+});
+
+test("Lottie export splits an instance run when its alpha changes", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 6,
+        stageColorModes: { 0: "alpha", 4: "alpha", 5: "alpha" },
+        stageAlphaPercents: { 0: 100, 4: 50, 5: 50 },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result)
+        .split("\n")
+        .filter((row) => row.startsWith("I|0|Move|"))
+        .map((row) => row.split("|"));
+    assert.equal(rows.length, 2, rows.map((row) => row.join("|")).join(";"));
+    assert.deepEqual(
+        rows.map((row) => [Number(row[6]), Number(row[7]), Number(row[14])]),
+        [
+            [0, 4, 100],
+            [4, 6, 50],
+        ],
+    );
+});
+
+test("Lottie export keeps a Motion alpha span with another channel omitted", async () => {
+    const brightness =
+        '<Property id="Brightness_Amount"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/><Keyframe anchor="0,50" next="0,50" previous="0,50" roving="0" timevalue="2000"/></Property>';
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionFadeXml(100, 0, 2).replace("</AnimationCore>", `${brightness}</AnimationCore>`),
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
     const rows = String(run.result).split("\n");
     for (const frame of [0, 1, 2]) {
         assert.ok(rows.includes(`D|${frame}|Move|tween|motion-not-supported`), rows.join(";"));
     }
-    // Every frame of the unsupported span stays omitted.
+    // The all-or-nothing rule omits the whole span, alpha included.
     assert.deepEqual(verticesAt(run.result, 2), undefined);
+    assert.ok(!rows.some((row) => row.startsWith("O|")), rows.join(";"));
+});
+
+test("Lottie export writes a static instance alpha as layer opacity", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Fade", colorMode: "alpha", colorAlphaPercent: 50 }],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const row = String(run.result)
+        .split("\n")
+        .find((line) => line.startsWith("I|0|Fade|"));
+    assert.ok(row, String(run.result));
+    assert.equal(row.split("|")[14], "50", "the instance row carries its own alpha");
+    const layer = animationOf(run.result).layers.find(({ refId }) => refId === "comp_Fade");
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, { a: 0, k: 50 });
+});
+
+test("Lottie export applies instance alpha to a flattened target", async () => {
+    // A sheared matrix is not row-eligible, so the alpha rides on the flattened shape layer.
+    const sheared = { a: 1, b: 0, c: 0.05, d: 1, tx: 0, ty: 0 };
+    const run = await runGroupExport({
+        symbols: [{ name: "Fade", matrix: sheared, colorMode: "alpha", colorAlphaPercent: 40 }],
+        parentFrameCount: 2,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("I|")), rows.join(";"));
+    assert.ok(rows.includes("O|0|0|40"), rows.join(";"));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, { a: 0, k: 40 });
+});
+
+test("Lottie export keeps nested instance alpha as the product of its layers", async () => {
+    /**
+     * Runs the nested fixture with one stage parent alpha.
+     * @param outerAlpha Alpha percent on the stage placement.
+     * @returns Harness run result.
+     */
+    const nested = async (outerAlpha: number) =>
+        runGroupExport({
+            symbols: [
+                {
+                    name: "Outer",
+                    colorMode: "alpha",
+                    colorAlphaPercent: outerAlpha,
+                    contents: [["nested:Inner"], ["nested:Inner"]],
+                    childColorMode: "alpha",
+                    childColorAlphaPercent: 50,
+                },
+                { name: "Inner", onStage: false, contents: [["shape"]] },
+            ],
+            parentFrameCount: 2,
+        });
+    const run = await nested(50);
+    assert.equal(run.error, undefined, String(run.error));
+    const animation = animationOf(run.result);
+    const outer = animation.layers.find(({ refId }) => refId === "comp_Outer");
+    const inner = animation.assets
+        .find(({ id }) => id === "comp_Outer")
+        ?.layers?.find(({ refId }) => refId === "comp_Inner");
+    assert.ok(outer && inner);
+    assert.deepEqual(outer.ks.o, { a: 0, k: 50 });
+    assert.deepEqual(inner.ks.o, { a: 0, k: 50 });
+    // Lottie multiplies the precomp layer's opacity with the definition's own rows.
+    assert.equal(((outer.ks.o as { k: number }).k * (inner.ks.o as { k: number }).k) / 100, 25);
+    // A zero parent makes the effective child opacity zero.
+    const zero = await nested(0);
+    assert.equal(zero.error, undefined, String(zero.error));
+    const zeroOuter = animationOf(zero.result).layers.find(({ refId }) => refId === "comp_Outer");
+    assert.ok(zeroOuter);
+    assert.deepEqual(zeroOuter.ks.o, { a: 0, k: 0 });
 });
 
 test("Lottie export samples a Motion span followed by a plain keyframe", async () => {

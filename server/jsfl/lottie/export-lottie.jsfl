@@ -49,6 +49,7 @@
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
     var motionMatrices = {};
+    var motionAlphas = {};
     var scopeEase = {}, scopeGroups = {};
     // Authoring keyframe starts per "$scope" and layer, captured before conversion turns every
     // tween frame into a keyframe; a multi-frame Graphic restarts its playhead at each, a MovieClip
@@ -135,7 +136,7 @@
         if (!item) return false;
         var symbolType = instanceBehavior(instance);
         if ((symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) || !item.timeline ||
-            (instance.colorMode && instance.colorMode !== "none")) return false;
+            instanceAlpha(instance) === null) return false;
         var matrix = instance.matrix;
         if (!matrix || !isFinite(matrix.a) || !isFinite(matrix.b) || !isFinite(matrix.c) ||
             !isFinite(matrix.d) || !isFinite(matrix.tx) || !isFinite(matrix.ty) ||
@@ -261,6 +262,8 @@
         if (!left.libraryItem || !right.libraryItem || left.libraryItem.name !== right.libraryItem.name) return false;
         // One run carries one playback token, so a behavior write on a keyframe starts a new run.
         if (String(instanceBehavior(left)) !== String(instanceBehavior(right))) return false;
+        // A row carries one layer alpha, so a color-effect change starts a new run.
+        if (instanceAlpha(left) !== instanceAlpha(right)) return false;
         // Animate returns undefined for a MovieClip's firstFrame and loop (live-probed), and NaN !== NaN
         // would split every run, so they are not compared; its playback is its own timeline instead.
         var symbolType = instanceBehavior(left);
@@ -487,7 +490,7 @@
         if (!item || !item.timeline) return false;
         var symbolType = instanceBehavior(instance);
         if (symbolType !== SYMBOL_GRAPHIC && !(allowMovieClip && symbolType === SYMBOL_MOVIE_CLIP)) return false;
-        if (instance.colorMode && instance.colorMode !== "none") return false;
+        if (instanceAlpha(instance) === null) return false;
         if (!plannedSymbols["$" + item.name]) return false;
         if (!instanceMatrixOk(instance.matrix)) return false;
         return symbolType === SYMBOL_MOVIE_CLIP || !!instancePlayback(instance, item);
@@ -543,6 +546,8 @@
         var playback = instancePlayback(instance, item);
         if (!playback || !instanceMatrixOk(instance.matrix)) return null;
         if (!useSymbol(item)) return null;
+        var alpha = instanceAlpha(instance);
+        if (alpha === null) return null;
         var name = String(instance.name || item.name);
         var matrix = instance.matrix;
         // The exported animation starts at the range start, so the row carries the playback position
@@ -566,7 +571,7 @@
         // Field order is defined by server/src/tools/lottie/protocol.ts.
         output.push("I|" + slot + "|" + wireName(item.name) + "|" + wireName(name) + "|" + playback.playback + "|" +
             firstFrame + "|" + visibleStart + "|" + visibleEnd + "|" + matrix.a + "|" + matrix.b + "|" +
-            matrix.c + "|" + matrix.d + "|" + matrix.tx + "|" + matrix.ty +
+            matrix.c + "|" + matrix.d + "|" + matrix.tx + "|" + matrix.ty + "|" + alpha +
             (playheads ? "|" + playheads.join(",") : ""));
         // A swapped layer item starts its own run with its own visible range; the two runs never share
         // a frame, so both keep the layer's stacking index. Giving the second run a free index instead
@@ -852,11 +857,34 @@
         }
     }
     /**
-     * Tells whether a Motion object XML animates only position, rotation and scale.
+     * Clamps one color-effect percent to the 0-100 layer range.
+     * @param value Raw percent.
+     * @returns Clamped percent; 100 when unreadable.
+     */
+    function clampPercent(value) {
+        var percent = Number(value);
+        if (!isFinite(percent)) return 100;
+        return Math.max(0, Math.min(100, percent));
+    }
+    /**
+     * Reads an instance's own alpha; other color modes are unsupported (color-effect).
+     * @param instance Animate symbol instance.
+     * @returns Alpha 0-100, or null for a non-alpha color effect.
+     */
+    function instanceAlpha(instance) {
+        if (!instance || !instance.colorMode || instance.colorMode === "none") return 100;
+        // The inspector/tool path stores alpha as "alpha"; a direct percent write reads "advanced",
+        // which the spec keeps out of scope with brightness/tint. Probe: docs/animate-quirks.md.
+        if (instance.colorMode !== "alpha") return null;
+        return clampPercent(instance.colorAlphaPercent);
+    }
+    /**
+     * Tells whether a Motion object XML animates only position, rotation, scale and instance alpha.
      * @param xml Motion object XML.
+     * @param alphaSupported Whether the span's start element uses colorMode "alpha".
      * @returns True when every other channel stays at its default and no keyframe roves.
      */
-    function motionChannelsSupported(xml) {
+    function motionChannelsSupported(xml, alphaSupported) {
         if ((xml.match(/orientToPath="([^"]+)"/) || [])[1] === "1") return false;
         // A roving keyframe moves its own timing along a path; curve output for that is not probed.
         if (xml.indexOf('roving="1"') >= 0) return false;
@@ -870,6 +898,8 @@
             var id = match[1];
             if (allowed[id]) continue;
             var keyframes = match[2].match(/<Keyframe[^>]*\/>/g) || [];
+            // Alpha is supported only through the instance alpha color mode; a constant 100 is a no-op.
+            if (id === "Alpha_Amount" && alphaSupported) continue;
             if (keyframes.length > 1) return false;
             if (keyframes.length === 1) {
                 var anchor = Number((keyframes[0].match(/anchor="[^,]+,([^"]+)"/) || [])[1]);
@@ -879,6 +909,80 @@
             }
         }
         return true;
+    }
+    /**
+     * Reads one Motion property's keyframes, with absolute anchor and handle values.
+     * @param xml Motion object XML.
+     * @param id Property id.
+     * @returns Keyframes in time order, or null when the property is missing/unreadable.
+     */
+    function motionChannelKeyframes(xml, id) {
+        var startTag = xml.indexOf('id="' + id + '"');
+        if (startTag < 0) return null;
+        var endTag = xml.indexOf("</Property>", startTag);
+        if (endTag < 0) return null;
+        var block = xml.slice(xml.lastIndexOf("<Property", startTag), endTag);
+        var expression = /<Keyframe\b([^>]*)\/>/g, match, keys = [];
+        while ((match = expression.exec(block))) {
+            var attributes = match[1];
+            var timeMatch = /timevalue="(-?[0-9.]+)"/.exec(attributes);
+            var anchorMatch = /anchor="[^,]*,(-?[0-9.]+)"/.exec(attributes);
+            var nextMatch = /next="(-?[0-9.]+),(-?[0-9.]+)"/.exec(attributes);
+            var previousMatch = /previous="(-?[0-9.]+),(-?[0-9.]+)"/.exec(attributes);
+            if (!timeMatch || !anchorMatch) return null;
+            var anchor = Number(anchorMatch[1]);
+            keys.push({
+                time: Number(timeMatch[1]),
+                value: anchor,
+                nextTime: nextMatch ? Number(nextMatch[1]) : 0,
+                nextValue: nextMatch ? Number(nextMatch[2]) : anchor,
+                previousTime: previousMatch ? Number(previousMatch[1]) : 0,
+                previousValue: previousMatch ? Number(previousMatch[2]) : anchor
+            });
+        }
+        if (!keys.length) return null;
+        keys.sort(function (left, right) { return left.time - right.time; });
+        return keys;
+    }
+    /**
+     * Evaluates one cubic Bezier ordinate.
+     * @param start First control value.
+     * @param controlA First inner control value.
+     * @param controlB Second inner control value.
+     * @param end Last control value.
+     * @param u Curve parameter.
+     * @returns Ordinate at u.
+     */
+    function cubicValue(start, controlA, controlB, end, u) {
+        var inverse = 1 - u;
+        return inverse * inverse * inverse * start + 3 * inverse * inverse * u * controlA +
+            3 * inverse * u * u * controlB + u * u * u * end;
+    }
+    /**
+     * Evaluates a Motion property's curve at one span time (the DOM reads do not interpolate alpha).
+     * @param keys Keyframes from motionChannelKeyframes.
+     * @param time Span time in TimeScale units.
+     * @returns Interpolated value, or null for a malformed curve.
+     */
+    function motionChannelValue(keys, time) {
+        if (!keys || !keys.length) return null;
+        if (keys.length === 1 || time <= keys[0].time) return keys[0].value;
+        if (time >= keys[keys.length - 1].time) return keys[keys.length - 1].value;
+        var index = 0;
+        while (index < keys.length - 1 && keys[index + 1].time <= time) index++;
+        var first = keys[index], second = keys[index + 1];
+        var duration = second.time - first.time;
+        if (!(duration > 0)) return second.value;
+        // Clamp the handles into the segment so the time curve stays monotonic.
+        var firstControl = first.time + Math.max(0, Math.min(duration, first.nextTime));
+        var secondControl = second.time + Math.max(-duration, Math.min(0, second.previousTime));
+        var low = 0, high = 1;
+        for (var step = 0; step < 40; step++) {
+            var middle = (low + high) / 2;
+            if (cubicValue(first.time, firstControl, secondControl, second.time, middle) < time) low = middle;
+            else high = middle;
+        }
+        return cubicValue(first.value, first.nextValue, second.previousValue, second.value, (low + high) / 2);
     }
     /**
      * Builds an instance matrix from a live Motion frame (the element matrix read stays stale).
@@ -986,8 +1090,17 @@
                         }
                         continue;
                     }
-                    if (!motionChannelsSupported(xml)) continue;
-                    var matrices = [], sampled = true;
+                    var startElement = spanFrame.elements && spanFrame.elements.length === 1 &&
+                        symbolElement(spanFrame.elements[0]) ? spanFrame.elements[0] : null;
+                    var alphaSupported = !!startElement && startElement.colorMode === "alpha";
+                    if (!motionChannelsSupported(xml, alphaSupported)) continue;
+                    // The DOM alpha reads do not interpolate on a Motion frame, so evaluate the
+                    // Alpha_Amount curve from the XML at each sampled frame.
+                    var alphaKeys = alphaSupported ? motionChannelKeyframes(xml, "Alpha_Amount") : null;
+                    var alphaUnits = alphaKeys ? Number((xml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000) /
+                        (doc.frameRate || 24) : 0;
+                    var constantAlpha = startElement ? clampPercent(startElement.colorAlphaPercent) : 100;
+                    var matrices = [], alphas = [], sampled = true;
                     for (var sample = frameIndex; sample < endFrame; sample++) {
                         spanTimeline.currentFrame = sample;
                         var sampleFrame = layerInfo.frames[sample];
@@ -1003,11 +1116,15 @@
                             break;
                         }
                         matrices.push(matrix);
+                        alphas.push(alphaSupported ?
+                            clampPercent(alphaKeys ? motionChannelValue(alphaKeys,
+                                (sample - frameIndex) * alphaUnits) : constantAlpha) : 100);
                     }
                     if (!sampled) continue;
                     for (var sampledIndex = 0; sampledIndex < matrices.length; sampledIndex++) {
                         var key = bakeKey(scope, layerIndex, frameIndex + sampledIndex);
                         motionMatrices[key] = matrices[sampledIndex];
+                        motionAlphas[key] = alphas[sampledIndex];
                         bakeResults[key] = "motion";
                     }
                 }
@@ -1268,9 +1385,12 @@
      * @param parentMatrix Composed ancestor transform, or null for local coordinates.
      * @param localOnly Whether to retain symbol-local vertices.
      * @param matrixOverride Live Motion frame matrix, or undefined for the element's own matrix.
+     * @param alphaOverride Live Motion frame alpha, or undefined for the element's own alpha.
+     * @param parentAlpha Product of the flattened ancestors' alphas (0-100).
      * @returns Extracted shapes and diagnostics.
      */
-    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly, matrixOverride) {
+    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly, matrixOverride,
+        alphaOverride, parentAlpha) {
         var item = instance.libraryItem;
         if (!item) {
             diag(parentFrame, layerName, "nested-symbol");
@@ -1281,10 +1401,14 @@
             diag(parentFrame, layerName, "nested-symbol");
             return [];
         }
-        if (instance.colorMode && instance.colorMode !== "none") {
+        var ownAlpha = instanceAlpha(instance);
+        if (ownAlpha === null) {
             diag(parentFrame, layerName, "color-effect");
             return [];
         }
+        // A Motion span's alpha channel drives the instance alpha; the DOM percent stays stale.
+        if (alphaOverride !== undefined && alphaOverride !== null) ownAlpha = alphaOverride;
+        var effectiveAlpha = ownAlpha * (parentAlpha === undefined ? 100 : parentAlpha) / 100;
         var matrix;
         try {
             matrix = composeInstanceMatrix(parentMatrix, matrixOverride || instance.matrix);
@@ -1338,8 +1462,9 @@
                             diag(parentFrame, layerName, "nested-movieclip");
                         }
                         var childMotion = motionMatrices[bakeKey(item.name, symbolLayer, innerFrame)];
+                        var childAlpha = motionAlphas[bakeKey(item.name, symbolLayer, innerFrame)];
                         var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix, localOnly,
-                            childMotion);
+                            childMotion, childAlpha, effectiveAlpha);
                         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
                             extracted.push(descendants[descendantIndex]);
                         }
@@ -1383,7 +1508,7 @@
                                 // open paths share one stroke object.
                                 paths[0].stroke.thickness *= Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
                             }
-                            extracted.push({ layerName: layerName, rectangle: rectangle });
+                            extracted.push({ layerName: layerName, rectangle: rectangle, alpha: effectiveAlpha });
                         }
                     } else {
                         diag(parentFrame, layerName, elementKind(child));
@@ -1582,6 +1707,12 @@
                                     );
                                 }
                             }
+                            // A flattened alpha (own or a Motion channel times flattened ancestors) rides
+                            // on the layer opacity; a full-opacity layer needs no row.
+                            if (entry.alpha !== undefined && entry.alpha < 100) {
+                                output.push("O|" + frameIndex + "|" + shapeIndex + "|" +
+                                    Math.round(entry.alpha * 1000) / 1000);
+                            }
                         }
                     }
                     emitScopeSpans(scopeKey, slots);
@@ -1674,6 +1805,7 @@
             diag(frameIndex, layerName, "nested-movieclip");
         }
         var motionMatrix = motionMatrices[bakeKey(scopeKey, layerIndex, frameIndex)];
+        var motionAlpha = motionAlphas[bakeKey(scopeKey, layerIndex, frameIndex)];
         var info = motionMatrix ? null : pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex,
             fromFor(scopeKey), toFor(scopeKey), scopeKey, layerIndex, elementIndex, shapes.length, layerName);
         if (info) {
@@ -1682,11 +1814,12 @@
             return;
         }
         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-        var descendants = readSymbol(element, frameIndex, elapsedFrame, layerName, null, localOnly, motionMatrix);
+        var descendants = readSymbol(element, frameIndex, elapsedFrame, layerName, null, localOnly, motionMatrix,
+            motionAlpha, 100);
         var slot = shapes.length;
         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
             shapes.push({ instance: null, layerName: descendants[descendantIndex].layerName,
-                rectangle: descendants[descendantIndex].rectangle });
+                rectangle: descendants[descendantIndex].rectangle, alpha: descendants[descendantIndex].alpha });
         }
         // One compacted symbol path keeps a stable E-row slot, like the stage-scope rules.
         if (descendants.length === 1 && compactRectangle(descendants[0].rectangle)) {
@@ -1732,7 +1865,7 @@
         if (!originElement || instanceBehavior(instance) !== SYMBOL_GRAPHIC) return instance;
         return { libraryItem: instance.libraryItem, symbolType: instance.symbolType, name: instance.name,
             firstFrame: originElement.firstFrame, loop: originElement.loop, matrix: instance.matrix,
-            colorMode: instance.colorMode };
+            colorMode: instance.colorMode, colorAlphaPercent: instance.colorAlphaPercent };
     }
     /**
      * Reads a grouped layer's instance rows: one for a one-frame target, one per tween keyframe for

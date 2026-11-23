@@ -71,6 +71,8 @@ type TweenSpanFixture = {
     end: number;
     matrices: StageMatrix[];
     startColorMode?: string;
+    /** Instance alpha percent on the span start keyframe (used with startColorMode alpha). */
+    startColorAlphaPercent?: number;
     ease?: number;
     customEase?: boolean;
     motionObject?: boolean;
@@ -135,6 +137,8 @@ type TweenSpanFixture = {
  *   span's `layer` (default 0); the harness applies them to that one stage layer only.
  * @param options.stageColorModes Per-frame color modes for the same layer and frames as
  *   `stageMatrices` (same single-layer assumption).
+ * @param options.stageAlphaPercents Per-frame instance alpha percents for the same layer and
+ *   frames as `stageColorModes`.
  * @param options.convertedFrameMatrices Per-frame matrix the copy's `convertToKeyframes` writes
  *   instead of the span matrix; models a shared keyframe that reads differently per span.
  * @param options.symbols[].innerSpan Whether all but the last inner frame form one convertible tween.
@@ -200,6 +204,7 @@ export async function runExportLottieJsfl(options: {
     tweenSpans?: TweenSpanFixture[];
     stageMatrices?: Record<string, StageMatrix>;
     stageColorModes?: Record<string, string>;
+    stageAlphaPercents?: Record<string, number>;
     convertedFrameMatrices?: Record<string, StageMatrix>;
     convertFails?: "throw" | "noop";
     copyDir?: string;
@@ -214,7 +219,9 @@ export async function runExportLottieJsfl(options: {
         firstFrame?: number;
         loop?: string;
         colorMode?: string;
+        colorAlphaPercent?: number;
         childColorMode?: string;
+        childColorAlphaPercent?: number;
         matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
         onStage?: boolean;
         childMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
@@ -433,6 +440,7 @@ export async function runExportLottieJsfl(options: {
                             firstFrame: symbol.childFirstFrame ?? 0,
                             loop: symbol.childLoop ?? "loop",
                             colorMode: symbol.childColorMode,
+                            colorAlphaPercent: symbol.childColorAlphaPercent,
                             matrix: symbol.childMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
                         };
                     }
@@ -587,6 +595,7 @@ export async function runExportLottieJsfl(options: {
         firstFrame: symbol.firstFrame ?? 0,
         loop: symbol.loop ?? "loop",
         colorMode: symbol.colorMode,
+        colorAlphaPercent: symbol.colorAlphaPercent,
     }));
     const symbolFrameCount =
         options.parentFrameCount ??
@@ -732,6 +741,7 @@ export async function runExportLottieJsfl(options: {
                 ...(span.symbolType ? { symbolType: span.symbolType } : {}),
                 matrix: span.matrices[inSpan ? 0 : span.end - span.start],
                 colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
+                colorAlphaPercent: frameIndex === span.start ? span.startColorAlphaPercent : instance.colorAlphaPercent,
             };
             if (span.motionObject) {
                 // Motion frames interpolate only through live property reads; the matrix stays stale.
@@ -768,12 +778,18 @@ export async function runExportLottieJsfl(options: {
     // Non-span stage frames normally repeat the placed instance; override them for held-pose fixtures.
     // Both maps target the first span's stage layer (the harness models one tween layer).
     const stageLayer = spans[0]?.layer ?? 0;
-    const stageOverrides: Array<{ frame: number; patch: { matrix?: StageMatrix; colorMode?: string } }> = [];
+    const stageOverrides: Array<{
+        frame: number;
+        patch: { matrix?: StageMatrix; colorMode?: string; colorAlphaPercent?: number };
+    }> = [];
     for (const [frameText, matrix] of Object.entries(options.stageMatrices ?? {})) {
         stageOverrides.push({ frame: Number(frameText), patch: { matrix } });
     }
     for (const [frameText, colorMode] of Object.entries(options.stageColorModes ?? {})) {
         stageOverrides.push({ frame: Number(frameText), patch: { colorMode } });
+    }
+    for (const [frameText, colorAlphaPercent] of Object.entries(options.stageAlphaPercents ?? {})) {
+        stageOverrides.push({ frame: Number(frameText), patch: { colorAlphaPercent } });
     }
     for (const { frame: frameIndex, patch } of stageOverrides) {
         const frame = layers[stageLayer].frames[frameIndex];

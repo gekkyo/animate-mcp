@@ -68,7 +68,7 @@ test("export_lottie decodes nested A/I rows with a viewport offset through the t
     const outputDir = join(root, "out");
     const path = join(root, "movie.fla");
     const rows = [
-        "I|0|sym|Sym|loop|0|0|1|1|0|0|1|50|100",
+        "I|0|sym|Sym|loop|0|0|1|1|0|0|1|50|100|100",
         "A|sym|Sym|1|20|10",
         "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
     ];
@@ -569,9 +569,9 @@ test("production export_lottie JSFL keeps a moved MovieClip's playback advancing
         },
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
+    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|0\|0\|4\|.*\|100\|0,1,2,0$/m);
     // The moved run continues from the item's continuous exposure instead of restarting at 0.
-    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|1\|4\|8\|.*\|1,2,0,1$/m);
+    assert.match(String(result), /^I\|0\|Move\|Move\|movieclip\|1\|4\|8\|.*\|100\|1,2,0,1$/m);
 });
 
 test("production export_lottie JSFL advances a partial run's playback from its keyframe start", async () => {
@@ -613,7 +613,7 @@ test("production export_lottie JSFL loops a MovieClip as one instance row", asyn
     assert.equal(error, undefined);
     // The clip is one row; its definition carries the inner timeline. Playback loops from the
     // exposure start, so the visible frames 2-5 show inner frames 0, 1, 2, 0.
-    assert.match(String(result), /^I\|0\|Movie\|Movie\|movieclip\|0\|1\|5\|1\|0\|0\|1\|0\|0\|0,1,2,0$/m);
+    assert.match(String(result), /^I\|0\|Movie\|Movie\|movieclip\|0\|1\|5\|1\|0\|0\|1\|0\|0\|100\|0,1,2,0$/m);
     assert.match(String(result), /^A\|Movie\|Movie\|3\|0\|0$/m);
     // No stage contour: the only S rows belong to the MovieClip's own definition section.
     assert.ok(String(result).indexOf("A|Movie|Movie") < String(result).indexOf("S|"));
@@ -654,8 +654,8 @@ test("production export_lottie JSFL shares one MovieClip definition between inst
             .filter((line) => line.startsWith("A|")).length,
         1,
     );
-    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|10\|10\|0,1,2,0$/m);
-    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|120\|10\|0,1,2,0$/m);
+    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|10\|10\|100\|0,1,2,0$/m);
+    assert.match(String(result), /\|movieclip\|0\|0\|4\|1\|0\|0\|1\|120\|10\|100\|0,1,2,0$/m);
 });
 
 test("production export_lottie JSFL simulates MovieClip keyframe scripts and labels", async () => {
@@ -852,7 +852,7 @@ test("production export_lottie JSFL diagnoses unsupported MovieClip scripts and 
         assert.equal(error, undefined);
         assert.match(String(result), /D\|0\|Movie\|frame-script/);
         // The row still carries simple-loop playback for every visible frame.
-        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
+        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|100\|0,1,2,0$/m);
     }
 });
 
@@ -904,7 +904,7 @@ test("production export_lottie JSFL chooses simple-loop fallback for the whole M
         });
         assert.equal(error, undefined);
         assert.match(String(result), /D\|0\|Movie\|frame-script/);
-        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
+        assert.match(String(result), /\|movieclip\|0\|0\|4\|.*\|100\|0,1,2,0$/m);
     }
 });
 
@@ -985,7 +985,7 @@ test("production export_lottie JSFL hoists a MovieClip inside a Graphic but flat
     // playhead (the two-frame clip stops on frame 1), and the Graphic's definition no longer carries it.
     const graphic = await wrapper("graphic");
     assert.equal(graphic.error, undefined);
-    assert.match(String(graphic.result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|4\|1\|0\|0\|1\|0\|0\|0,1,1,1$/m);
+    assert.match(String(graphic.result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|4\|1\|0\|0\|1\|0\|0\|100\|0,1,1,1$/m);
     assert.match(String(graphic.result), /^I\|1\|Outer\|Outer\|loop\|0\|0\|4\|/m);
     assert.match(String(graphic.result), /^A\|Child\|Child\|2\|0\|0$/m);
     assert.deepEqual(firstXs(graphic.result), [10, 20]);
@@ -1000,7 +1000,7 @@ test("production export_lottie JSFL hoists a MovieClip inside a Graphic but flat
     assert.match(String(clip.result), /^A\|Outer\|Outer\|3\|/m);
     assert.match(String(clip.result), /^D\|0\|Inner\|nested-movieclip\|/m);
     // A stage MovieClip still takes its own row with the runtime playhead.
-    assert.match(String(clip.result), /^I\|0\|Outer\|Outer\|movieclip\|0\|0\|4\|.*\|0,1,2,0$/m);
+    assert.match(String(clip.result), /^I\|0\|Outer\|Outer\|movieclip\|0\|0\|4\|.*\|100\|0,1,2,0$/m);
 });
 
 test("production export_lottie JSFL keeps a hoisted clip's playhead across the ancestor Graphic's loop", async () => {
@@ -1014,7 +1014,7 @@ test("production export_lottie JSFL keeps a hoisted clip's playhead across the a
     assert.equal(error, undefined);
     // The two-frame Graphic loops at stage frames 2 and 4, but the published clip keeps playing, so one
     // row runs through the whole range instead of restarting at each wrap.
-    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|6\|1\|0\|0\|1\|0\|0\|0,1,2,0,1,2$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|6\|1\|0\|0\|1\|0\|0\|100\|0,1,2,0,1,2$/m);
 });
 
 test("production export_lottie JSFL counts a hoisted clip from an appearance before the range", async () => {
@@ -1095,8 +1095,8 @@ test("production export_lottie JSFL splits a hoisted clip row where its ancestor
     assert.equal(error, undefined);
     // Two runs of the same item keep the layer's slot and never share a frame. The published clip keeps
     // playing through the move, so the second run continues its playhead instead of restarting it.
-    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|3\|1\|0\|0\|1\|0\|0\|0,1,0$/m);
-    assert.match(String(result), /^I\|1\|Child\|Child\|movieclip\|1\|3\|6\|1\|0\|0\|1\|40\|0\|1,0,1$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|3\|1\|0\|0\|1\|0\|0\|100\|0,1,0$/m);
+    assert.match(String(result), /^I\|1\|Child\|Child\|movieclip\|1\|3\|6\|1\|0\|0\|1\|40\|0\|100\|1,0,1$/m);
 });
 
 test("production export_lottie JSFL keeps a hoisted clip's playhead across an ancestor that moves every frame", async () => {
@@ -1125,7 +1125,7 @@ test("production export_lottie JSFL keeps a hoisted clip's playhead across an an
     // One row per ancestor pose, but the playhead keeps counting from the first visible frame.
     const rows = [
         ...String(result).matchAll(
-            /^I\|(\d+)\|Child\|Child\|movieclip\|(\d+)\|(\d+)\|(\d+)\|1\|0\|0\|1\|(\d+)\|0\|([\d,]+)$/gm,
+            /^I\|(\d+)\|Child\|Child\|movieclip\|(\d+)\|(\d+)\|(\d+)\|1\|0\|0\|1\|(\d+)\|0\|100\|([\d,]+)$/gm,
         ),
     ].map((match) => [Number(match[1]), Number(match[3]), Number(match[5]), Number(match[4]), match[6]]);
     assert.deepEqual(rows, [
@@ -1292,7 +1292,7 @@ test("production export_lottie JSFL ends a hoisted clip row where its ancestor h
         ],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|2\|1\|0\|0\|1\|0\|0\|0,1$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|2\|1\|0\|0\|1\|0\|0\|100\|0,1$/m);
     // The ancestor's own raw shapes stay in its definition.
     assert.deepEqual(
         [...firstXs(result)].sort((left, right) => left - right),
@@ -1345,7 +1345,7 @@ test("production export_lottie JSFL composes every Graphic ancestor into a hoist
     });
     assert.equal(error, undefined);
     // Outer scales by 2 at (10,20); Middle's offset (5,7) is therefore scaled too: (20,34).
-    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|2\|2\|0\|0\|2\|20\|34\|0,1$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|movieclip\|0\|0\|2\|2\|0\|0\|2\|20\|34\|100\|0,1$/m);
 });
 
 test("production export_lottie JSFL keeps a clip flattened when its Graphic also sits below a MovieClip", async () => {
@@ -1484,8 +1484,8 @@ test("production export_lottie JSFL keeps rotated parent and scaled child matric
     assert.equal(error, undefined);
     const rows = String(result).split("\n");
     // Composition now happens in Lottie: each instance row keeps its own matrix, not composed vertices.
-    assert.match(String(result), /^I\|0\|Parent\|Parent\|loop\|0\|0\|1\|0\|1\|-1\|0\|100\|20$/m);
-    assert.match(String(result), /^I\|0\|Child\|Child\|loop\|0\|0\|1\|2\|0\|0\|2\|5\|7$/m);
+    assert.match(String(result), /^I\|0\|Parent\|Parent\|loop\|0\|0\|1\|0\|1\|-1\|0\|100\|20\|100$/m);
+    assert.match(String(result), /^I\|0\|Child\|Child\|loop\|0\|0\|1\|2\|0\|0\|2\|5\|7\|100$/m);
     const childShape = rows.find((line) => line.startsWith("S|") && line.split("|")[3] === "Inner");
     assert.ok(childShape, rows.join(";"));
     assert.deepEqual(childShape.split("|")[6].split(";")[0].split(",").map(Number), [10, 20, 20, 30]);
@@ -1517,8 +1517,8 @@ test("production export_lottie JSFL hoists a MovieClip inside a symbol definitio
     // its four frames over six stage frames, so Middle is visible on 1-3 and again on 5.
     assert.match(String(result), /^I\|2\|Outer\|Outer\|loop\|0\|0\|6\|/m);
     assert.match(String(result), /^A\|Outer\|Outer\|4\|0\|0$/m);
-    assert.match(String(result), /^I\|0\|Middle\|Middle\|movieclip\|0\|1\|4\|1\|0\|0\|1\|0\|0\|0,1,2$/m);
-    assert.match(String(result), /^I\|1\|Middle\|Middle\|movieclip\|0\|5\|6\|1\|0\|0\|1\|0\|0\|0$/m);
+    assert.match(String(result), /^I\|0\|Middle\|Middle\|movieclip\|0\|1\|4\|1\|0\|0\|1\|0\|0\|100\|0,1,2$/m);
+    assert.match(String(result), /^I\|1\|Middle\|Middle\|movieclip\|0\|5\|6\|1\|0\|0\|1\|0\|0\|100\|0$/m);
     assert.match(String(result), /^A\|Middle\|Middle\|3\|0\|0$/m);
     assert.match(String(result), /^I\|0\|Leaf\|Leaf\|loop\|0\|0\|3\|/m);
     assert.match(String(result), /^A\|Leaf\|Leaf\|2\|0\|0$/m);
@@ -1578,7 +1578,7 @@ test("production export_lottie JSFL scales symbol strokes only for similarity ma
     });
     assert.equal(uniform.error, undefined);
     // The uniform instance is one nested row; its local stroke stays 4 and Lottie scales it with the layer.
-    assert.match(String(uniform.result), /^I\|0\|Uniform\|Uniform\|loop\|0\|0\|2\|0\|2\|-2\|0\|10\|20$/m);
+    assert.match(String(uniform.result), /^I\|0\|Uniform\|Uniform\|loop\|0\|0\|2\|0\|2\|-2\|0\|10\|20\|100$/m);
     assert.match(String(uniform.result), /\|#ff0000\|4\|none\|bevel\|2/);
     assert.match(String(skewed.result), /D\|0\|Skewed\|matrix/);
 });

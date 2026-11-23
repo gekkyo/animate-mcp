@@ -53,10 +53,10 @@ test("protocol parses symbol sections and nested instance rows", () => {
     const parsed = parseExtraction(
         [
             "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3",
-            "I|1|outer|Outer|loop|0|0|4|1|0|0|1|50|100",
+            "I|1|outer|Outer|loop|0|0|4|1|0|0|1|50|100|100",
             "A|outer|OuterSymbol|3|0|0",
             "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
-            "I|0|inner|Inner|single|1|0|3|2|0|0|2|40|20",
+            "I|0|inner|Inner|single|1|0|3|2|0|0|2|40|20|100",
             "A|inner|InnerSymbol|1|0|0",
             "S|0|0|InnerLayer|65280|1|0,0;5,0;5,5;0,5",
         ].join("\n"),
@@ -73,6 +73,7 @@ test("protocol parses symbol sections and nested instance rows", () => {
             visibleStart: 0,
             visibleEnd: 4,
             matrix: { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 100 },
+            alpha: 100,
         },
     ]);
     assert.deepEqual(
@@ -98,15 +99,40 @@ test("protocol parses symbol sections and nested instance rows", () => {
         visibleStart: 0,
         visibleEnd: 3,
         matrix: { a: 2, b: 0, c: 0, d: 2, tx: 40, ty: 20 },
+        alpha: 100,
     });
     assert.deepEqual(parsed.frames, [{}, {}, {}, {}]);
+});
+
+test("protocol parses flattened layer opacity rows in both scopes", () => {
+    const parsed = parseExtraction(
+        ["META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3", "O|1|0|40", "A|outer|OuterSymbol|3|0|0", "O|2|1|25"].join(
+            "\n",
+        ),
+        false,
+    );
+    // Stage rows store the range-local frame; symbol rows use their own local frame.
+    assert.deepEqual(parsed.opacities, [{ frame: 1, slot: 0, alpha: 40 }]);
+    assert.deepEqual(parsed.symbols[0].opacities, [{ frame: 2, slot: 1, alpha: 25 }]);
+});
+
+test("protocol rejects duplicate layer opacity rows in one scope frame", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
+    assert.throws(
+        () => parseExtraction([meta, "O|1|0|40", "O|1|0|30"].join("\n"), false),
+        /duplicate Lottie layer opacity 0:2/,
+    );
+    assert.throws(
+        () => parseExtraction([meta, "A|outer|OuterSymbol|3|0|0", "O|2|1|40", "O|2|1|30"].join("\n"), false),
+        /duplicate Lottie layer opacity 1:3/,
+    );
 });
 
 test("protocol parses a MovieClip instance's simulated playhead per visible frame", () => {
     const parsed = parseExtraction(
         [
             "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3",
-            "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|0,1,2,2",
+            "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|100|0,1,2,2",
             "A|outer|OuterSymbol|3|0|0",
             "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
         ].join("\n"),
@@ -191,10 +217,10 @@ test("protocol rejects malformed symbol definitions, instances and scoped rows",
         assert.throws(() => run([symbol, row]), /invalid Lottie symbol/, row);
     }
     assert.throws(() => run([symbol, "A|outer|Other|4|0|0"]), /invalid Lottie symbol definition/);
-    assert.throws(() => run([symbol, "I|0|missing|Missing|loop|0|0|4|1|0|0|1|0|0"]), /undefined Lottie symbol/);
+    assert.throws(() => run([symbol, "I|0|missing|Missing|loop|0|0|4|1|0|0|1|0|0|100"]), /undefined Lottie symbol/);
     // A playhead must address an inner frame of the definition it names.
     assert.throws(
-        () => run([symbol, "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|0,1,2,4"]),
+        () => run([symbol, "I|0|outer|Outer|movieclip|0|0|4|1|0|0|1|0|0|100|0,1,2,4"]),
         /outside the timeline of outer/,
     );
     assert.throws(
