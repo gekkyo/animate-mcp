@@ -37,7 +37,7 @@ Name these in a lane brief; the rule text above is the single source.
 | Change touches | Rules |
 |---|---|
 | Any `*.jsfl` | 6, 8, 9, 10, 12, 13, 16, 17 |
-| Lottie JSFL frame/span/range logic (`export-lottie.jsfl`, `tween-group.jsfl`) | 23, 26, 27 |
+| Lottie JSFL frame/span/range logic (`export-lottie.jsfl`, `extraction.jsfl`, `tween-bake.jsfl`, `tween-group.jsfl`) | 23, 26, 27 |
 | Wire row format (JSFL output or `convert`) | 7 |
 | Tool file, TS server code | 5, 6, 11, 14, 15, 16 |
 | `server/test/**` | 9, 16, 23, 26, 27 |

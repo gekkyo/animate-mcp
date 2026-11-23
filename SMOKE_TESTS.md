@@ -4,7 +4,7 @@
 
 Start Animate on a Mac. **Manually save and close open documents**, then run from the repository root. Also close existing Test Movie Players before prompt tests. Do not interact with Animate during a run. Real-Animate tests do not run in CI.
 
-Before each real-Animate run, pass `npm run lint` and the focused VM test of the JSFL you changed (e.g. `npx tsx --test server/test/lottie/export-lottie-*.test.ts`). Fix causes found offline instead of spending a run, and stop at the approved run count. After a failed run, state a cause hypothesis from the evidence before rerunning. Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
+Before each real-Animate run, pass `npm run lint` and the focused VM test of the JSFL you changed (e.g. `npx tsx --test server/test/lottie/*.test.ts`). Fix causes found offline instead of spending a run, and stop at the approved run count. After a failed run, state a cause hypothesis from the evidence before rerunning. Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
 
 | Scope | Command | Model billing |
 | --- | --- | --- |
