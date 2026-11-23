@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { convert } from "../../src/tools/lottie/convert.js";
 import { parseExtraction } from "../../src/tools/lottie/protocol.js";
 import { runExportLottieJsfl } from "./harness.js";
 
@@ -114,6 +115,129 @@ test("protocol parses flattened layer opacity rows in both scopes", () => {
     // Stage rows store the range-local frame; symbol rows use their own local frame.
     assert.deepEqual(parsed.opacities, [{ frame: 1, slot: 0, alpha: 40 }]);
     assert.deepEqual(parsed.symbols[0].opacities, [{ frame: 2, slot: 1, alpha: 25 }]);
+});
+
+test("protocol parses and validates layer opacity curves", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
+    const key = "0,70,0.5,77.5,0,70;2,100,0,100,-0.5,92.5";
+    const parsed = parseExtraction([meta, `C|0|2|0|${key}`].join("\n"), false);
+    assert.deepEqual(parsed.opacityCurves, [
+        {
+            start: 0,
+            end: 2,
+            slot: 0,
+            keys: [
+                { frame: 0, value: 70, nextDelta: 0.5, nextValue: 77.5, previousDelta: 0, previousValue: 70 },
+                { frame: 2, value: 100, nextDelta: 0, nextValue: 100, previousDelta: -0.5, previousValue: 92.5 },
+            ],
+        },
+    ]);
+    const symbol = parseExtraction([meta, "A|sym|Sym|3|0|0", `C|0|2|1|${key}`].join("\n"), false);
+    assert.equal(symbol.symbols[0].opacityCurves.length, 1);
+    for (const row of [
+        "C|0|2|0|0,70,0.5,77.5,0,70",
+        "C|0|2|0|2,100,0,100,-0.5,92.5;0,70,0.5,77.5,0,70",
+        "C|0|2|0|0,70,0.5,77.5,0,70;3,100,0,100,-0.5,92.5",
+        "C|0|2|0|0,70,-0.5,77.5,0,70;2,100,0,100,-0.5,92.5",
+        "C|0|2|0|0,70,0.5,77.5,0,70;2,100,0,100,-0.5,92.5;",
+    ]) {
+        assert.throws(() => parseExtraction([meta, row].join("\n"), false), /opacity curve/, row);
+    }
+    assert.throws(
+        () => parseExtraction([meta, `C|0|2|0|${key}`, `C|0|2|0|${key}`].join("\n"), false),
+        /duplicate Lottie layer opacity curve/,
+    );
+});
+
+test("every frame-carrying row type is read in scope-local frames", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|2|6";
+    const cases: Array<{ name: string; row: string; read: (parsed: ReturnType<typeof parseExtraction>) => unknown }> = [
+        {
+            name: "S",
+            row: "S|2|0|Layer|#123456|1|20,20;80,20;80,80;20,80",
+            read: (p) => p.frames[0]["0:0"] !== undefined,
+        },
+        { name: "O", row: "O|2|0|50", read: (p) => p.opacities[0] },
+        {
+            name: "C",
+            row: "C|2|3|0|2,100,0.5,85,0,100;3,70,0,70,-0.5,85",
+            read: (p) => p.opacityCurves[0],
+        },
+        { name: "E", row: "E|2|4|1|50", read: (p) => p.easeSpans[0] },
+        { name: "G", row: "G|2|4|2|50|0|0|10|20|0|100|100|30|40|0|100|100", read: (p) => p.groupSpans[0] },
+        { name: "D", row: "D|2|Layer|tween-baked|motion", read: (p) => p.diagnostics[0] },
+    ];
+    const expected: Record<string, unknown> = {
+        S: true,
+        O: { frame: 0, slot: 0, alpha: 50 },
+        C: {
+            start: 0,
+            end: 1,
+            slot: 0,
+            keys: [
+                { frame: 0, value: 100, nextDelta: 0.5, nextValue: 85, previousDelta: 0, previousValue: 100 },
+                { frame: 1, value: 70, nextDelta: 0, nextValue: 70, previousDelta: -0.5, previousValue: 85 },
+            ],
+        },
+        E: { start: 0, end: 2, slot: "1:0", ease: 50 },
+        G: {
+            start: 0,
+            end: 2,
+            slot: "2:0",
+            ease: 50,
+            anchor: { x: 0, y: 0 },
+            startTransform: { x: 10, y: 20, rotation: 0, scaleX: 100, scaleY: 100 },
+            endTransform: { x: 30, y: 40, rotation: 0, scaleX: 100, scaleY: 100 },
+        },
+        // Diagnostics stay at absolute 1-based frames: convert adds the range offset to its own rows.
+        D: { frame: 3, layer: "Layer", kind: "tween-baked", reason: "motion" },
+    };
+    for (const { name, row, read } of cases) {
+        assert.deepEqual(read(parseExtraction([meta, row].join("\n"), false)), expected[name], name);
+    }
+});
+
+test("several opacity curves in one slot convert with a range offset", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|2|6";
+    /**
+     * Builds one wire shape row at an absolute frame.
+     * @param frame Absolute timeline frame.
+     * @returns Wire shape row.
+     */
+    const shapeRow = (frame: number) => `S|${frame}|0|Layer|#123456|1|20,20;80,20;80,80;20,80`;
+    const rows = [
+        ...[2, 3, 4, 5, 6].map(shapeRow),
+        "C|2|3|0|2,100,0.5,85,0,100;3,70,0,70,-0.5,85",
+        "C|5|6|0|5,70,0.5,50,0,70;6,50,0,50,-0.5,60",
+    ];
+    const layer = convert([meta, ...rows].join("\n")).animation.layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [70], o: { x: 0.5, y: 0.5 }, i: { x: 0.5, y: 0.5 } },
+            { t: 1, s: [70], h: 1 },
+            { t: 2, s: [100], h: 1 },
+            { t: 3, s: [70], e: [50], o: { x: 0.5, y: 1 }, i: { x: 0.5, y: 0.5 } },
+            { t: 4, s: [50] },
+        ],
+    });
+});
+
+test("protocol reads layer opacity curve keys in scope-local frames", () => {
+    const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|6|2|4";
+    const parsed = parseExtraction([meta, "C|2|4|0|2,100,0.5,85,0,100;4,70,0,70,-0.5,85"].join("\n"), false);
+    assert.deepEqual(parsed.opacityCurves, [
+        {
+            start: 0,
+            end: 2,
+            slot: 0,
+            keys: [
+                { frame: 0, value: 100, nextDelta: 0.5, nextValue: 85, previousDelta: 0, previousValue: 100 },
+                { frame: 2, value: 70, nextDelta: 0, nextValue: 70, previousDelta: -0.5, previousValue: 85 },
+            ],
+        },
+    ]);
 });
 
 test("protocol rejects duplicate layer opacity rows in one scope frame", () => {

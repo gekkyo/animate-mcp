@@ -94,6 +94,33 @@ test("export_lottie decodes nested A/I rows with a viewport offset through the t
     }
 });
 
+test("export_lottie decodes a C row through the tool", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lottie-alpha-curve-"));
+    const outputDir = join(root, "out");
+    const path = join(root, "movie.fla");
+    const rows = [
+        "S|0|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
+        "S|1|0|Layer|16711680|1|-20,-10;10,-10;10,10;-20,10",
+        "C|0|1|0|0,100,0.5,85,0,100;1,70,0,70,-0.5,85",
+    ];
+    const called = await callExportLottie(path, { outputDir }, extractionWithRows(path, rows, 0, 1, 2));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const layer = animation.layers.find(({ ty }: { ty: number }) => ty === 4);
+        assert.deepEqual(layer.ks.o, {
+            a: 1,
+            k: [
+                { t: 0, s: [100], e: [70], o: { x: 0.5, y: 0.5 }, i: { x: 0.5, y: 0.5 } },
+                { t: 1, s: [70] },
+            ],
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+});
+
 test("later ranges start instance rows and the flattened fallback at the same symbol frame", async () => {
     /**
      * Reads the first x of the first shape row at a stage frame.

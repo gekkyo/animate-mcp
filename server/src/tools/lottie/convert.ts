@@ -8,6 +8,7 @@ import {
     type GroupSpan,
     type InstanceMatrix,
     type LayerOpacity,
+    type LayerOpacityCurve,
     type LottieDiagnostic,
     parseExtraction,
 } from "./protocol.js";
@@ -225,40 +226,102 @@ function pathShape(frame: ExportShape, vertexCount: number) {
 }
 
 /**
- * Builds one layer's opacity property from its flattened alpha rows.
+ * Builds one layer's opacity property from its flattened alpha rows and Motion alpha curves.
  * An `O` row exists only while the layer's alpha is below 100, so a frame that has a shape row
  * (`S`) but no `O` row is fully opaque; frames without a shape row (inside a compact ease or a
- * group span) keep the previous value.
+ * group span) keep the previous value. A curve replaces the hold keys inside its span and leaves
+ * the sparse values outside it alone.
  * @param rows Alpha rows of the whole scope.
+ * @param curves Motion alpha curves of the whole scope.
  * @param slot Sibling slot the layer occupies.
  * @param frames Scope frames, used to tell shape frames from compact/group span frames.
  * @param frameCount Scope frame count.
- * @returns Static opacity or hold keys; 100 where the layer has no row yet.
+ * @returns Static opacity, hold keys, or curve keys.
  */
-function opacityProperty(rows: LayerOpacity[], slot: number, frames: ExportFrame[], frameCount: number): LottieOpacity {
+function opacityProperty(
+    rows: LayerOpacity[],
+    curves: LayerOpacityCurve[],
+    slot: number,
+    frames: ExportFrame[],
+    frameCount: number,
+): LottieOpacity {
     const byFrame = new Map(rows.filter((row) => row.slot === slot).map((row) => [row.frame, row.alpha]));
-    const values: number[] = [];
-    let current = 100;
-    for (let frame = 0; frame < frameCount; frame++) {
-        const value = byFrame.get(frame);
-        const hasShape = Object.keys(frames[frame] ?? {}).some((key) => key.startsWith(`${slot}:`));
-        if (value !== undefined) {
-            current = value;
-        } else if (hasShape) {
-            current = 100;
+    const slotCurves = curves.filter((entry) => entry.slot === slot).sort((a, b) => a.start - b.start);
+    const keys: OpacityKey[] = [];
+    let terminal = 100;
+    let frame = 0;
+    let curveIndex = 0;
+    while (frame < frameCount) {
+        const curve = slotCurves[curveIndex];
+        if (curve && frame === curve.start) {
+            appendCurveKeys(keys, curve);
+            terminal = curve.keys[curve.keys.length - 1].value;
+            frame = curve.end + 1;
+            curveIndex++;
+            continue;
         }
-        values.push(current);
-    }
-    if (values.every((value) => value === values[0])) {
-        return { a: 0, k: values[0] };
-    }
-    const keys: { t: number; s: number[]; h?: number }[] = [];
-    for (const [frame, value] of values.entries()) {
-        if (frame === 0 || value !== values[frame - 1]) {
+        const row = byFrame.get(frame);
+        const hasShape = Object.keys(frames[frame] ?? {}).some((key) => key.startsWith(`${slot}:`));
+        let value = terminal;
+        if (row !== undefined) {
+            value = row;
+        } else if (hasShape) {
+            value = 100;
+        }
+        if (frame === 0 || value !== terminal) {
+            if (keys.length > 0) {
+                keys[keys.length - 1].h = 1;
+            }
             keys.push({ t: frame, s: [value], h: 1 });
         }
+        terminal = value;
+        frame++;
+    }
+    if (slotCurves.length === 0 && keys.length === 1) {
+        return { a: 0, k: keys[0].s[0] };
     }
     return { a: 1, k: keys };
+}
+
+/** One animated layer-opacity key. */
+type OpacityKey = {
+    t: number;
+    s: number[];
+    e?: number[];
+    h?: number;
+    o?: { x: number; y: number };
+    i?: { x: number; y: number };
+};
+
+/**
+ * Appends one Motion alpha curve's keys, holding from the previous key into the span start.
+ * @param keys Key list being built, in frame order.
+ * @param curve Motion alpha curve of the slot.
+ */
+function appendCurveKeys(keys: OpacityKey[], curve: LayerOpacityCurve): void {
+    if (keys.length > 0) {
+        keys[keys.length - 1].h = 1;
+    }
+    for (const [index, key] of curve.keys.entries()) {
+        const next = curve.keys[index + 1];
+        if (!next) {
+            keys.push({ t: key.frame, s: [key.value] });
+            break;
+        }
+        const delta = next.value - key.value;
+        if (Math.abs(delta) < 1e-9) {
+            keys.push({ t: key.frame, s: [key.value], h: 1 });
+            continue;
+        }
+        const duration = next.frame - key.frame;
+        keys.push({
+            t: key.frame,
+            s: [key.value],
+            e: [next.value],
+            o: { x: key.nextDelta / duration, y: (key.nextValue - key.value) / delta },
+            i: { x: 1 + next.previousDelta / duration, y: (next.previousValue - key.value) / delta },
+        });
+    }
 }
 
 /**
@@ -389,6 +452,7 @@ type ScopeInput = {
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
     opacities: LayerOpacity[];
+    opacityCurves: LayerOpacityCurve[];
     diagnostics: LottieDiagnostic[];
     /** Offset from a local frame to the 1-based frame number used in diagnostics. */
     frameBase: number;
@@ -782,7 +846,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     nm: "Rectangle",
                     sr: 1,
                     ks: {
-                        o: opacityProperty(scope.opacities, shapeIndex, scope.frames, frameCount),
+                        o: opacityProperty(scope.opacities, scope.opacityCurves, shapeIndex, scope.frames, frameCount),
                         r: { a: 0, k: 0 },
                         p: { a: 0, k: [0, 0, 0] },
                         a: { a: 0, k: [0, 0, 0] },
@@ -1016,6 +1080,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 groupSpans: symbol.groupSpans,
                 instances: symbol.instances,
                 opacities: symbol.opacities,
+                opacityCurves: symbol.opacityCurves,
                 diagnostics: symbol.diagnostics,
                 frameBase: 0,
             },
@@ -1040,6 +1105,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             groupSpans: input.groupSpans,
             instances: input.instances,
             opacities: input.opacities,
+            opacityCurves: input.opacityCurves,
             diagnostics: input.diagnostics,
             frameBase: input.startFrameIndex,
         },

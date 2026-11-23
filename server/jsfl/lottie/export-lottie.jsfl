@@ -50,6 +50,10 @@
     var bakeResults = {};
     var motionMatrices = {};
     var motionAlphas = {};
+    // Motion alpha curves keyed by "$scope|layer|spanStart", and the span start for every frame they cover.
+    var motionAlphaCurves = {}, motionAlphaCurveFrames = {};
+    // Extraction-time opacity rows and curve usage, per scope.
+    var scopeOpacityRows = {}, scopeCurves = {}, scopeCurveSlots = {}, scopeCurveDisabled = {};
     var scopeEase = {}, scopeGroups = {};
     // Authoring keyframe starts per "$scope" and layer, captured before conversion turns every
     // tween frame into a keyframe; a multi-frame Graphic restarts its playhead at each, a MovieClip
@@ -945,6 +949,47 @@
         return keys;
     }
     /**
+     * Builds a Lottie-normalized alpha curve from Motion XML keys, or null when it must bake.
+     * @param keys Keys from motionChannelKeyframes.
+     * @param spanStart First span frame.
+     * @param units TimeScale units per frame.
+     * @param from First exported scope frame.
+     * @param to Last exported scope frame.
+     * @returns Curve keys with frame-relative handles, or null to keep the hold-key bake.
+     */
+    function motionAlphaCurveFromKeys(keys, spanStart, units, from, to) {
+        if (!keys || keys.length < 2 || !(units > 0)) return null;
+        var curveKeys = [], index;
+        for (index = 0; index < keys.length; index++) {
+            curveKeys.push({
+                frame: spanStart + keys[index].time / units,
+                value: clampPercent(keys[index].value),
+                nextDelta: keys[index].nextTime / units,
+                nextValue: keys[index].nextValue,
+                previousDelta: keys[index].previousTime / units,
+                previousValue: keys[index].previousValue
+            });
+        }
+        var firstFrame = curveKeys[0].frame, lastFrame = curveKeys[curveKeys.length - 1].frame;
+        // A span reaching outside the exported range cannot be written as scope-local keys; bake it.
+        if (firstFrame < from - 1e-6 || lastFrame > to + 1e-6 || Math.floor(firstFrame) !== firstFrame) return null;
+        for (index = 0; index < curveKeys.length; index++) {
+            var key = curveKeys[index];
+            if (!isFinite(key.value) || !isFinite(key.nextDelta) || !isFinite(key.previousDelta) ||
+                (index > 0 && !(key.frame > curveKeys[index - 1].frame))) return null;
+        }
+        // Lottie handles are segment-relative; a time handle outside its segment cannot be written.
+        for (index = 0; index < curveKeys.length - 1; index++) {
+            var current = curveKeys[index], next = curveKeys[index + 1];
+            var duration = next.frame - current.frame;
+            if (!(duration > 0) || current.nextDelta < -0.001 || current.nextDelta > duration + 0.001 ||
+                next.previousDelta > 0.001 || next.previousDelta < -duration - 0.001) return null;
+        }
+        // These keys are the same cubic the per-frame samples came from (the probe measured the
+        // normalized curve equal to the XML bake to ~3e-14), so the guard above is the only refusal.
+        return curveKeys;
+    }
+    /**
      * Evaluates one cubic Bezier ordinate.
      * @param start First control value.
      * @param controlA First inner control value.
@@ -1121,11 +1166,19 @@
                                 (sample - frameIndex) * alphaUnits) : constantAlpha) : 100);
                     }
                     if (!sampled) continue;
+                    var alphaCurve = alphaSupported && alphaKeys ?
+                        motionAlphaCurveFromKeys(alphaKeys, frameIndex, alphaUnits, from, to) : null;
                     for (var sampledIndex = 0; sampledIndex < matrices.length; sampledIndex++) {
                         var key = bakeKey(scope, layerIndex, frameIndex + sampledIndex);
                         motionMatrices[key] = matrices[sampledIndex];
                         motionAlphas[key] = alphas[sampledIndex];
                         bakeResults[key] = "motion";
+                    }
+                    if (alphaCurve) {
+                        motionAlphaCurves[bakeKey(scope, layerIndex, frameIndex)] = alphaCurve;
+                        for (var curveFrame = frameIndex; curveFrame < endFrame; curveFrame++) {
+                            motionAlphaCurveFrames[bakeKey(scope, layerIndex, curveFrame)] = frameIndex;
+                        }
                     }
                 }
             }
@@ -1527,6 +1580,44 @@
      * @param slots Sibling slots recorded during the scope's extraction.
      */
     function emitScopeSpans(scopeKey, slots) {
+        var mapKey = scopeMapKey(scopeKey);
+        var curveMap = scopeCurves[mapKey] || {};
+        var curveDisabled = scopeCurveDisabled[mapKey] || {};
+        var emittedCurves = [];
+        for (var curveStateKey in curveMap) {
+            if (curveDisabled[curveStateKey]) continue;
+            var curveKeys = curveMap[curveStateKey];
+            var curveSlotMap = (scopeCurveSlots[mapKey] || {})[curveStateKey] || {};
+            var keyParts = [];
+            for (var curveKeyIndex = 0; curveKeyIndex < curveKeys.length; curveKeyIndex++) {
+                var curveKeyValue = curveKeys[curveKeyIndex];
+                keyParts.push([curveKeyValue.frame, curveKeyValue.value, curveKeyValue.nextDelta,
+                    curveKeyValue.nextValue, curveKeyValue.previousDelta, curveKeyValue.previousValue].join(","));
+            }
+            var curveText = keyParts.join(";"), curveStart = curveKeys[0].frame;
+            var curveEnd = curveKeys[curveKeys.length - 1].frame;
+            var curveLayer = Number(curveStateKey.slice(1).split("|")[0]);
+            for (var curveSlot in curveSlotMap) {
+                output.push("C|" + curveStart + "|" + curveEnd + "|" + curveSlot.slice(1) + "|" + curveText);
+            }
+            emittedCurves.push({ layer: curveLayer, start: curveStart, end: curveEnd });
+        }
+        var opacityRows = scopeOpacityRows[mapKey] || [];
+        for (var opacityIndex = 0; opacityIndex < opacityRows.length; opacityIndex++) {
+            var opacityRow = opacityRows[opacityIndex], covered = false;
+            for (var coveredIndex = 0; coveredIndex < emittedCurves.length; coveredIndex++) {
+                var coveredCurve = emittedCurves[coveredIndex];
+                if (coveredCurve.layer === opacityRow.layer && opacityRow.frame >= coveredCurve.start &&
+                    opacityRow.frame <= coveredCurve.end) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) {
+                output.push("O|" + opacityRow.frame + "|" + opacityRow.slot + "|" +
+                    Math.round(opacityRow.alpha * 1000) / 1000);
+            }
+        }
         var easeSpans = scopeEase[scopeMapKey(scopeKey)] || [];
         for (var easeIndex = 0; easeIndex < easeSpans.length; easeIndex++) {
             var span = easeSpans[easeIndex], slot = slots[bakeKey(scopeKey, span.layer, span.start)];
@@ -1572,8 +1663,13 @@
                 instanceOrigins = {};
                 var usedCount = usedOrder.length;
                 var slots = {};
-                scopeSlots[scopeMapKey(scopeKey)] = slots;
-                groupSlots[scopeMapKey(scopeKey)] = {};
+                var mapKey = scopeMapKey(scopeKey);
+                scopeSlots[mapKey] = slots;
+                groupSlots[mapKey] = {};
+                scopeOpacityRows[mapKey] = [];
+                scopeCurves[mapKey] = {};
+                scopeCurveSlots[mapKey] = {};
+                scopeCurveDisabled[mapKey] = {};
                 // A layer that only holds content for part of the range reserves its sibling slot on
                 // the frames it is blank: sibling indexes are stacking positions, so without that a
                 // later layer's contour moves its index and an instance row can land on a contour's.
@@ -1708,10 +1804,31 @@
                                 }
                             }
                             // A flattened alpha (own or a Motion channel times flattened ancestors) rides
-                            // on the layer opacity; a full-opacity layer needs no row.
+                            // on the layer opacity; a full-opacity layer needs no row. A Motion alpha curve
+                            // replaces the per-frame rows inside its span (collected below for emission).
+                            var entryLayer = entry.layerIndex;
                             if (entry.alpha !== undefined && entry.alpha < 100) {
-                                output.push("O|" + frameIndex + "|" + shapeIndex + "|" +
-                                    Math.round(entry.alpha * 1000) / 1000);
+                                scopeOpacityRows[mapKey].push({
+                                    layer: entryLayer, frame: frameIndex, slot: shapeIndex, alpha: entry.alpha
+                                });
+                            }
+                            var curveFrameKey = bakeKey(scopeKey, entryLayer, frameIndex);
+                            var curveSpanStart = motionAlphaCurveFrames[curveFrameKey];
+                            if (curveSpanStart !== undefined) {
+                                var curveStateKey = "$" + entryLayer + "|" + curveSpanStart;
+                                var curveRecord = motionAlphaCurves[bakeKey(scopeKey, entryLayer, curveSpanStart)];
+                                if (curveRecord) {
+                                    scopeCurves[mapKey][curveStateKey] = curveRecord;
+                                    var curveSlotMap = scopeCurveSlots[mapKey][curveStateKey] || {};
+                                    curveSlotMap["$" + shapeIndex] = true;
+                                    scopeCurveSlots[mapKey][curveStateKey] = curveSlotMap;
+                                    var sampledAlpha = motionAlphas[curveFrameKey];
+                                    if (entry.alpha !== undefined && sampledAlpha !== undefined &&
+                                        Math.abs(entry.alpha - sampledAlpha) > 0.001) {
+                                        // A flattened ancestor alpha would need a different curve; bake.
+                                        scopeCurveDisabled[mapKey][curveStateKey] = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1789,7 +1906,8 @@
         scopeKey, layerIndex, elementIndex) {
         if (!symbolElement(element)) {
             if (isRawShape(element)) {
-                shapes.push({ shape: element.contours ? element : element.shape, layerName: layerName });
+                shapes.push({ shape: element.contours ? element : element.shape, layerName: layerName,
+                    layerIndex: layerIndex });
             } else {
                 diag(frameIndex, layerName, elementKind(element));
             }
@@ -1819,7 +1937,8 @@
         var slot = shapes.length;
         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
             shapes.push({ instance: null, layerName: descendants[descendantIndex].layerName,
-                rectangle: descendants[descendantIndex].rectangle, alpha: descendants[descendantIndex].alpha });
+                rectangle: descendants[descendantIndex].rectangle, alpha: descendants[descendantIndex].alpha,
+                layerIndex: layerIndex });
         }
         // One compacted symbol path keeps a stable E-row slot, like the stage-scope rules.
         if (descendants.length === 1 && compactRectangle(descendants[0].rectangle)) {

@@ -3272,6 +3272,28 @@ const motionFadeXml = (startPercent: number, endPercent: number, spanLength: num
 };
 
 /**
+ * Builds a Motion XML with explicit Alpha_Amount keys (times in milliseconds at 24 fps).
+ * @param keys Alpha keys with time/value and outgoing/incoming handles.
+ * @returns Motion object XML with position/rotation/scale at their defaults.
+ */
+const motionAlphaKeysXml = (
+    keys: {
+        time: number;
+        value: number;
+        nextTime: number;
+        nextValue: number;
+        previousTime: number;
+        previousValue: number;
+    }[],
+) =>
+    `<AnimationCore TimeScale="24000" Version="1" duration="${keys[keys.length - 1].time}"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Colors"><Property id="Alpha_Amount">${keys
+        .map(
+            (key) =>
+                `<Keyframe anchor="0,${key.value}" next="${key.nextTime},${key.nextValue}" previous="${key.previousTime},${key.previousValue}" roving="0" timevalue="${key.time}"/>`,
+        )
+        .join("")}</Property></PropertyContainer></AnimationCore>`;
+
+/**
  * Reads the animation a run's rows decode to.
  * @param payload Raw JSFL result.
  * @returns Decoded Lottie animation.
@@ -3319,7 +3341,7 @@ test("Lottie export samples a supported Motion span through the baked path", asy
     assert.ok(Math.abs(Number(end[0]) - 87.6795) < 0.01, `end x: ${end[0]}`);
 });
 
-test("Lottie export bakes a Motion alpha fade into layer opacity keys", async () => {
+test("Lottie export writes a Motion alpha fade as curve keys", async () => {
     const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
@@ -3339,14 +3361,18 @@ test("Lottie export bakes a Motion alpha fade into layer opacity keys", async ()
         assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
     }
     // The DOM alpha stays 100 on a Motion frame, so the fade comes from the XML curve.
+    assert.ok(
+        rows.some((row) => row.startsWith("C|0|2|0|")),
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("O|")), rows.join(";"));
     const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
     assert.ok(layer, "the faded target exports as a shape layer");
     assert.deepEqual(layer.ks.o, {
         a: 1,
         k: [
-            { t: 0, s: [100], h: 1 },
-            { t: 1, s: [50], h: 1 },
-            { t: 2, s: [0], h: 1 },
+            { t: 0, s: [100], e: [0], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [0] },
         ],
     });
 });
@@ -3421,18 +3447,257 @@ test("Lottie export ends a Motion alpha fade at full opacity", async () => {
     });
     assert.equal(run.error, undefined, String(run.error));
     const rows = String(run.result).split("\n");
-    // Alpha 100 needs no O row; the shape frame must still read back as fully opaque.
-    assert.ok(rows.includes("O|0|0|70"), rows.join(";"));
-    assert.ok(rows.includes("O|1|0|85"), rows.join(";"));
-    assert.ok(!rows.some((row) => row.startsWith("O|2|")), rows.join(";"));
+    // The curve ends at full opacity; no per-frame O rows are needed inside its span.
+    assert.ok(
+        rows.some((row) => row.startsWith("C|0|2|0|")),
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.startsWith("O|")), rows.join(";"));
     const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
     assert.ok(layer);
     assert.deepEqual(layer.ks.o, {
         a: 1,
         k: [
-            { t: 0, s: [70], h: 1 },
-            { t: 1, s: [85], h: 1 },
+            { t: 0, s: [70], e: [100], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [100] },
+        ],
+    });
+});
+
+test("Lottie export writes a multi-segment Motion alpha curve with overshoot handles", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 0,
+            end: 4,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionAlphaKeysXml([
+                { time: 0, value: 100, nextTime: 1000, nextValue: 70, previousTime: 0, previousValue: 100 },
+                { time: 2000, value: 60, nextTime: 1000, nextValue: 20, previousTime: -500, previousValue: 70 },
+                { time: 4000, value: 40, nextTime: 0, nextValue: 40, previousTime: -1000, previousValue: 30 },
+            ]),
+            matrices: Array.from({ length: 5 }, (_, frame) => rotation(0, 10 + frame * 20, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("C|0|4|0|") && row.split(";").length === 3),
+        rows.join(";"),
+    );
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    // The second segment's handles overshoot the 60 -> 40 range and are emitted as is.
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [60], o: { x: 0.5, y: 0.75 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [60], e: [40], o: { x: 0.5, y: 2 }, i: { x: 0.5, y: 1.5 } },
+            { t: 4, s: [40] },
+        ],
+    });
+});
+
+test("Lottie export holds a zero-delta Motion alpha segment", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 0,
+            end: 4,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionAlphaKeysXml([
+                { time: 0, value: 100, nextTime: 1000, nextValue: 100, previousTime: 0, previousValue: 100 },
+                { time: 2000, value: 100, nextTime: 1000, nextValue: 75, previousTime: -500, previousValue: 100 },
+                { time: 4000, value: 50, nextTime: 0, nextValue: 50, previousTime: -1000, previousValue: 25 },
+            ]),
+            matrices: Array.from({ length: 5 }, (_, frame) => rotation(0, 10 + frame * 20, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], h: 1 },
+            { t: 2, s: [100], e: [50], o: { x: 0.5, y: 0.5 }, i: { x: 0.5, y: 1.5 } },
+            { t: 4, s: [50] },
+        ],
+    });
+});
+
+test("Lottie export falls back to per-frame alpha when the curve handles do not fit", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionAlphaKeysXml([
+                { time: 0, value: 100, nextTime: 3000, nextValue: 50, previousTime: 0, previousValue: 100 },
+                { time: 2000, value: 50, nextTime: 0, nextValue: 50, previousTime: -500, previousValue: 50 },
+            ]),
+            matrices: Array.from({ length: 3 }, (_, frame) => rotation(0, 10 + frame * 20, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    // An outgoing time handle longer than its segment cannot be normalized: keep the hold-key bake.
+    assert.ok(!rows.some((row) => row.startsWith("C|")), rows.join(";"));
+    assert.ok(
+        rows.some((row) => row.startsWith("O|1|0|")),
+        rows.join(";"),
+    );
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+});
+
+test("Lottie export resets to full opacity after a Motion alpha curve", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", shapeFrames: [3, 4] }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionFadeXml(100, 50, 2),
+            matrices: Array.from({ length: 3 }, (_, frame) => rotation(0, 10 + frame * 20, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    // The curve ends at 50; the plain shape frames in the same slot reset to 100.
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [50], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [50], h: 1 },
+            { t: 3, s: [100], h: 1 },
+        ],
+    });
+});
+
+test("Lottie export reads a Motion alpha curve in a range that starts after frame 0", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        startFrame: 3,
+        endFrame: 5,
+        tweenSpan: {
+            start: 2,
+            end: 4,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionFadeXml(100, 70, 2),
+            matrices: [rotation(0, 10, 0), rotation(0, 30, 0), rotation(0, 50, 0)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    // The C row carries absolute timeline frames; convert rewrites them to scope-local frames.
+    assert.ok(
+        rows.some((row) => row.startsWith("C|2|4|0|")),
+        rows.join(";"),
+    );
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [70], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [70] },
+        ],
+    });
+});
+
+test("Lottie export writes several Motion alpha curves in one slot", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 6,
+        tweenSpans: [
+            {
+                start: 0,
+                end: 1,
+                motionObject: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                motionXML: motionFadeXml(100, 80, 1),
+                matrices: [rotation(0, 10, 0), rotation(0, 30, 0)],
+            },
+            {
+                start: 3,
+                end: 4,
+                motionObject: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                motionXML: motionFadeXml(100, 60, 1),
+                matrices: [rotation(0, 70, 0), rotation(0, 90, 0)],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("C|0|1|0|")),
+        rows.join(";"),
+    );
+    assert.ok(
+        rows.some((row) => row.startsWith("C|3|4|0|")),
+        rows.join(";"),
+    );
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    // The second span is a separate curve, not a silent 100 after the first one.
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [80], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 1, s: [80], h: 1 },
             { t: 2, s: [100], h: 1 },
+            { t: 3, s: [100], e: [60], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 4, s: [60], h: 1 },
+            { t: 5, s: [100], h: 1 },
+        ],
+    });
+});
+
+test("Lottie export holds the last curve value after a Motion alpha span", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move", stageEndFrame: 2 }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            motionXML: motionFadeXml(100, 70, 2),
+            matrices: [rotation(0, 10, 0), rotation(0, 30, 0), rotation(0, 50, 0)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const layer = animationOf(run.result).layers.find(({ ty }) => ty === 4);
+    assert.ok(layer);
+    // Frames after the span have no shape row, so they keep 70 instead of resetting to 100.
+    assert.deepEqual(layer.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], e: [70], o: { x: 0.25, y: 0.25 }, i: { x: 0.75, y: 0.75 } },
+            { t: 2, s: [70] },
         ],
     });
 });
