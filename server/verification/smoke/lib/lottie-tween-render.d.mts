@@ -56,6 +56,10 @@ export function assertGroupRotations(
     groupRotations: TweenFixture["groupRotations"],
 ): void;
 export function assertCompactPath(animation: { layers: Array<{ shapes: unknown[] }> }, region: TweenRegion): void;
+export function assertMotionTransformCurve(
+    animation: { layers: Array<{ refId?: string; ks: Record<string, { k?: unknown }> }> },
+    region: TweenRegion,
+): void;
 export function assertAlphaCurve(
     animation: {
         layers: Array<{

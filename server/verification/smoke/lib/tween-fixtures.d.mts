@@ -30,6 +30,8 @@ export type TweenRegion = {
     alphaTolerance?: number;
     /** The band's layer opacity must export as a Bézier curve, not per-frame hold keys. */
     alphaCurve?: boolean;
+    /** The band's Motion instance must export p/r/s as Bézier curves, not per-frame hold keys. */
+    transformCurve?: boolean;
     minRotationChecks?: number;
     compactPath?: boolean;
     diagnosticFrames?: number[];

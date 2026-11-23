@@ -428,6 +428,8 @@ export function assertGroupRotations(animation, groupRotations) {
     // same parsed value to both keys for a non-rotating span.
     const instanceTransforms = allLayers
         .filter(({ ty, ks }) => ty === 0 && ks?.r?.a === 1 && ks.r.k.length >= 2)
+        // A Motion transform curve keys 3D position; a group transform keys 2D position.
+        .filter(({ ks }) => (ks.p?.k?.[0]?.s?.length ?? 2) === 2)
         .filter(({ ks }) => {
             const values = ks.r.k.map(({ s }) => rotationValue(s));
             return values.some((value) => value !== values[0]);
@@ -497,6 +499,25 @@ export function assertAlphaCurve(animation, region) {
         `${region.layer} opacity keeps Bézier handles (the curve path, not the hold-key bake)`,
     );
     assert.ok(keys.length < TWEEN_FRAME_COUNT, `${region.layer} opacity does not keep one key per frame`);
+}
+
+/** Asserts one band's Motion instance exports p/r/s as Bézier curves rather than hold keys.
+ * @param animation Lottie JSON document.
+ * @param region Fixture region flagged `transformCurve`.
+ */
+export function assertMotionTransformCurve(animation, region) {
+    const layer = animation.layers.find(({ refId }) => refId === "comp_tween_motion_curve");
+    assert.ok(layer, `${region.layer} exports a tween_motion_curve precomp layer`);
+    for (const property of ["p", "r", "s"]) {
+        const keys = layer.ks[property].k;
+        assert.ok(
+            keys.some(({ o, i }) => o && i),
+            `${region.layer} ${property} keeps Bézier handles (the curve path, not the hold-key bake)`,
+        );
+        assert.ok(keys.length < TWEEN_FRAME_COUNT, `${region.layer} ${property} does not keep one key per frame`);
+    }
+    // The pivot is the box's (20,10) Motion transform point in the shifted asset.
+    assert.deepEqual(layer.ks.a.k, [20, 10, 0]);
 }
 
 /** Renders the exported tween animation and compares each frame with Animate's own PNG within ticket tolerance.
@@ -676,6 +697,10 @@ export async function runTweenComparison({
     const alphaCurveRegion = fixture.regions.find(({ alphaCurve }) => alphaCurve);
     if (alphaCurveRegion) {
         assertAlphaCurve(tweenAnimation, alphaCurveRegion);
+    }
+    const transformCurveRegion = fixture.regions.find(({ transformCurve }) => transformCurve);
+    if (transformCurveRegion) {
+        assertMotionTransformCurve(tweenAnimation, transformCurveRegion);
     }
     const compactRegion = fixture.regions.find(({ compactPath }) => compactPath);
     if (compactRegion) {

@@ -109,8 +109,10 @@ export const TWEEN_FIXTURES = {
                 top: 200,
                 bottom: 265,
                 type: "motion object",
-                // Supported Motion channels sample per frame; terminal keyframe is plain.
+                // Non-linear p/r/s handles must export as one instance row with Bezier transform keys.
                 reason: "motion",
+                transformCurve: true,
+                expectedDiagnostics: [],
             },
             {
                 layer: "smoke_tween_motion_alpha",
@@ -2095,27 +2097,90 @@ ${colorCode}                if (!spec.noReadback) {
                 var sf = timeline.layers[shapeLayer].frames;
                 rows.push(["tween","smoke_tween_shape",sf[0].tweenType,sf[0].duration,sf[5].tweenType,sf[5].startFrame,"","",sf[10].tweenType].join("\\t"));
 
+                // A dedicated item keeps the exported Motion curve layer identifiable by its refId.
+                if (!hasLibraryItem("tween_motion_curve")) {
+                    if (!doc.library.addNewItem("graphic", "tween_motion_curve")) throw new Error("Could not create tween_motion_curve");
+                    doc.library.editItem("tween_motion_curve");
+                    doc.addNewRectangle({left: 0, top: 0, right: 40, bottom: 20}, 0, false, true);
+                    // Read the drawing state back: the toolbar stroke style does not read back as set.
+                    var motionBox = doc.getTimeline().layers[0].frames[0].elements[0];
+                    var motionRaw = motionBox.contours ? motionBox : motionBox.shape, motionFills = [];
+                    for (var motionContour = 0; motionContour < motionRaw.contours.length; motionContour++) {
+                        var motionShape = motionRaw.contours[motionContour], motionEdge = motionShape.getHalfEdge(), motionGuard = 0;
+                        if (motionShape.interior && motionShape.fill && motionShape.fill.style === "solid") {
+                            motionFills.push(String(motionShape.fill.color));
+                        }
+                        while (motionEdge) {
+                            var motionStroke = motionEdge.getEdge().stroke;
+                            if (motionStroke && motionStroke.style !== "noStroke") {
+                                throw new Error("Motion curve box still has a stroke: " + motionStroke.style);
+                            }
+                            motionEdge = motionEdge.getNext();
+                            if (!motionEdge || String(motionEdge.id) === String(motionShape.getHalfEdge().id) ||
+                                motionGuard++ > 128) break;
+                        }
+                    }
+                    if (motionFills.join(",") !== "#000000") {
+                        throw new Error("Motion curve box fill readback differs: " + motionFills.join(","));
+                    }
+                    doc.exitEditMode();
+                    timeline = doc.getTimeline();
+                }
                 var motionLayer = timeline.addNewLayer("smoke_tween_motion", "normal", true);
                 timeline.currentLayer = motionLayer; timeline.currentFrame = 0;
-                if (!doc.library.addItemToDocument({x:60,y:235}, "tween_box")) throw new Error("Could not place Motion target");
+                if (!doc.library.addItemToDocument({x:60,y:235}, "tween_motion_curve")) throw new Error("Could not place Motion target");
                 timeline.insertKeyframe(10);
                 timeline.createMotionObject(0,11);
                 timeline.currentFrame = 10;
                 var mf = timeline.layers[motionLayer].frames;
-                mf[10].elements[0].x = 260;
                 // Motion keys are authored through the Motion XML: a property write alone stays static.
                 timeline.setSelectedFrames(0,1);
                 var motionXml = String(mf[0].getMotionObjectXML());
-                var motionChannel = new RegExp('(<Property[^>]*id="Motion_X"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
-                var motionMatch = motionChannel.exec(motionXml);
-                if (!motionMatch) throw new Error("Motion_X property missing");
                 var motionUnits = (Number((motionXml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000) / (doc.frameRate || 24)) * 10;
-                motionXml = motionXml.slice(0, motionMatch.index) + motionMatch[1] +
-                    '<Keyframe anchor="0,0" next="' + (motionUnits * 0.25) + ',50" previous="0,0" roving="0" timevalue="0"/>' +
-                    '<Keyframe anchor="0,200" next="0,200" previous="' + (-motionUnits * 0.75) + ',150" roving="0" timevalue="' + motionUnits + '"/>' +
-                    motionMatch[3] + motionXml.slice(motionMatch.index + motionMatch[0].length);
+                /**
+                 * Replaces one Motion property with a two-key numeric-ease segment.
+                 * @param source Motion XML.
+                 * @param id Property id.
+                 * @param start Start anchor.
+                 * @param end End anchor.
+                 * @returns Updated XML.
+                 */
+                function putMotionChannel(source, id, start, end) {
+                    var expression = new RegExp('(<Property[^>]*id="' + id + '"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+                    var match = expression.exec(source);
+                    if (!match) throw new Error("Motion property missing: " + id);
+                    var delta = end - start;
+                    var first = '<Keyframe anchor="0,' + start + '" next="' + (motionUnits * 0.333) + ',' +
+                        (start + delta * 0.6665) + '" previous="0,' + start + '" roving="0" timevalue="0"/>';
+                    var last = '<Keyframe anchor="0,' + end + '" next="0,' + end + '" previous="' +
+                        (-motionUnits * 0.333) + ',' + end + '" roving="0" timevalue="' + motionUnits + '"/>';
+                    return source.slice(0, match.index) + match[1] + first + last + match[3] +
+                        source.slice(match.index + match[0].length);
+                }
+                motionXml = putMotionChannel(motionXml, "Motion_X", 0, 100);
+                motionXml = putMotionChannel(motionXml, "Motion_Y", 0, 10);
+                motionXml = putMotionChannel(motionXml, "Rotation_Z", 0, 20);
+                motionXml = putMotionChannel(motionXml, "Scale_X", 100, 120);
+                motionXml = putMotionChannel(motionXml, "Scale_Y", 100, 120);
                 timeline.setSelectedFrames(0,1);
                 mf[0].setMotionObjectXML(motionXml);
+                // The terminal keyframe pose drives Animate's render at that frame; match the curve end
+                // (the Motion point is the box's (20,10) center) so the still compares the curve.
+                // Re-read the frames with the terminal frame displayed: setMotionObjectXML replaces the
+                // frame records, and an element write on a non-current frame does not persist.
+                timeline.currentFrame = 10;
+                var motionTerminal = timeline.layers[motionLayer].frames[10].elements[0];
+                var motionStart = timeline.layers[motionLayer].frames[0].elements[0];
+                var motionRadians = (20 * Math.PI) / 180, motionScale = 1.2;
+                // The Motion point starts at the live element origin plus the box's (20,10) center.
+                var motionPoint = {x: Number(motionStart.x) + 20, y: Number(motionStart.y) + 10};
+                var motionEnd = {x: motionPoint.x + 100, y: motionPoint.y + 10};
+                motionTerminal.rotation = 20;
+                motionTerminal.scaleX = motionScale;
+                motionTerminal.scaleY = motionScale;
+                motionTerminal.x = motionEnd.x - (20 * Math.cos(motionRadians) - 10 * Math.sin(motionRadians)) * motionScale;
+                motionTerminal.y = motionEnd.y - (20 * Math.sin(motionRadians) + 10 * Math.cos(motionRadians)) * motionScale;
+                timeline.currentFrame = 0;
                 rows.push(["tween","smoke_tween_motion",mf[0].tweenType,mf[0].duration,mf[5].tweenType,mf[5].startFrame,"","",mf[10].tweenType].join("\\t"));
 
                 // Supported Motion alpha: a 100 -> 95 fade with non-linear (numeric-ease 50) handles,

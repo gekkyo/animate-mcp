@@ -5,6 +5,7 @@ import {
     assertAlphaCurve,
     assertCompactPath,
     assertGroupRotations,
+    assertMotionTransformCurve,
     assertTweenComparison,
     assertTweenDiagnostics,
     assertTweenReadback,
@@ -283,6 +284,64 @@ test("the alpha curve guard rejects a per-frame hold-key bake", () => {
     };
     assert.throws(() => assertAlphaCurve(bake, region({ alphaCurve: true })), /Bézier handles/);
     assert.throws(() => assertAlphaCurve({ layers: [] }, region({ alphaCurve: true })), /animated layer opacity/);
+});
+
+test("the Motion transform guard rejects a per-frame hold-key bake", () => {
+    const curveKeys = [
+        { t: 0, s: [140, 110, 0], e: [340, 160, 0], o: { x: 0.333, y: 0.6665 }, i: { x: 0.667, y: 1 } },
+        { t: 10, s: [340, 160, 0] },
+    ];
+    const curve = {
+        layers: [
+            {
+                refId: "comp_tween_motion_curve",
+                ks: {
+                    a: { k: [20, 10, 0] },
+                    p: { k: curveKeys },
+                    r: {
+                        k: [
+                            { t: 0, s: [0], e: [20], o: { x: 0.333, y: 0.6665 }, i: { x: 0.667, y: 1 } },
+                            { t: 10, s: [20] },
+                        ],
+                    },
+                    s: {
+                        k: [
+                            {
+                                t: 0,
+                                s: [100, 100, 100],
+                                e: [120, 120, 100],
+                                o: { x: 0.333, y: 0.6665 },
+                                i: { x: 0.667, y: 1 },
+                            },
+                            { t: 10, s: [120, 120, 100] },
+                        ],
+                    },
+                },
+            },
+        ],
+    };
+    assertMotionTransformCurve(curve, region({ transformCurve: true }));
+    const bake = {
+        layers: [
+            {
+                refId: "comp_tween_motion_curve",
+                ks: {
+                    a: { k: [20, 10, 0] },
+                    p: {
+                        k: Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => ({
+                            t: frame,
+                            s: [100 + frame, 110, 0],
+                            h: 1,
+                        })),
+                    },
+                    r: { k: [{ t: 0, s: [0], h: 1 }] },
+                    s: { k: [{ t: 0, s: [100, 100, 100], h: 1 }] },
+                },
+            },
+        ],
+    };
+    assert.throws(() => assertMotionTransformCurve(bake, region({ transformCurve: true })), /Bézier handles/);
+    assert.throws(() => assertMotionTransformCurve({ layers: [] }, region({ transformCurve: true })), /precomp layer/);
 });
 
 test("an alpha tolerance override accepts a known Animate alpha offset", () => {
