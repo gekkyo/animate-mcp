@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps, type ToolExtra } from "../core/tool-definition.js";
+import type { AppliedNewScript, ApplyPayload, TimelineFingerprint } from "./lib/apply-contract.js";
+import { collectChanges, recordApplied } from "./lib/export-workspace.js";
 import { TIMELINES_PER_RUN } from "./limits.js";
-import type { AppliedNewScript, ApplyPayload, TimelineFingerprint } from "./workspace/apply-contract.js";
-import { collectChanges, recordApplied } from "./workspace/export-workspace.js";
 
 const APPLY_SCRIPTS_INPUT = { dir: z.string(), document: z.string().optional() };
 const APPLY_RESULT_SCHEMA = z

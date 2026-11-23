@@ -3,9 +3,9 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { type ZodType, z } from "zod";
 import { exportsDir } from "../core/paths.js";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps, type ToolExtra } from "../core/tool-definition.js";
+import { type ExportData, safeName, writeExport } from "./lib/export.js";
+import { prepareExport } from "./lib/export-workspace.js";
 import { TIMELINES_PER_RUN } from "./limits.js";
-import { type ExportData, safeName, writeExport } from "./workspace/export.js";
-import { prepareExport } from "./workspace/export-workspace.js";
 
 const EXPORT_SCRIPTS_INPUT = {
     document: z.string().optional(),
