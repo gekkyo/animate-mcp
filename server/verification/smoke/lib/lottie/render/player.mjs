@@ -4,7 +4,7 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
-import { compareLottieFrames } from "./smoke-lib.mjs";
+import { compareLottieFrames } from "../../smoke-lib.mjs";
 
 export const PLAYER_VERSION = "5.13.0";
 export const PLAYER_SHA256 = "2eb762973aec914d981f426123040bfac9d26217239605e225ddc7cee17618ac";

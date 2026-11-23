@@ -1,4 +1,4 @@
-import type { TweenFixture, TweenRegion } from "./tween-fixtures.mjs";
+import type { TweenFixture, TweenRegion } from "./fixtures.mjs";
 
 export type InkMeasurement = {
     area: number;

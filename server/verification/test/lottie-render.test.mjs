@@ -76,7 +76,7 @@ function coloredRectPng(x, color) {
 }
 
 test("MovieClip band measurement counts red, green and blue ink and follows a moved rectangle", async () => {
-    const { measureBand } = await import("../smoke/lib/lottie-movieclip-render.mjs");
+    const { measureBand } = await import("../smoke/lib/lottie/movieclip/assertions.mjs");
     for (const color of [
         [255, 0, 0],
         [0, 170, 0],

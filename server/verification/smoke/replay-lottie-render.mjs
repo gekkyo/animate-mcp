@@ -13,9 +13,9 @@ import {
     assertTweenReadback,
     buildTweenRecord,
     measureInk,
-} from "./lib/lottie-tween-render.mjs";
+} from "./lib/lottie/tween/assertions.mjs";
+import { TWEEN_FIXTURES, TWEEN_FRAME_COUNT } from "./lib/lottie/tween/fixtures.mjs";
 import { resolveRunDir } from "./lib/run-selection.mjs";
-import { TWEEN_FIXTURES, TWEEN_FRAME_COUNT } from "./lib/tween-fixtures.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
 const RUNS_DIR = join(REPOSITORY, "verification-runs");

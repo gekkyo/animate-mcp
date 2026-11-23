@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 
-import { renderLottieFrame, withLottiePlayer } from "./lottie-render.mjs";
-import { buildTweenFixtureCode, TWEEN_FRAME_COUNT } from "./tween-fixtures.mjs";
+import { renderLottieFrame, withLottiePlayer } from "../render/player.mjs";
+import { buildTweenFixtureCode, TWEEN_FRAME_COUNT } from "./fixtures.mjs";
 
 // Ticket tolerance: position 0.5 px, scale and opacity 1 %.
 const TWEEN_POSITION_TOLERANCE = 0.5;

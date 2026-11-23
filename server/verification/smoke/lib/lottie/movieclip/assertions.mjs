@@ -7,8 +7,8 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 
-import { renderLottieFrame, withLottiePlayer } from "./lottie-render.mjs";
-import { buildTweenRecord, measureInk } from "./lottie-tween-render.mjs";
+import { renderLottieFrame, withLottiePlayer } from "../render/player.mjs";
+import { buildTweenRecord, measureInk } from "../tween/assertions.mjs";
 
 export const MOVIECLIP_FRAME_COUNT = 12;
 export const MOVIECLIP_FRAME_RATE = 24;

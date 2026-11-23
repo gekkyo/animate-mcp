@@ -12,6 +12,13 @@ import { registerRunJsfl } from "../../../dist/tools/core/run-jsfl.js";
 import { registerExportLottie } from "../../../dist/tools/lottie/export-lottie.js";
 import { registerPublish } from "../../../dist/tools/output/publish.js";
 import {
+    movieClipSummary,
+    runMovieClipComparison,
+    runMovieClipEdgeComparison,
+    runMovieClipSwitchComparison,
+    runMovieClipTweenSizeComparison,
+} from "../lib/lottie/movieclip/assertions.mjs";
+import {
     addStrokeComparisonFixtures,
     addTransformedSymbolFixture,
     createMovingRectangleFixture,
@@ -19,23 +26,16 @@ import {
     FRAME_RATE,
     HEIGHT,
     WIDTH,
-} from "../lib/lottie-fixtures.mjs";
-import {
-    movieClipSummary,
-    runMovieClipComparison,
-    runMovieClipEdgeComparison,
-    runMovieClipSwitchComparison,
-    runMovieClipTweenSizeComparison,
-} from "../lib/lottie-movieclip-render.mjs";
-import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie-render.mjs";
-import { runTweenComparison } from "../lib/lottie-tween-render.mjs";
+} from "../lib/lottie/render/fixtures.mjs";
+import { PLAYER_SHA256, PLAYER_VERSION, renderAndCompare } from "../lib/lottie/render/player.mjs";
+import { runTweenComparison } from "../lib/lottie/tween/assertions.mjs";
+import { TWEEN_FIXTURES } from "../lib/lottie/tween/fixtures.mjs";
 import {
     closeDocumentByPath,
     createSavedAs3Document,
     createSavedHtmlCanvasDocument,
     toolHandler,
 } from "../lib/smoke-lib.mjs";
-import { TWEEN_FIXTURES } from "../lib/tween-fixtures.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../../../", import.meta.url));
 const BUNDLED_PLAYER = fileURLToPath(new URL("../../assets/lottie.min.js", import.meta.url));
