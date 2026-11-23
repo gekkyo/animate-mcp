@@ -718,10 +718,10 @@ type OverlaySpec = { overlayOnly?: boolean; overlayOf?: string; overlayInFront?:
 test("every fixture keeps its authored poses on-stage and its readback expectations in its own span", () => {
     for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         // One region per recorded readback row: specs minus `noReadback` and overlay-only layers,
-        // plus the Shape/Motion rows.
+        // plus the Shape and two Motion rows.
         const readbackRows =
             fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
-            (fixture.includeShapeMotion ? 2 : 0);
+            (fixture.includeShapeMotion ? 3 : 0);
         assert.equal(fixture.regions.length, readbackRows, `${name} states one region per readback row`);
         for (const spec of fixture.specs) {
             if ((spec as OverlaySpec).overlayOnly) {
@@ -1046,13 +1046,17 @@ test("fixture generator authors only the new group fallbacks that need symbols",
     // The nested layer builds a one-frame Outer graphic around the Inner rectangle.
     assert.match(fallbacks, /"tween_outer"/);
     assert.match(fallbacks, /doc\.library\.editItem\(spec\.container\)/);
-    assert.doesNotMatch(fallbacks, /colorMode/);
+    // The shared builder emits the Shape/Motion branch for every fixture; only its `includeShapeMotion`
+    // fixtures execute it, so the Motion alpha color effect may appear in this inert branch.
     const holds = code("group-holds");
     assert.match(holds, /colorMode = "alpha"/);
     assert.match(holds, /colorAlphaPercent = 50/);
     assert.doesNotMatch(holds, /tween_box_pair|swapElement|spec\.container/);
-    // classic-mix names only its compact-lane symbol beyond the default tween_box.
+    // classic-mix names only its compact-lane symbol beyond the default tween_box, and it creates the
+    // Motion alpha channel through a color effect plus a Motion XML keyframe.
     const plain = code("classic-mix");
     assert.match(plain, /"tween_box_plain"/);
-    assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement|colorMode|spec\.container/);
+    assert.match(plain, /colorMode = "alpha"/);
+    assert.match(plain, /Alpha_Amount/);
+    assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement|spec\.container/);
 });

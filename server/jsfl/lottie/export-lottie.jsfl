@@ -48,6 +48,7 @@
     var tweenItems = {};
     // Tween conversion outcomes keyed by "$scope|layer|frame".
     var bakeResults = {};
+    var motionMatrices = {};
     var scopeEase = {}, scopeGroups = {};
     // Authoring keyframe starts per "$scope" and layer, captured before conversion turns every
     // tween frame into a keyframe; a multi-frame Graphic restarts its playhead at each, a MovieClip
@@ -114,7 +115,8 @@
         return playback.kind ? { frame: elapsed % length, kind: playback.kind } : playback;
     }
     /**
-     * Checks whether a frame is a span the disposable copy can bake (Classic or Shape; Motion is never baked).
+     * Checks whether a frame is a span the disposable copy converts (Classic or Shape); Motion spans
+     * are sampled separately through sampleMotionSpans.
      * @param frame Animate frame.
      * @returns True for Classic and Shape tween frames.
      */
@@ -850,6 +852,182 @@
         }
     }
     /**
+     * Tells whether a Motion object XML animates only position, rotation and scale.
+     * @param xml Motion object XML.
+     * @returns True when every other channel stays at its default and no keyframe roves.
+     */
+    function motionChannelsSupported(xml) {
+        if ((xml.match(/orientToPath="([^"]+)"/) || [])[1] === "1") return false;
+        // A roving keyframe moves its own timing along a path; curve output for that is not probed.
+        if (xml.indexOf('roving="1"') >= 0) return false;
+        var allowed = { Motion_X: true, Motion_Y: true, Rotation_Z: true, Scale_X: true, Scale_Y: true };
+        var defaults = { Depth: 0, Skew_X: 0, Skew_Y: 0, Alpha_Amount: 100, Brightness_Amount: 0,
+            Tint_Amount: 0, Blur_BlurX: 0, Blur_BlurY: 0, Glow_BlurX: 0, Glow_BlurY: 0, Glow_Strength: 0,
+            DropShadow_BlurX: 0, DropShadow_BlurY: 0, DropShadow_Strength: 0, DropShadow_Distance: 0,
+            DropShadow_Angle: 0 };
+        var expression = /<Property\s[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/Property>/g, match;
+        while ((match = expression.exec(xml))) {
+            var id = match[1];
+            if (allowed[id]) continue;
+            var keyframes = match[2].match(/<Keyframe[^>]*\/>/g) || [];
+            if (keyframes.length > 1) return false;
+            if (keyframes.length === 1) {
+                var anchor = Number((keyframes[0].match(/anchor="[^,]+,([^"]+)"/) || [])[1]);
+                var expected = defaults[id] === undefined ? 0 : defaults[id];
+                // Colour channels use a value attribute instead of an anchor; any such key is unsupported.
+                if (!isFinite(anchor) || Math.abs(anchor - expected) > 0.001) return false;
+            }
+        }
+        return true;
+    }
+    /**
+     * Builds an instance matrix from a live Motion frame (the element matrix read stays stale).
+     * @param element Animate symbol instance at the current frame.
+     * @returns Matrix, or null when a property is unreadable.
+     */
+    function motionElementMatrix(element) {
+        var x = Number(element.x), y = Number(element.y);
+        var rotation = Number(element.rotation);
+        var sx = element.scaleX === undefined ? 1 : Number(element.scaleX);
+        var sy = element.scaleY === undefined ? 1 : Number(element.scaleY);
+        if (!isFinite(x) || !isFinite(y) || !isFinite(rotation) || !isFinite(sx) || !isFinite(sy)) return null;
+        var radians = rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
+        return { a: sx * cos, b: sx * sin, c: -sy * sin, d: sy * cos, tx: x, ty: y };
+    }
+    /**
+     * Saves a timeline's frame, layer and selection before a probe changes them.
+     * @param probeTimeline Timeline to save.
+     * @returns State to pass to restoreTimelineState.
+     */
+    function saveTimelineProbe(probeTimeline) {
+        return {
+            layer: probeTimeline.currentLayer,
+            frame: probeTimeline.currentFrame,
+            selection: typeof probeTimeline.getSelectedFrames === "function" ? probeTimeline.getSelectedFrames() : null
+        };
+    }
+    /**
+     * Restores the frame, layer and selection saved by saveTimelineProbe.
+     * @param probeTimeline Timeline to restore.
+     * @param state Saved state.
+     */
+    function restoreTimelineProbe(probeTimeline, state) {
+        probeTimeline.currentLayer = state.layer;
+        probeTimeline.currentFrame = state.frame;
+        if (typeof probeTimeline.setSelectedFrames !== "function") return;
+        if (state.selection && state.selection.length >= 3) {
+            probeTimeline.currentLayer = state.selection[0];
+            probeTimeline.setSelectedFrames(state.selection[1], state.selection[2]);
+        } else {
+            // Animate cannot clear a selection through setSelectedFrames; select the saved playhead frame.
+            probeTimeline.setSelectedFrames(state.frame, state.frame + 1);
+        }
+    }
+    /**
+     * Tells whether a timeline holds a Motion span, so only those items are entered.
+     * @param candidateTimeline Timeline to scan.
+     * @returns True for at least one motion object layer frame.
+     */
+    function timelineHasMotionSpan(candidateTimeline) {
+        if (!candidateTimeline || !candidateTimeline.layers) return false;
+        for (var layerIndex = 0; layerIndex < candidateTimeline.layers.length; layerIndex++) {
+            var frames = candidateTimeline.layers[layerIndex].frames || [];
+            for (var frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+                if (frames[frameIndex] && frames[frameIndex].tweenType === "motion object") return true;
+            }
+        }
+        return false;
+    }
+    /**
+     * Samples supported Motion spans into per-frame matrices for the baked path.
+     * @param spanTimeline Timeline of the scope being sampled (main or a Library item).
+     * @param scope Library item name, or an empty string for the main timeline.
+     * @param from First scope frame.
+     * @param to Last scope frame.
+     */
+    function sampleMotionSpans(spanTimeline, scope, from, to) {
+        var probeState = saveTimelineProbe(spanTimeline);
+        try {
+            for (var layerIndex = 0; layerIndex < spanTimeline.layers.length; layerIndex++) {
+                var layerInfo = spanTimeline.layers[layerIndex];
+                if (layerInfo.layerType === "mask" || layerInfo.layerType === "masked") continue;
+                // A range starting inside a span must still sample it: begin at the span's own start.
+                var firstFrame = layerInfo.frames[from];
+                var scanStart = firstFrame && Number(firstFrame.startFrame) < from ? Number(firstFrame.startFrame) : from;
+                if (!isFinite(scanStart) || scanStart < 0) scanStart = from;
+                for (var frameIndex = scanStart; frameIndex <= to; frameIndex++) {
+                    var spanFrame = layerInfo.frames[frameIndex];
+                    if (!spanFrame || spanFrame.tweenType !== "motion object" ||
+                        spanFrame.startFrame !== frameIndex) continue;
+                    var length = Number(spanFrame.duration);
+                    if (!isFinite(length) || length <= 0 || Math.floor(length) !== length) continue;
+                    // A Motion object's span includes its terminal keyframe at start + duration.
+                    var endFrame = Math.min(frameIndex + length + 1, layerInfo.frames.length);
+                    spanTimeline.currentLayer = layerIndex;
+                    spanTimeline.currentFrame = frameIndex;
+                    var xml;
+                    try {
+                        spanTimeline.setSelectedFrames(frameIndex, frameIndex + 1);
+                        xml = String(spanFrame.getMotionObjectXML());
+                    } catch (xmlError) {
+                        for (var failed = frameIndex; failed < endFrame; failed++) {
+                            bakeResults[bakeKey(scope, layerIndex, failed)] = "motion-read-failed";
+                        }
+                        continue;
+                    }
+                    if (!motionChannelsSupported(xml)) continue;
+                    var matrices = [], sampled = true;
+                    for (var sample = frameIndex; sample < endFrame; sample++) {
+                        spanTimeline.currentFrame = sample;
+                        var sampleFrame = layerInfo.frames[sample];
+                        var element = sampleFrame && sampleFrame.elements && sampleFrame.elements.length === 1 &&
+                            sampleFrame.elements[0];
+                        if (!element || !symbolElement(element)) {
+                            sampled = false;
+                            break;
+                        }
+                        var matrix = motionElementMatrix(element);
+                        if (!matrix) {
+                            sampled = false;
+                            break;
+                        }
+                        matrices.push(matrix);
+                    }
+                    if (!sampled) continue;
+                    for (var sampledIndex = 0; sampledIndex < matrices.length; sampledIndex++) {
+                        var key = bakeKey(scope, layerIndex, frameIndex + sampledIndex);
+                        motionMatrices[key] = matrices[sampledIndex];
+                        bakeResults[key] = "motion";
+                    }
+                }
+            }
+        } finally {
+            restoreTimelineProbe(spanTimeline, probeState);
+        }
+    }
+    /**
+     * Samples supported Motion spans on the stage and in planned symbol timelines that hold one.
+     */
+    function sampleMotionTweens() {
+        var stageState = saveTimelineProbe(timeline);
+        try {
+            sampleMotionSpans(timeline, "", firstFrame, lastFrame);
+            for (var itemIndex = 0; itemIndex < plannedOrder.length; itemIndex++) {
+                var entry = plannedOrder[itemIndex];
+                if (!timelineHasMotionSpan(entry.item && entry.item.timeline)) continue;
+                doc.library.editItem(entry.name);
+                try {
+                    var innerTimeline = doc.getTimeline();
+                    sampleMotionSpans(innerTimeline, entry.name, 0, innerTimeline.frameCount - 1);
+                } finally {
+                    doc.exitEditMode();
+                }
+            }
+        } finally {
+            restoreTimelineProbe(timeline, stageState);
+        }
+    }
+    /**
      * Bakes tweens on the copy's main timeline and in every Library item that owns a reachable tween.
      */
     function bakeTweens() {
@@ -886,6 +1064,8 @@
             throw new Error("Lottie export changed the original document state.");
         }
     }
+    // Motion spans sample live properties; with a copy they run on the copy, so the original document
+    // is never entered or selected (its isModified/frame must match the pre-export fingerprint).
     if (needsCopy) {
         if (typeof FLfile.exists !== "function" || typeof FLfile.remove !== "function" ||
             typeof FLfile.uriToPlatformPath !== "function" || typeof FLfile.platformPathToURI !== "function" ||
@@ -914,6 +1094,7 @@
             timeline = doc.getTimeline();
             oldFrame = timeline.currentFrame;
             bakeTweens();
+            sampleMotionTweens();
         } catch (copyError) {
             try {
                 cleanupCopy();
@@ -922,6 +1103,10 @@
             }
             throw copyError;
         }
+    } else {
+        // Without a copy (a Motion-only document), sample the original; extraction already enters
+        // Library timelines in place for such documents (docs/animate-quirks.md).
+        sampleMotionTweens();
     }
     /**
      * Classifies a non-shape Animate element for the diagnostic output.
@@ -1017,7 +1202,7 @@
         if (result === "group") return "";
         // Some reasons carry a layer-scoped ";detail" suffix (e.g. classic;group=hold:gap@6, one-based).
         var token = typeof result === "string" ? result.split(";")[0] : result;
-        if (token === "classic" || token === "shape" || token === "unsupported-ease" ||
+        if (token === "classic" || token === "shape" || token === "motion" || token === "unsupported-ease" ||
             token === "ease-out-of-tolerance" || token === "rotation-mode" ||
             token === "skew" || token === "group-out-of-tolerance") return "baked";
         return result || (frame.tweenType && frame.tweenType !== "none") ? "omitted" : "";
@@ -1071,9 +1256,10 @@
      * @param layerName Parent layer name.
      * @param parentMatrix Composed ancestor transform, or null for local coordinates.
      * @param localOnly Whether to retain symbol-local vertices.
+     * @param matrixOverride Live Motion frame matrix, or undefined for the element's own matrix.
      * @returns Extracted shapes and diagnostics.
      */
-    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly) {
+    function readSymbol(instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly, matrixOverride) {
         var item = instance.libraryItem;
         if (!item) {
             diag(parentFrame, layerName, "nested-symbol");
@@ -1090,7 +1276,7 @@
         }
         var matrix;
         try {
-            matrix = composeInstanceMatrix(parentMatrix, instance.matrix);
+            matrix = composeInstanceMatrix(parentMatrix, matrixOverride || instance.matrix);
             if (!matrix) {
                 throw new Error("invalid composed matrix");
             }
@@ -1140,7 +1326,9 @@
                             if (hoistPlan[childKey] === true) continue;
                             diag(parentFrame, layerName, "nested-movieclip");
                         }
-                        var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix, localOnly);
+                        var childMotion = motionMatrices[bakeKey(item.name, symbolLayer, innerFrame)];
+                        var descendants = readSymbol(child, parentFrame, childElapsed, layerName, matrix, localOnly,
+                            childMotion);
                         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
                             extracted.push(descendants[descendantIndex]);
                         }
@@ -1474,15 +1662,16 @@
             // published MovieClip's, so say so instead of drifting silently.
             diag(frameIndex, layerName, "nested-movieclip");
         }
-        var info = pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex, fromFor(scopeKey),
-            toFor(scopeKey), scopeKey, layerIndex, elementIndex, shapes.length, layerName);
+        var motionMatrix = motionMatrices[bakeKey(scopeKey, layerIndex, frameIndex)];
+        var info = motionMatrix ? null : pushInstanceRow(element, layerFor(scopeKey, layerIndex), frameIndex,
+            fromFor(scopeKey), toFor(scopeKey), scopeKey, layerIndex, elementIndex, shapes.length, layerName);
         if (info) {
             // registerInstance wrote the row; the sibling slot must still be counted.
             shapes.push({ instance: info });
             return;
         }
         var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
-        var descendants = readSymbol(element, frameIndex, elapsedFrame, layerName, null, localOnly);
+        var descendants = readSymbol(element, frameIndex, elapsedFrame, layerName, null, localOnly, motionMatrix);
         var slot = shapes.length;
         for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
             shapes.push({ instance: null, layerName: descendants[descendantIndex].layerName,

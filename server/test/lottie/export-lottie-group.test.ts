@@ -3251,30 +3251,245 @@ test("Lottie export bakes Shape tween vertices on a symbol timeline", async () =
     assert.match(String(run.result), /D\|1\|Inner\|tween-baked\|shape/);
 });
 
-test("Lottie export omits Motion property keys without attempting conversion", async () => {
+/** Motion XML whose alpha channel animates, so the span is outside the supported channel set. */
+const MOTION_ALPHA_XML =
+    '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Colors"><Property id="Alpha_Amount"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/><Keyframe anchor="0,50" next="0,50" previous="0,50" roving="0" timevalue="10000"/></Property></PropertyContainer></AnimationCore>';
+
+/**
+ * Builds a rotation matrix with a uniform scale, like Animate's live Motion pose reads.
+ * @param degrees Rotation angle.
+ * @param scale Uniform scale factor.
+ * @param tx Horizontal translation.
+ * @param ty Vertical translation.
+ * @returns Animate-style matrix.
+ */
+const scaledRotation = (degrees: number, scale: number, tx: number, ty: number) => {
+    const matrix = rotation(degrees, tx, ty);
+    return { ...matrix, a: matrix.a * scale, b: matrix.b * scale, c: matrix.c * scale, d: matrix.d * scale };
+};
+
+test("Lottie export samples a supported Motion span through the baked path", async () => {
+    const matrices = [rotation(0, 10, 0), scaledRotation(45, 1.5, 50, 10), rotation(60, 100, 20)];
     const run = await runGroupExport({
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
-        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [0, 30, 60].map((x) => rotation(0, x, 0)) },
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices },
     });
     assert.equal(run.error, undefined);
-    assert.deepEqual(run.convertCalls, []);
-    assert.deepEqual(firstXs(run.result), []);
+    assert.deepEqual(run.convertCalls, [], "Motion samples need no conversion");
+    const rows = String(run.result).split("\n");
     for (const frame of [0, 1, 2]) {
-        assert.ok(String(run.result).split("\n").includes(`D|${frame}|Move|tween|motion-not-supported`));
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+    // The probe leaves the document frame, layer and selection untouched.
+    assert.deepEqual(run.timeline.selectedFrames, [0, 0, 1]);
+    assert.equal(run.timeline.currentLayer, 0);
+    assert.equal(run.timeline.currentFrame, 7);
+    // Frame 0 is the placed pose (tx 10); frame 1 applies scale 1.5 and rotation 45 about the origin.
+    assert.deepEqual(verticesAt(run.result, 0)?.[0], [20, 20]);
+    const [x, y] = verticesAt(run.result, 1)?.[0] ?? [];
+    assert.ok(Math.abs(Number(x) - 39.3934) < 0.01, `sampled x: ${x}`);
+    assert.ok(Math.abs(Number(y) - 41.8198) < 0.01, `sampled y: ${y}`);
+    // The terminal keyframe is part of the Motion span and is sampled too.
+    const end = verticesAt(run.result, 2)?.[0] ?? [];
+    assert.ok(Math.abs(Number(end[0]) - 87.6795) < 0.01, `end x: ${end[0]}`);
+});
+
+test("Lottie export keeps an alpha-animated Motion span omitted", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            motionXML: MOTION_ALPHA_XML,
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween|motion-not-supported`), rows.join(";"));
+    }
+    // Every frame of the unsupported span stays omitted.
+    assert.deepEqual(verticesAt(run.result, 2), undefined);
+});
+
+test("Lottie export samples a Motion span followed by a plain keyframe", async () => {
+    const parked = rotation(0, 300, 0);
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 0, end: 1, motionObject: true, matrices: [rotation(0, 10, 0), rotation(30, 50, 10)] },
+        stageMatrices: { 2: parked, 3: parked },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.ok(rows.includes("D|0|Move|tween-baked|motion"), rows.join(";"));
+    assert.ok(rows.includes("D|1|Move|tween-baked|motion"), rows.join(";"));
+    assert.deepEqual(verticesAt(run.result, 2)?.[0], [310, 20]);
+    assert.deepEqual(verticesAt(run.result, 3)?.[0], [310, 20]);
+});
+
+test("Lottie export samples a Motion span that starts after frame 0", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 1,
+            end: 3,
+            motionObject: true,
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    for (const frame of [1, 2, 3]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.startsWith("D|0|")), rows.join(";"));
+    assert.deepEqual(verticesAt(run.result, 0)?.[0], [10, 20]);
+    // The probe restores the frame selection it changed to read the Motion XML.
+    assert.deepEqual(run.timeline.selectedFrames, [0, 0, 1]);
+    assert.equal(run.timeline.currentLayer, 0);
+    assert.equal(run.timeline.currentFrame, 7);
+});
+
+test("Lottie export samples a Motion span when the exported range starts inside it", async () => {
+    const matrices = Array.from({ length: 11 }, (_, index) => rotation(0, 10 + index * 20, 0));
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 11,
+        startFrame: 4,
+        endFrame: 11,
+        tweenSpan: { start: 0, end: 10, motionObject: true, matrices },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    for (const frame of [3, 4, 5, 9, 10]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween-baked|motion`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.startsWith("D|0|") || row.startsWith("D|1|") || row.startsWith("D|2|")));
+    // The span is sampled from its own start; the range starts at frame 3 (tx 70) and ends at frame 10 (tx 210).
+    assert.deepEqual(verticesAt(run.result, 3)?.[0], [80, 20]);
+    assert.deepEqual(verticesAt(run.result, 10)?.[0], [220, 20]);
+});
+
+test("Lottie export keeps a roving Motion span omitted", async () => {
+    const rovingXml =
+        '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="2500,50" previous="0,0" roving="1" timevalue="0"/><Keyframe anchor="0,200" next="0,200" previous="-2500,150" roving="1" timevalue="10000"/></Property></PropertyContainer></AnimationCore>';
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            motionXML: rovingXml,
+            matrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween|motion-not-supported`), rows.join(";"));
     }
 });
 
-test("Lottie export does not refuse an unsaved document that only has a Motion tween", async () => {
+test("Lottie export reports a failed Motion XML read instead of unsupported channels", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 1,
+            end: 3,
+            motionObject: true,
+            motionXMLFailure: true,
+            matrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    for (const frame of [1, 2, 3]) {
+        assert.ok(rows.includes(`D|${frame}|Move|tween|motion-read-failed`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+    // The read failure still restores the frame, layer and selection.
+    assert.deepEqual(run.timeline.selectedFrames, [0, 0, 1]);
+    assert.equal(run.timeline.currentLayer, 0);
+    assert.equal(run.timeline.currentFrame, 7);
+});
+
+test("Lottie export samples a Motion span inside a library symbol", async () => {
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Inner",
+                contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
+                innerMotion: true,
+                innerMatrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+            },
+            { name: "InnerBox", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined);
+    assert.equal(run.editedItems.includes("Inner"), true);
+    assert.ok(String(run.result).includes("tween-baked|motion"), String(run.result));
+    assert.deepEqual(verticesAt(run.result, 0)?.[0], [20, 20]);
+    assert.deepEqual(verticesAt(run.result, 1)?.[0], [120, 20]);
+    assert.deepEqual(verticesAt(run.result, 2)?.[0], [220, 20]);
+});
+
+test("Lottie export samples a symbol Motion span on the copy and leaves the original unmodified", async () => {
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Inner",
+                contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
+                innerMotion: true,
+                innerMatrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+            },
+            { name: "InnerBox", onStage: false, contents: [["shape"]] },
+            { name: "Move" },
+        ],
+        parentFrameCount: 3,
+        // A Classic span forces the disposable copy; entering Inner for Motion sampling must hit it.
+        tweenSpan: {
+            layer: 1,
+            start: 0,
+            end: 2,
+            matrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+        },
+    });
+    assert.equal(run.error, undefined);
+    const isModified = run.originalDoc.isModified;
+    assert.ok(isModified, "the fixture document reports its dirty state");
+    assert.equal(isModified(), false);
+    assert.ok(run.editedItems.includes("Inner"), run.editedItems.join(","));
+    assert.ok(
+        run.copyEvents.some((event) => event.startsWith("close:")),
+        run.copyEvents.join(","),
+    );
+});
+
+test("Lottie export samples a Motion tween in an unsaved document", async () => {
     const run = await runGroupExport({
         isModified: true,
         symbols: [{ name: "Move" }],
         parentFrameCount: 3,
-        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [0, 30, 60].map((x) => rotation(0, x, 0)) },
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
     });
     assert.equal(run.error, undefined);
     assert.equal(run.modifiedCallCount(), 0);
-    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween|motion-not-supported"));
+    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween-baked|motion"));
 });
 
 test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {

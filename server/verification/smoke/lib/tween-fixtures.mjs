@@ -22,10 +22,10 @@ const expectedBaked = (frames, reason, detail) =>
  */
 const expectedColorEffect = (frames) => frames.map((frame) => ({ frame, kind: "color-effect", reason: "" }));
 export const TWEEN_FIXTURES = {
-    // Core coverage: stage rotation, eased and compact Classic spans, a nested Graphic, a Shape tween and an unsupported Motion span.
+    // Core coverage: stage rotation, eased and compact Classic spans, a nested Graphic, a Shape tween, a supported Motion span and an alpha-unsupported Motion span.
     // Its boxes fit their bands, so rotation is checked on every frame.
     "classic-mix": {
-        stageHeight: 400,
+        stageHeight: 470,
         specs: [
             {
                 layer: "smoke_tween_rotate",
@@ -90,7 +90,22 @@ export const TWEEN_FIXTURES = {
                 top: 200,
                 bottom: 265,
                 type: "motion object",
+                // Supported Motion channels sample per frame; terminal keyframe is plain.
+                reason: "motion",
+            },
+            {
+                layer: "smoke_tween_motion_alpha",
+                top: 340,
+                bottom: 405,
+                type: "motion object",
                 reason: "motion-not-supported",
+                readback: {
+                    startType: "motion object",
+                    duration: 11,
+                    middleType: "motion object",
+                    middleStart: 0,
+                    endType: "motion object",
+                },
             },
             // The compact Classic ease path is exported as two keys inside this band.
             { layer: "smoke_tween_plain", top: 265, bottom: 340, type: "motion", reason: "bezier", compactPath: true },
@@ -1760,11 +1775,49 @@ ${colorCode}                if (!spec.noReadback) {
                 var motionLayer = timeline.addNewLayer("smoke_tween_motion", "normal", true);
                 timeline.currentLayer = motionLayer; timeline.currentFrame = 0;
                 if (!doc.library.addItemToDocument({x:60,y:235}, "tween_box")) throw new Error("Could not place Motion target");
+                timeline.insertKeyframe(10);
                 timeline.createMotionObject(0,11);
                 timeline.currentFrame = 10;
                 var mf = timeline.layers[motionLayer].frames;
                 mf[10].elements[0].x = 260;
+                // Motion keys are authored through the Motion XML: a property write alone stays static.
+                timeline.setSelectedFrames(0,1);
+                var motionXml = String(mf[0].getMotionObjectXML());
+                var motionChannel = new RegExp('(<Property[^>]*id="Motion_X"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+                var motionMatch = motionChannel.exec(motionXml);
+                if (!motionMatch) throw new Error("Motion_X property missing");
+                var motionUnits = (Number((motionXml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000) / (doc.frameRate || 24)) * 10;
+                motionXml = motionXml.slice(0, motionMatch.index) + motionMatch[1] +
+                    '<Keyframe anchor="0,0" next="' + (motionUnits * 0.25) + ',50" previous="0,0" roving="0" timevalue="0"/>' +
+                    '<Keyframe anchor="0,200" next="0,200" previous="' + (-motionUnits * 0.75) + ',150" roving="0" timevalue="' + motionUnits + '"/>' +
+                    motionMatch[3] + motionXml.slice(motionMatch.index + motionMatch[0].length);
+                timeline.setSelectedFrames(0,1);
+                mf[0].setMotionObjectXML(motionXml);
                 rows.push(["tween","smoke_tween_motion",mf[0].tweenType,mf[0].duration,mf[5].tweenType,mf[5].startFrame,"","",mf[10].tweenType].join("\\t"));
+
+                // Negative region: an alpha channel keeps this Motion span outside the supported set.
+                var alphaLayer = timeline.addNewLayer("smoke_tween_motion_alpha", "normal", true);
+                timeline.currentLayer = alphaLayer; timeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x:60,y:375}, "tween_box")) throw new Error("Could not place alpha Motion target");
+                timeline.insertKeyframe(11);
+                timeline.createMotionObject(0,12);
+                timeline.currentFrame = 11;
+                var alphaFrames = timeline.layers[alphaLayer].frames;
+                alphaFrames[11].elements[0].x = 260;
+                // Animate only emits Alpha_Amount after an instance color effect exists; a percent write
+                // does not reach the channel, so author the channel's keyframe through the Motion XML.
+                alphaFrames[0].elements[0].colorMode = "alpha";
+                timeline.setSelectedFrames(0,1);
+                var alphaXml = String(alphaFrames[0].getMotionObjectXML());
+                var alphaChannel = new RegExp('(<Property[^>]*id="Alpha_Amount"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+                var alphaMatch = alphaChannel.exec(alphaXml);
+                if (!alphaMatch) throw new Error("Alpha_Amount property missing after the color effect");
+                alphaXml = alphaXml.slice(0, alphaMatch.index) + alphaMatch[1] +
+                    '<Keyframe anchor="0,50" next="0,50" previous="0,50" roving="0" timevalue="0"/>' +
+                    alphaMatch[3] + alphaXml.slice(alphaMatch.index + alphaMatch[0].length);
+                timeline.setSelectedFrames(0,1);
+                alphaFrames[0].setMotionObjectXML(alphaXml);
+                rows.push(["tween","smoke_tween_motion_alpha",alphaFrames[0].tweenType,alphaFrames[0].duration,alphaFrames[5].tweenType,alphaFrames[5].startFrame,"","",alphaFrames[10].tweenType].join("\\t"));
             }
             timeline.currentFrame = 0;
         } catch (error) { operationError = String(error); }

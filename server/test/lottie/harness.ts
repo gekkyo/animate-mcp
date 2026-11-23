@@ -1,6 +1,10 @@
 import { createContext, runInContext } from "node:vm";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
 
+/** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
+const DEFAULT_MOTION_XML =
+    '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer></AnimationCore>';
+
 /**
  * Reads the inner frame a Graphic shows after the given elapsed frames.
  * @param first Authored firstFrame.
@@ -31,6 +35,10 @@ type TweenSpanFixture = {
     ease?: number;
     customEase?: boolean;
     motionObject?: boolean;
+    /** Motion object XML returned for the span (defaults to a position/rotation/scale-only graph). */
+    motionXML?: string;
+    /** Whether the Motion XML read throws (keeps the failure visible instead of unsupported). */
+    motionXMLFailure?: boolean;
     motionTweenRotate?: string;
     motionTweenRotateTimes?: number;
     libraryItem?: string;
@@ -189,6 +197,12 @@ export async function runExportLottieJsfl(options: {
         innerSpanStart?: number;
         innerEase?: number;
         innerCustomEase?: boolean;
+        /** Models one Motion span over every inner frame (terminal frame included). */
+        innerMotion?: boolean;
+        /** Per inner-frame matrices for an inner Motion span. */
+        innerMatrices?: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
+        /** Motion XML returned by an inner Motion span. */
+        motionXML?: string;
         stageStartFrame?: number;
         stageEndFrame?: number;
         stageLayer?: number;
@@ -360,6 +374,7 @@ export async function runExportLottieJsfl(options: {
     const symbolTimelines = new Map(
         (options.symbols ?? []).map((symbol) => {
             const contents = symbol.contents ?? [["shape"]];
+            let symbolCurrentFrame = 0;
             const frames = contents.map((frameContents, frameIndex) => ({
                 startFrame:
                     symbol.scripts?.[frameIndex] !== undefined || symbol.labels?.[frameIndex] !== undefined
@@ -448,6 +463,54 @@ export async function runExportLottieJsfl(options: {
                     });
                 });
             }
+            if (symbol.innerMotion) {
+                // A Motion span covers every inner frame, including its terminal keyframe.
+                const matrices =
+                    symbol.innerMatrices ??
+                    frames.map((_, frameIndex) => ({ a: 1, b: 0, c: 0, d: 1, tx: frameIndex * 20, ty: 0 }));
+                /** Reads one inner Motion frame's matrix, clamped to the span.
+                 * @param index Inner frame offset from 0.
+                 * @returns Matrix at that offset.
+                 */
+                const matrixAt = (index: number) => matrices[Math.max(0, Math.min(matrices.length - 1, index))];
+                frames.forEach((frame) => {
+                    Object.assign(frame, {
+                        startFrame: 0,
+                        duration: frames.length - 1,
+                        tweenType: "motion object",
+                        getMotionObjectXML: () => symbol.motionXML ?? DEFAULT_MOTION_XML,
+                    });
+                    for (const element of frame.elements as Record<string, unknown>[]) {
+                        if ("nestedName" in element) {
+                            Object.defineProperties(element, {
+                                x: { enumerable: true, get: () => matrixAt(symbolCurrentFrame).tx },
+                                y: { enumerable: true, get: () => matrixAt(symbolCurrentFrame).ty },
+                                rotation: {
+                                    enumerable: true,
+                                    get: () => {
+                                        const matrix = matrixAt(symbolCurrentFrame);
+                                        return (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+                                    },
+                                },
+                                scaleX: {
+                                    enumerable: true,
+                                    get: () => {
+                                        const matrix = matrixAt(symbolCurrentFrame);
+                                        return Math.hypot(matrix.a, matrix.b);
+                                    },
+                                },
+                                scaleY: {
+                                    enumerable: true,
+                                    get: () => {
+                                        const matrix = matrixAt(symbolCurrentFrame);
+                                        return Math.hypot(matrix.c, matrix.d);
+                                    },
+                                },
+                            });
+                        }
+                    }
+                });
+            }
             const item = {
                 name: symbol.name,
                 itemType: symbol.itemType ?? "graphic",
@@ -455,6 +518,22 @@ export async function runExportLottieJsfl(options: {
                     frameCount: frames.length,
                     currentLayer: 0,
                     layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
+                    /** Inner-timeline selection used by the Motion XML probe. */
+                    selectedFrames: null as number[] | null,
+                    /** Records an inner-timeline frame selection. */
+                    setSelectedFrames(start: number, end: number) {
+                        this.selectedFrames = [this.currentLayer, start, end];
+                    },
+                    /** Reads the inner-timeline frame selection. */
+                    getSelectedFrames() {
+                        return this.selectedFrames ?? [];
+                    },
+                    get currentFrame() {
+                        return symbolCurrentFrame;
+                    },
+                    set currentFrame(value: number) {
+                        symbolCurrentFrame = value;
+                    },
                     // Like real Animate (probe): converted frames become keyframes that still read "motion".
                     convertToKeyframes: (from: number, to: number) => {
                         convertCalls.push([-1, from, to]);
@@ -629,25 +708,69 @@ export async function runExportLottieJsfl(options: {
             );
         }
         for (let frameIndex = span.start; frameIndex <= span.end; frameIndex++) {
-            const inSpan = frameIndex < span.end || span.motionObject;
+            // A Motion object's span runs through its terminal keyframe; Classic's end keyframe is plain.
+            const inSpan = span.motionObject || frameIndex < span.end;
             const spanFrameItem = frameIndex === span.end && endItem ? endItem : spanItem;
+            const element: Record<string, unknown> = {
+                ...instance,
+                ...(spanFrameItem ? { libraryItem: spanFrameItem } : {}),
+                ...(span.symbolType ? { symbolType: span.symbolType } : {}),
+                matrix: span.matrices[inSpan ? 0 : span.end - span.start],
+                colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
+            };
+            if (span.motionObject) {
+                // Motion frames interpolate only through live property reads; the matrix stays stale.
+                /** Reads one frame's span matrix, clamped to the span.
+                 * @param index Frame offset from the span start.
+                 * @returns Matrix at that offset.
+                 */
+                const frameAt = (index: number) =>
+                    span.matrices[Math.max(0, Math.min(span.matrices.length - 1, index))];
+                Object.defineProperties(element, {
+                    x: { enumerable: true, get: () => frameAt(currentFrame - span.start).tx },
+                    y: { enumerable: true, get: () => frameAt(currentFrame - span.start).ty },
+                    rotation: {
+                        enumerable: true,
+                        get: () => {
+                            const matrix = frameAt(currentFrame - span.start);
+                            return (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+                        },
+                    },
+                    scaleX: {
+                        enumerable: true,
+                        get: () => {
+                            const matrix = frameAt(currentFrame - span.start);
+                            return Math.hypot(matrix.a, matrix.b);
+                        },
+                    },
+                    scaleY: {
+                        enumerable: true,
+                        get: () => {
+                            const matrix = frameAt(currentFrame - span.start);
+                            return Math.hypot(matrix.c, matrix.d);
+                        },
+                    },
+                });
+            }
             layers[spanLayer].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
-                duration: inSpan ? span.end - span.start + Number(Boolean(span.motionObject)) : 1,
+                duration: inSpan ? span.end - span.start : 1,
                 tweenType: inSpan ? tweenType : "none",
                 tweenEasing: span.ease,
                 hasCustomEase: span.customEase,
                 motionTweenRotate: span.motionTweenRotate ?? "auto",
                 motionTweenRotateTimes: span.motionTweenRotateTimes,
-                elements: [
-                    {
-                        ...instance,
-                        ...(spanFrameItem ? { libraryItem: spanFrameItem } : {}),
-                        ...(span.symbolType ? { symbolType: span.symbolType } : {}),
-                        matrix: span.matrices[inSpan ? 0 : span.end - span.start],
-                        colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
-                    },
-                ],
+                ...(span.motionObject
+                    ? {
+                          getMotionObjectXML: () => {
+                              if (span.motionXMLFailure) {
+                                  throw new Error("fixture motion XML read failed");
+                              }
+                              return span.motionXML ?? DEFAULT_MOTION_XML;
+                          },
+                      }
+                    : {}),
+                elements: [element],
             };
         }
     }
@@ -674,6 +797,16 @@ export async function runExportLottieJsfl(options: {
     const timeline = {
         currentLayer: 0,
         layers,
+        /** Frame selection used by the Motion XML probe; Animate always has one selected frame. */
+        selectedFrames: [0, 0, 1] as number[] | null,
+        /** Records the selected frame range for a Motion XML read. */
+        setSelectedFrames(start: number, end: number) {
+            timeline.selectedFrames = [timeline.currentLayer, start, end];
+        },
+        /** Reads the selected frame range. */
+        getSelectedFrames() {
+            return timeline.selectedFrames ?? [];
+        },
         get currentFrame() {
             return currentFrame;
         },
@@ -683,6 +816,8 @@ export async function runExportLottieJsfl(options: {
     };
     const editedItems: string[] = [];
     let modifiedCallCount = 0;
+    let originalDirty = options.isModified ?? false;
+    let copyDirty = false;
     const doc = {
         saveAsCopy,
         pathURI: options.pathURI ?? "file:///movie.fla",
@@ -697,7 +832,7 @@ export async function runExportLottieJsfl(options: {
             ? undefined
             : () => {
                   modifiedCallCount++;
-                  return options.isModified ?? false;
+                  return originalDirty;
               },
         getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : timeline),
         exitEditMode: () => {
@@ -706,6 +841,12 @@ export async function runExportLottieJsfl(options: {
         library: {
             editItem: (name: string) => {
                 editedItems.push(name);
+                // Like real Animate: entering a Library timeline marks the active document modified.
+                if (activeDoc === copyDoc) {
+                    copyDirty = true;
+                } else {
+                    originalDirty = true;
+                }
                 editingSymbol = true;
             },
         },
@@ -808,6 +949,7 @@ export async function runExportLottieJsfl(options: {
         copyDoc = {
             ...doc,
             pathURI,
+            isModified: () => copyDirty,
             getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : copyTimeline),
             close: (save: boolean) => {
                 copyEvents.push(`close:${save}`);

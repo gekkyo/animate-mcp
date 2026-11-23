@@ -158,7 +158,7 @@ export function assertTweenComparison(records, regions, clippedRotation) {
         }
         assert.ok(animate.area > 100, `Animate frame ${frame} shows ${layer}`);
         if (region.reason === "motion-not-supported") {
-            assert.equal(lottie.area, 0, `unconverted Motion span is omitted at frame ${frame}`);
+            assert.equal(lottie.area, 0, `unsupported Motion span is omitted at frame ${frame}`);
             continue;
         }
         if (region.omittedFrames?.includes(frame)) {
@@ -261,10 +261,11 @@ export function assertTweenReadback(tweenReadback, fixture) {
         } else {
             const isMotion = region.type === "motion object";
             assert.equal(spanType, region.type, `${layer} start kind`);
-            assert.ok(isMotion ? Number(duration) >= TWEEN_FRAME_COUNT : Number(duration) === TWEEN_FRAME_COUNT - 1);
+            assert.equal(Number(duration), TWEEN_FRAME_COUNT - 1, `${layer} span duration`);
             assert.equal(middleType, region.type, `${layer} middle frame is inside the span`);
             assert.equal(Number(middleStart), 0, `${layer} middle frame belongs to the first keyframe's span`);
-            assert.equal(endType, isMotion ? region.type : "none");
+            // A Motion object's terminal keyframe is part of the span; a Classic span's is plain.
+            assert.equal(endType, isMotion ? region.type : "none", `${layer} terminal keyframe kind`);
         }
         if (spec?.minMiddleRotation !== undefined) {
             assert.ok(
@@ -323,9 +324,10 @@ export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
                     detail,
                 }));
             }
-            const motion = reason === "motion-not-supported";
-            const count = motion ? TWEEN_FRAME_COUNT : TWEEN_FRAME_COUNT - 1;
-            const kind = motion ? "tween" : "tween-baked";
+            // A sampled Motion span covers every exported frame; an unsupported one is omitted on all of them.
+            const allFrames = reason === "motion-not-supported" || reason === "motion";
+            const count = allFrames ? TWEEN_FRAME_COUNT : TWEEN_FRAME_COUNT - 1;
+            const kind = reason === "motion-not-supported" ? "tween" : "tween-baked";
             return Array.from({ length: count }, (_, index) => ({ layer, frame: index + 1, kind, reason, detail }));
         });
     /**
