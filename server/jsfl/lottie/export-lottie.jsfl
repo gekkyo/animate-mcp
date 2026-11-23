@@ -769,17 +769,20 @@
                     // endpoint delta like auto/0. Clockwise and counter-clockwise add whole signed
                     // turns on top of the positive-modulo endpoint delta (CW 0->30 x2 is +750, CCW is -1050).
                     var rawTimes = spanFrame.motionTweenRotateTimes;
-                    // unverified: an undefined/null turn count was never observed in real Animate
-                    // (an unset count read back auto/0), so this default assumes zero turns.
+                    // Out of scope: an undefined/null count (unset counts read back as auto/0), so
+                    // this fallback assumes zero turns.
                     var turns = rawTimes === undefined || rawTimes === null ? 0 : Number(rawTimes);
-                    var turnsValid = isFinite(turns) && turns >= 0 && Math.floor(turns) === turns;
+                    // Probe: Animate stores the count as uint16 but interpolates the signed value;
+                    // -1 reads back 65535 (CW 0->30/times=-1 totals -330) and -2 reads 65534.
+                    // unverified: only -1/-2 were measured; other stored values above 32767 are
+                    // assumed to follow the same int16 rule, and a wrong total bakes as group-out-of-tolerance.
+                    if (turns > 32767) turns -= 65536;
+                    var turnsValid = isFinite(turns) && Math.floor(turns) === turns;
                     var rotateMode = spanFrame.motionTweenRotate;
                     var knownMode = rotateMode === "auto" || rotateMode === "clockwise" || rotateMode === "counter-clockwise";
                     // Animate ignores the count for auto, so N > 2 shares the same total rule.
                     var eligible = knownMode && turnsValid;
                     var total = null;
-                    // shortcut: a whole turn count large enough to lose float precision in the fit
-                    // (probed: 65535 turns) exceeds tolerance and bakes; an exact modular fit needs a probe.
                     if (eligible && endpoints) {
                         total = rotateMode === "auto" ? positiveModulo(rawDelta + 180) - 180
                             : rotateMode === "clockwise" ? positiveModulo(rawDelta) + 360 * turns
@@ -798,7 +801,7 @@
                         // mode keeps the rotation-mode bake, and the record keeps instanceTarget false so
                         // the layer still fits its rotation pivot instead of assuming the origin.
                         if (rotateTarget && !groupTargetFits(startEl.libraryItem, false) &&
-                            (rotateMode !== "auto" || turns > 0)) {
+                            (rotateMode !== "auto" || turns !== 0)) {
                             result = "rotation-mode";
                         } else {
                             result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,

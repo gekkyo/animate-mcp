@@ -330,15 +330,16 @@ export const TWEEN_FIXTURES = {
                 checkRotation: true,
                 minRotationChecks: 8,
             },
-            // Observed: negative turns bake as tween-baked/group-out-of-tolerance. The detail embeds
-            // per-run fitted values, so only the failing channel and frame are asserted.
+            // Probe (docs/animate-quirks.md): Animate stores the count as uint16 and animates the
+            // signed value, so times -1 (read back 65535) groups at 30 + 360*(-1) = -330 degrees.
             {
                 layer: "smoke_tween_cw_negative",
                 top: 140,
                 bottom: 210,
                 type: "motion",
-                reason: "group-out-of-tolerance",
-                detail: /^channels=rotation:[^>]+>1@frame\d+:/,
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 8,
             },
             // A shared symbol on a non-rotating span: one precomp layer with a constant-rotation
             // transform and no diagnostics.
@@ -351,10 +352,12 @@ export const TWEEN_FIXTURES = {
             },
         ],
         // auto_times ignores its turn count (0 -> 30); cw_fractional stores 1.5 turns as 2
-        // (30 + 720 = 750); the non-rotating span's constant rotation is not a group rotation.
+        // (30 + 720 = 750); cw_negative stores -1 as 65535 and groups at 30 - 360 = -330; the
+        // non-rotating span's constant rotation is not a group rotation.
         groupRotations: [
             { start: 0, end: 30 },
             { start: 0, end: 750 },
+            { start: 0, end: -330 },
         ],
         clippedRotation: true,
         includeShapeMotion: false,

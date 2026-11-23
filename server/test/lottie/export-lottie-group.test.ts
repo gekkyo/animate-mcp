@@ -1555,7 +1555,6 @@ test("Lottie VM bakes rotating spans with unsupported rotation mode or turn coun
     const rotating = [30, 40, 50].map((angle) => rotation(angle, 0, 0));
     for (const [mode, times] of [
         ["none", undefined],
-        ["clockwise", -1],
         ["clockwise", 1.5],
     ] as const) {
         const run = await runTweenSpan(
@@ -1659,6 +1658,14 @@ test("Lottie VM groups clockwise and counter-clockwise turns with unwrapped endp
         ["counter-clockwise", 1, -36, -360],
         ["clockwise", 2, 75, 750],
         ["counter-clockwise", 2, -105, -1050],
+        // Probe (docs/animate-quirks.md): Animate stores the count as uint16 and animates the signed
+        // value, so 65535 is -1 turn and 65534 is -2.
+        ["clockwise", 65535, -33, -330],
+        ["clockwise", 65534, -69, -690],
+        ["counter-clockwise", 65535, 3, 30],
+        ["counter-clockwise", 65534, 39, 390],
+        ["clockwise", 65535, -36, -360],
+        ["counter-clockwise", 65535, 36, 360],
     ] as const) {
         const matrices = Array.from({ length: 11 }, (_, index) =>
             // The terminal keyframe of a same-endpoint span is an exact identity like Animate's authored 0.
@@ -2999,6 +3006,32 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
             [1, "rotation-mode"],
         ],
         turnRows.join(";"),
+    );
+
+    // A stored negative count decodes to -1, which is still nonzero: only auto/0 is the recorded
+    // multi-frame slice, so this keeps the bake too.
+    const signedTurns = await runGroupExport({
+        symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            ease: 0,
+            matrices: pivotFrames(3),
+            motionTweenRotate: "auto",
+            motionTweenRotateTimes: 65535,
+        },
+    });
+    assert.equal(signedTurns.error, undefined);
+    const signedRows = String(signedTurns.result).split("\n");
+    assert.ok(!signedRows.some((row) => row.startsWith("I|") || row.startsWith("G|")), signedRows.join(";"));
+    assert.deepEqual(
+        bakedDiagnostics(signedTurns.result, "Clip").map(({ frame, reason }) => [frame, reason]),
+        [
+            [0, "rotation-mode"],
+            [1, "rotation-mode"],
+        ],
+        signedRows.join(";"),
     );
 
     // Only auto/zero-turn is the recorded multi-frame slice, so clockwise turns keep the bake even

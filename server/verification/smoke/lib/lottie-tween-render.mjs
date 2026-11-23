@@ -275,7 +275,7 @@ export function assertTweenReadback(tweenReadback, fixture) {
         if (spec?.rotateMode !== undefined) {
             assert.equal(rotateMode, spec.rotateMode, `${layer} reads back its authored rotation mode`);
             if (spec.times !== undefined) {
-                // Observed 2026-11-20: Animate stores turns as an integer (1.5 reads 2) and wraps negatives as uint16 (-1 reads 65535).
+                // Observed 2026-11-20: Animate stores turns as an integer (1.5 reads 2) and wraps negatives as uint16 (-1 reads 65535); the JSFL decodes that stored value as a signed count.
                 const expectedTurns = spec.readbackTimes ?? spec.times;
                 assert.equal(Number(turnCount), expectedTurns, `${layer} reads back its authored turn count`);
             }
