@@ -764,9 +764,10 @@
                     // Identical matrices still differ by ~1e-12 through atan2; fold that noise to zero
                     // so a zero-turn span cannot gain a whole 360-degree turn from the positive modulo.
                     if (rawDelta !== null && Math.abs(rawDelta) < 0.001) rawDelta = 0;
-                    // Saved-copy probe: auto turns by the shortest signed endpoint delta;
-                    // clockwise and counter-clockwise add whole signed turns on top of the
-                    // positive-modulo endpoint delta (CW 0->30 x2 is +750, CCW is -1050).
+                    // Saved-copy probe: auto ignores motionTweenRotateTimes (0->30 at times 1 and 2
+                    // both total +30, equal endpoints total 0), so auto groups by the shortest signed
+                    // endpoint delta like auto/0. Clockwise and counter-clockwise add whole signed
+                    // turns on top of the positive-modulo endpoint delta (CW 0->30 x2 is +750, CCW is -1050).
                     var rawTimes = spanFrame.motionTweenRotateTimes;
                     // unverified: an undefined/null turn count was never observed in real Animate
                     // (an unset count read back auto/0), so this default assumes zero turns.
@@ -774,7 +775,8 @@
                     var turnsValid = isFinite(turns) && turns >= 0 && Math.floor(turns) === turns;
                     var rotateMode = spanFrame.motionTweenRotate;
                     var knownMode = rotateMode === "auto" || rotateMode === "clockwise" || rotateMode === "counter-clockwise";
-                    var eligible = knownMode && turnsValid && (rotateMode !== "auto" || turns === 0);
+                    // Animate ignores the count for auto, so N > 2 shares the same total rule.
+                    var eligible = knownMode && turnsValid;
                     var total = null;
                     // shortcut: a whole turn count large enough to lose float precision in the fit
                     // (probed: 65535 turns) exceeds tolerance and bakes; an exact modular fit needs a probe.
@@ -791,11 +793,12 @@
                         // non-rotating branch below so its playhead carries the range-start offset.
                         var rotateTarget = instanceSpanTarget(spanLayerInfo.frames, spanIndex, startEl, stageScope,
                             beforeRange);
-                        // Recorded slice: only an auto/zero-turn span admits a multi-frame target (the
-                        // live-probed rotation; docs/adr/0008). Another mode on such a target keeps the
-                        // rotation-mode bake, and the record keeps instanceTarget false so the layer
-                        // still fits its rotation pivot instead of assuming the origin.
-                        if (rotateTarget && rotateMode !== "auto" && !groupTargetFits(startEl.libraryItem, false)) {
+                        // Recorded slice: a multi-frame target admits only an auto/zero-turn span (the
+                        // live-probed rotation; docs/adr/0008). Auto with a nonzero turn count or another
+                        // mode keeps the rotation-mode bake, and the record keeps instanceTarget false so
+                        // the layer still fits its rotation pivot instead of assuming the origin.
+                        if (rotateTarget && !groupTargetFits(startEl.libraryItem, false) &&
+                            (rotateMode !== "auto" || turns > 0)) {
                             result = "rotation-mode";
                         } else {
                             result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,

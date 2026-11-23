@@ -249,7 +249,7 @@ export const TWEEN_FIXTURES = {
         ],
         includeShapeMotion: false,
     },
-    // unverified: observe real-Animate interpolation for these rotation metadata edges.
+    // Verified live 2026-11-23 (run lottie-render-2026-11-23T05-56-54-956Z-33861): auto/2 groups and matches the render.
     edges: {
         stageHeight: 300,
         specs: [
@@ -308,8 +308,17 @@ export const TWEEN_FIXTURES = {
             },
         ],
         regions: [
-            // Observed 2026-11-20: auto + turns bakes frames 1-10 as tween-baked/rotation-mode.
-            { layer: "smoke_tween_auto_times", top: 0, bottom: 70, type: "motion", reason: "rotation-mode" },
+            // Probe (docs/animate-quirks.md): Animate ignores auto's turn count, so times 2 groups by
+            // the shortest signed endpoint delta (0 -> 30) instead of baking.
+            {
+                layer: "smoke_tween_auto_times",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "group",
+                checkRotation: true,
+                minRotationChecks: 8,
+            },
             // Group export. The old ~4.6 deg rotation error was the band-clipped last frame (ink touches the
             // band top); frames inside the band differ by <= 0.23 deg in 2026-11-20T12-47-46.
             {
@@ -341,9 +350,12 @@ export const TWEEN_FIXTURES = {
                 reason: "group",
             },
         ],
-        // Only cw_fractional carries a rotation change (Animate stores 1.5 turns as 2: 30 + 720 = 750);
-        // the non-rotating span's constant rotation and a compact E path are not group rotations.
-        groupRotations: [{ start: 0, end: 750 }],
+        // auto_times ignores its turn count (0 -> 30); cw_fractional stores 1.5 turns as 2
+        // (30 + 720 = 750); the non-rotating span's constant rotation is not a group rotation.
+        groupRotations: [
+            { start: 0, end: 30 },
+            { start: 0, end: 750 },
+        ],
         clippedRotation: true,
         includeShapeMotion: false,
     },

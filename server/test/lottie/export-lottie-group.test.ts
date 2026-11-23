@@ -1555,7 +1555,6 @@ test("Lottie VM bakes rotating spans with unsupported rotation mode or turn coun
     const rotating = [30, 40, 50].map((angle) => rotation(angle, 0, 0));
     for (const [mode, times] of [
         ["none", undefined],
-        ["auto", 2],
         ["clockwise", -1],
         ["clockwise", 1.5],
     ] as const) {
@@ -1613,6 +1612,34 @@ test("Lottie VM keeps a zero-turn span compact when equal endpoints differ only 
     }
 });
 
+test("Lottie VM bakes an auto span with equal nonzero endpoints as a constant pose", async () => {
+    // Probe (docs/animate-quirks.md): auto with 30 -> 30 (and 350/-10, the same pose) totals 0 at
+    // times 0 and 2. The compact E row accepts only axis-aligned spans, so the constant rotated pose
+    // bakes as classic; it must never report rotation-mode or take a zero-total group.
+    const frames = Array.from({ length: 11 }, () => rotation(30, 10, 5));
+    const outputs: string[][] = [];
+    for (const times of [0, 2]) {
+        const run = await runTweenSpan(
+            { start: 0, end: 10, ease: 0, motionTweenRotate: "auto", motionTweenRotateTimes: times, matrices: frames },
+            11,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(rows.includes("D|0|Move|tween-baked|classic"), `auto/${String(times)}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.includes("rotation-mode")), `auto/${String(times)}: ${rows.join(";")}`);
+        assert.ok(
+            !rows.some((row) => row.startsWith("G|") || row.startsWith("E|")),
+            `auto/${String(times)}: ${rows.join(";")}`,
+        );
+        const shapePayloads = rows
+            .filter((row) => row.startsWith("S|"))
+            .map((row) => row.split("|").slice(2).join("|"));
+        assert.equal(new Set(shapePayloads).size, 1, `auto/${String(times)} holds one constant pose`);
+        outputs.push(rows);
+    }
+    assert.deepEqual(outputs[1], outputs[0], "times 2 matches times 0 row for row");
+});
+
 test("Lottie VM groups auto rotation that crosses the 180-degree wrap boundary", async () => {
     // The endpoint matrices read 170 and -170 degrees; the probe interpolation passes through +190.
     const matrices = Array.from({ length: 11 }, (_, index) => rotation(170 + 2 * index, 10 + index, 5));
@@ -1663,6 +1690,84 @@ test("Lottie VM groups clockwise and counter-clockwise turns with unwrapped endp
     assert.equal(contradict.error, undefined);
     assert.match(String(contradict.result), /tween-baked\|group-out-of-tolerance/);
     assert.ok(!String(contradict.result).includes("\nG|"));
+});
+
+test("Lottie VM groups auto rotation with any turn count as the auto/0 shortest delta", async () => {
+    // Probe (docs/animate-quirks.md): Animate ignores motionTweenRotateTimes for auto, so 0->30 at
+    // times 1 and 2 both interpolate +30 and every exported row matches auto/0.
+    const frames = pivotFrames(11, 3);
+    const outputs: string[][] = [];
+    for (const times of [0, 1, 2]) {
+        const run = await runTweenSpan(
+            { start: 0, end: 10, ease: 0, motionTweenRotate: "auto", motionTweenRotateTimes: times, matrices: frames },
+            11,
+        );
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        const group = groupRotations(rows);
+        assert.ok(group, `auto/${String(times)}: ${rows.join(";")}`);
+        assert.ok(Math.abs(group.start) < 0.001, `auto/${String(times)}: ${rows.join(";")}`);
+        assert.ok(Math.abs(group.end - 30) < 0.01, `auto/${String(times)}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.includes("tween-baked")), `auto/${String(times)}: ${rows.join(";")}`);
+        outputs.push(rows);
+    }
+    assert.deepEqual(outputs[1], outputs[0], "times 1 matches auto/0 row for row");
+    assert.deepEqual(outputs[2], outputs[0], "times 2 matches auto/0 row for row");
+});
+
+test("Lottie VM groups an auto turn span on the shortest path to a reverse endpoint", async () => {
+    // Authored 0->350 reads back as -10; a turn formula that added +360 would fail the frame fit.
+    const frames = pivotFrames(11, -1);
+    const run = await runTweenSpan(
+        { start: 0, end: 10, ease: 0, motionTweenRotate: "auto", motionTweenRotateTimes: 1, matrices: frames },
+        11,
+    );
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    const group = groupRotations(rows);
+    assert.ok(group, rows.join(";"));
+    assert.ok(Math.abs(group.end + 10) < 0.01, `shortest-path end rotation: ${rows.join(";")}`);
+    assert.ok(!rows.some((row) => row.includes("tween-baked")), rows.join(";"));
+});
+
+test("Lottie VM groups a layer mixing an eligible span and an auto/N span", async () => {
+    const frames = pivotFrames(9, 3);
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 9,
+        tweenSpans: [
+            { start: 0, end: 4, ease: 0, matrices: frames.slice(0, 5) },
+            {
+                start: 4,
+                end: 8,
+                ease: 0,
+                matrices: frames.slice(4),
+                motionTweenRotate: "auto",
+                motionTweenRotateTimes: 2,
+            },
+        ],
+    });
+    assert.equal(run.error, undefined);
+    const rows = String(run.result).split("\n");
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(0, 3).join("|")),
+        ["G|0|4", "G|4|8"],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows
+            .filter((row) => row.startsWith("G|"))
+            .map((row) => {
+                const fields = row.split("|").map(Number);
+                return [Math.round(fields[9]), Math.round(fields[14])];
+            }),
+        [
+            [0, 12],
+            [12, 24],
+        ],
+        rows.join(";"),
+    );
+    assert.ok(!rows.some((row) => row.includes("tween-baked") || row.includes("group=span-count")), rows.join(";"));
 });
 
 test("Lottie VM bakes unsupported rotating group spans with specific reasons", async () => {
@@ -2870,7 +2975,8 @@ test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
         longRows.join(";"),
     );
 
-    // An unsupported rotation mode keeps its diagnosed rotation-mode bake.
+    // A multi-frame target admits only auto/zero-turn (the recorded live slice), so the same auto
+    // mode with a nonzero turn count keeps its diagnosed rotation-mode bake.
     const turns = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
         parentFrameCount: 3,
