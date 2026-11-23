@@ -5,12 +5,13 @@ Read this before closing a ticket or starting the final round.
 ## Before the final round
 
 1. After a JSFL change passes its real-Animate smoke, have a reviewer probe element/frame boundary cases (keyframe start, element order, unsupported modes) the fixture does not cover. A ticket that depends on an Animate API closes only when each such edge is probed in real Animate or recorded as `unverified:`; do not report it done with an open "unverified" list. Only an unprobed edge inside the ticket's scope is `unverified:`; an edge the spec excludes is "out of scope", never `unverified:`. When a probe or a review fix disproves a ticket or spec acceptance item, rewrite that item in the same turn.
-2. Review `git diff HEAD` once with both `code-review` and `ponytail-review` and fix every finding, so review fixes never force a second live smoke. A code fix made while probing in real Animate is part of that diff: review it too.
-3. Grep `docs/`, `docs/adr/`, `CHANGELOG.md`, `CODING_STANDARDS.md` and the tests for any claim the change altered and rewrite each hit in the same turn. `docs/` paragraphs are single very long lines: grep with `-o` or a narrow pattern.
+2. For a ticket that adds or changes a fixture or a JSFL export path, run a minimal live check once: build the new fixture with its builder in real Animate and assert its readbacks, then run `export_lottie` on it and compare the original document state before and after (`isModified`, `currentFrame`, current layer, selection).
+3. Review `git diff HEAD` once with both `code-review` and `ponytail-review` and fix every finding, so review fixes never force a second live smoke. A code fix made while probing in real Animate is part of that diff: review it too.
+4. Grep `docs/`, `docs/adr/`, `CHANGELOG.md`, `CODING_STANDARDS.md` and the tests for any claim the change altered and rewrite each hit in the same turn. `docs/` paragraphs are single very long lines: grep with `-o` or a narrow pattern.
 
 ## The round (once, not per lane)
 
-1. Run the full `npm test`, `smoke:replay` and the live smoke (`SMOKE_TESTS.md`) with the Shell tool's `background: true`; read the `ℹ tests|pass|fail|skipped` line or the run's `summary.json` once, after the completion notification.
+1. Run the live smoke (`SMOKE_TESTS.md`) first, then `npm test` and `smoke:replay` only when it is green: a red live smoke makes a parallel `npm test` stale. Use the Shell tool's `background: true`; read the `ℹ tests|pass|fail|skipped` line or the run's `summary.json` once, after the completion notification.
 2. `smoke:replay` takes a recorded run: `npm run smoke:replay -- verification-runs/<run>` (the script adds `--strict`). Replays of runs recorded before the change fail by design; only a new live run closes them.
 3. If JSFL or `convert` changes after the round, rerun `smoke:replay` and the live smoke; earlier run evidence is stale. Test-only or docs-only changes keep it valid.
 
