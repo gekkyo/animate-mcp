@@ -18,12 +18,19 @@ export type TweenRegion = {
     }>;
     /** Zero-based frames whose instance a color effect omits from Lottie. */
     omittedFrames?: number[];
+    /**
+     * Zero-based frames that render as a sub-pixel sliver in both (a near-zero Motion scale): only
+     * presence and area agreement are asserted, because centroid and scale follow anti-aliasing.
+     */
+    sliverFrames?: number[];
     /** Zero-based frames outside the instance's exposure, where neither render shows it. */
     absentFrames?: number[];
     checkRotation?: boolean;
     minRotationChecks?: number;
     compactPath?: boolean;
     diagnosticFrames?: number[];
+    /** Inner layer a definition-scoped span reports in diagnostics instead of `layer`. */
+    diagnosticLayer?: string;
     readback?: {
         startType?: string;
         duration?: number;
@@ -88,6 +95,8 @@ export type TweenFixture = {
     groupRotations: Array<{ start?: number; end?: number; rotations?: number[] }>;
     clippedRotation?: boolean;
     includeShapeMotion: boolean;
+    /** Builds the Motion mirror/hoist document instead of the layer specs (see its builder). */
+    motionEdges?: boolean;
     /** Asserts one shared precomp asset referenced by this many root layers. */
     sharedPrecomp?: { asset: string; instances: number };
     /**

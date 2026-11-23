@@ -1399,6 +1399,53 @@ export const TWEEN_FIXTURES = {
         groupRotations: [],
         includeShapeMotion: false,
     },
+    // Motion mirror guard: a constant -1 flip, a 1 -> -1 crossing whose samples avoid the exact zero
+    // (the span starts at frame 1, so the zero sits between frames 5 and 6), and a MovieClip hoisted
+    // below a Graphic whose own placement carries a Motion span. The clip's three frames are identical
+    // so Animate's authoring preview, which holds a nested clip's inner frame, is a valid reference.
+    "motion-edges": {
+        stageHeight: 260,
+        specs: [],
+        regions: [
+            { layer: "smoke_motion_flip", top: 0, bottom: 70, type: "motion object", reason: "motion" },
+            {
+                layer: "smoke_motion_cross",
+                top: 80,
+                bottom: 150,
+                type: "motion object",
+                reason: "motion",
+                // The lead frame 0 is a plain held keyframe; the span covers 1..10.
+                diagnosticFrames: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                // Frame 5 is the near-zero sliver (scale 0.111): only presence and area are measurable.
+                sliverFrames: [5],
+                readback: {
+                    startType: "motion object",
+                    duration: 9,
+                    middleType: "motion object",
+                    middleStart: 1,
+                    endType: "motion object",
+                },
+            },
+            {
+                layer: "smoke_motion_hoist",
+                top: 160,
+                bottom: 240,
+                type: "motion object",
+                reason: "motion",
+                // The Motion span lives in the Graphic definition, so diagnostics carry its layer name.
+                diagnosticLayer: "HoistInner",
+                readback: {
+                    startType: "motion object",
+                    duration: 10,
+                    middleType: "motion object",
+                    middleStart: 0,
+                    endType: "motion object",
+                },
+            },
+        ],
+        motionEdges: true,
+        groupRotations: [],
+    },
 };
 
 /**
@@ -1418,6 +1465,209 @@ export function tweenKeysForExport(spec) {
 }
 
 /**
+ * Builds the Motion mirror/hoist fixture document JSFL: a constant -1 flip, a 1 -> -1 crossing that
+ * samples no exact zero, and a MovieClip hoisted below a Graphic whose placement carries a Motion span.
+ * @param pathURI Exact disposable document URI.
+ * @param stage Stage dimensions and frame rate.
+ * @returns JSFL source that creates the fixture and returns its readback rows.
+ */
+function buildMotionEdgesFixtureCode(pathURI, stage) {
+    return `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Motion edge smoke document");
+        /**
+         * Tells whether the library already holds an item.
+         * @param name Library item name.
+         * @returns True when the item exists.
+         */
+        function hasLibraryItem(name) {
+            var items = doc.library.items || [];
+            for (var scanIndex = 0; scanIndex < items.length; scanIndex++) {
+                if (items[scanIndex] && String(items[scanIndex].name) === String(name)) return true;
+            }
+            return false;
+        }
+        doc.backgroundColor = "#FFFFFF"; doc.width = ${stage.width}; doc.height = ${stage.height}; doc.frameRate = ${stage.frameRate};
+        var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
+        if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null, rows = [];
+        fill.style = "solid"; fill.color = "#000000"; stroke.style = "noStroke";
+        try {
+            doc.setCustomFill(fill); doc.setCustomStroke(stroke);
+            /**
+             * Creates a Library item when it is missing.
+             * @param type Item type.
+             * @param name Item name.
+             * @returns Nothing.
+             */
+            function newItem(type, name) {
+                if (!hasLibraryItem(name) && !doc.library.addNewItem(type, name)) throw new Error("Could not create " + name);
+            }
+            /**
+             * Draws one filled, unstroked rectangle on the active timeline.
+             * @param left Left edge.
+             * @param top Top edge.
+             * @param right Right edge.
+             * @param bottom Bottom edge.
+             * @returns Nothing.
+             */
+            function drawRect(left, top, right, bottom) {
+                doc.addNewRectangle({left: left, top: top, right: right, bottom: bottom}, 0, false, true);
+            }
+            /**
+             * Replaces one Motion property's keyframes with a linear two-key segment.
+             * @param source Motion object XML.
+             * @param id Property id.
+             * @param startAnchor Start anchor.
+             * @param endAnchor End anchor.
+             * @param spanStart First span frame.
+             * @param spanEnd Last span frame.
+             * @returns Updated XML.
+             */
+            function putChannel(source, id, startAnchor, endAnchor, spanStart, spanEnd) {
+                var expression = new RegExp('(<Property[^>]*id="' + id + '"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+                var match = expression.exec(source);
+                if (!match) throw new Error("Motion property missing: " + id);
+                var timeScale = Number((source.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
+                var dt = (spanEnd - spanStart) * (timeScale / (doc.frameRate || 24)), delta = endAnchor - startAnchor;
+                var kf0 = '<Keyframe anchor="0,' + startAnchor + '" next="' + dt * 0.25 + "," + (startAnchor + delta * 0.25) + '" previous="0,' + startAnchor + '" roving="0" timevalue="0"/>';
+                var kf1 = '<Keyframe anchor="0,' + endAnchor + '" next="0,' + endAnchor + '" previous="' + -dt * 0.25 + "," + (startAnchor + delta * 0.75) + '" roving="0" timevalue="' + dt + '"/>';
+                return source.slice(0, match.index) + match[1] + kf0 + kf1 + match[3] + source.slice(match.index + match[0].length);
+            }
+            /**
+             * Writes channels into one Motion span; the span frame must be selected to read its XML.
+             * @param targetTimeline Timeline holding the span.
+             * @param layerIndex Zero-based layer.
+             * @param channels Map of Motion property id to [startAnchor, endAnchor].
+             * @param spanStart First span frame.
+             * @param spanEnd Last span frame.
+             * @returns Nothing.
+             */
+            function authorMotion(targetTimeline, layerIndex, channels, spanStart, spanEnd) {
+                targetTimeline.currentLayer = layerIndex;
+                targetTimeline.currentFrame = spanStart;
+                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+                var spanFrame = targetTimeline.layers[layerIndex].frames[spanStart];
+                if (!spanFrame || spanFrame.tweenType !== "motion object") throw new Error("Layer " + layerIndex + " has no Motion span at frame " + spanStart);
+                var xml = String(spanFrame.getMotionObjectXML());
+                for (var id in channels) xml = putChannel(xml, id, channels[id][0], channels[id][1], spanStart, spanEnd);
+                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+                spanFrame.setMotionObjectXML(xml);
+            }
+
+            // The pair is wide so the crossing's thinnest frames keep enough ink for the scale check.
+            newItem("graphic", "motion_bar"); doc.library.editItem("motion_bar"); drawRect(0, 0, 80, 16); doc.exitEditMode();
+            newItem("graphic", "motion_block"); doc.library.editItem("motion_block"); drawRect(0, 0, 40, 40); doc.exitEditMode();
+            newItem("graphic", "motion_pair");
+            doc.library.editItem("motion_pair");
+            var pairTimeline = doc.getTimeline();
+            doc.library.addItemToDocument({x: 40, y: 8}, "motion_bar");
+            pairTimeline.addNewLayer("Block", "normal", true);
+            pairTimeline.currentLayer = 1;
+            pairTimeline.currentFrame = 0;
+            doc.library.addItemToDocument({x: 100, y: 20}, "motion_block");
+            doc.exitEditMode();
+
+            // Three identical inner frames: Animate's authoring preview holds a nested clip's inner frame.
+            newItem("movie clip", "motion_clip");
+            doc.library.editItem("motion_clip");
+            var clipTimeline = doc.getTimeline();
+            drawRect(0, 0, 20, 20);
+            clipTimeline.insertBlankKeyframe(1); clipTimeline.currentFrame = 1; drawRect(0, 0, 20, 20);
+            clipTimeline.insertBlankKeyframe(2); clipTimeline.currentFrame = 2; drawRect(0, 0, 20, 20);
+            clipTimeline.currentFrame = 0;
+            doc.exitEditMode();
+
+            // Host Graphic: the clip's placement carries the Motion span that the export hoists.
+            newItem("graphic", "motion_host");
+            doc.library.editItem("motion_host");
+            var hostTimeline = doc.getTimeline();
+            hostTimeline.currentLayer = 0;
+            hostTimeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 25, y: 15}, "motion_clip")) throw new Error("Could not place the Motion clip");
+            hostTimeline.layers[0].name = "HoistInner";
+            var hostStart = hostTimeline.layers[0].frames[0].elements[0];
+            hostTimeline.insertKeyframe(10);
+            hostTimeline.createMotionObject(0, 11);
+            hostTimeline.currentFrame = 10;
+            hostTimeline.layers[0].frames[10].elements[0].x = Number(hostStart.x) + 150;
+            authorMotion(hostTimeline, 0, {Motion_X: [0, 150]}, 0, 10);
+            var hostSpan = hostTimeline.layers[0].frames[0], hostMiddle = hostTimeline.layers[0].frames[5];
+            if (hostSpan.tweenType !== "motion object" || Number(hostSpan.duration) !== 10 ||
+                hostMiddle.tweenType !== "motion object" || Number(hostMiddle.startFrame) !== 0 ||
+                hostMiddle.elements[0].libraryItem.name !== "motion_clip") {
+                throw new Error("Hoist Motion span readback differs");
+            }
+            var hoistRow = ["tween", "smoke_motion_hoist", hostSpan.tweenType, hostSpan.duration, hostMiddle.tweenType,
+                hostMiddle.startFrame, "", "", hostTimeline.layers[0].frames[10].tweenType, hostSpan.motionTweenRotate,
+                hostSpan.motionTweenRotateTimes, ""].join("\\t");
+            doc.exitEditMode();
+            timeline = doc.getTimeline();
+
+            // Constant -1 flip: the whole span is mirrored and follows Motion_X.
+            timeline.layers[0].name = "smoke_motion_flip";
+            timeline.currentLayer = 0;
+            timeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 60, y: 40}, "motion_pair")) throw new Error("Could not place the flip target");
+            var flipStart = timeline.layers[0].frames[0].elements[0];
+            flipStart.scaleX = -1;
+            timeline.insertKeyframe(10);
+            timeline.createMotionObject(0, 11);
+            timeline.currentFrame = 10;
+            timeline.layers[0].frames[10].elements[0].scaleX = -1;
+            timeline.layers[0].frames[10].elements[0].x = Number(flipStart.x) + 100;
+            authorMotion(timeline, 0, {Motion_X: [0, 100], Scale_X: [-100, -100]}, 0, 10);
+            var flipSpan = timeline.layers[0].frames[0], flipMiddle = timeline.layers[0].frames[5];
+            if (flipSpan.tweenType !== "motion object" || Number(flipSpan.duration) !== 10) throw new Error("Flip Motion span readback differs");
+            rows.push(["tween", "smoke_motion_flip", flipSpan.tweenType, flipSpan.duration, flipMiddle.tweenType,
+                flipMiddle.startFrame, flipMiddle.elements[0].rotation, flipMiddle.elements[0].scaleX,
+                timeline.layers[0].frames[10].tweenType, flipSpan.motionTweenRotate, flipSpan.motionTweenRotateTimes, ""].join("\\t"));
+
+            // 1 -> -1 crossing over frames 1..10: the zero falls between the frame 5 and 6 samples.
+            timeline.addNewLayer("smoke_motion_cross", "normal", true);
+            var crossLayer = timeline.currentLayer;
+            timeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 60, y: 110}, "motion_pair")) throw new Error("Could not place the crossing target");
+            var crossStart = timeline.layers[crossLayer].frames[0].elements[0];
+            timeline.insertKeyframe(1);
+            timeline.insertKeyframe(10);
+            timeline.createMotionObject(1, 11);
+            timeline.currentFrame = 10;
+            timeline.layers[crossLayer].frames[10].elements[0].scaleX = -1;
+            timeline.layers[crossLayer].frames[10].elements[0].x = Number(crossStart.x) + 100;
+            authorMotion(timeline, crossLayer, {Motion_X: [0, 100], Scale_X: [100, -100]}, 1, 10);
+            var crossSpan = timeline.layers[crossLayer].frames[1], crossMiddle = timeline.layers[crossLayer].frames[5];
+            if (crossSpan.tweenType !== "motion object" || Number(crossSpan.duration) !== 9 ||
+                crossMiddle.tweenType !== "motion object" || Number(crossMiddle.startFrame) !== 1) {
+                throw new Error("Crossing Motion span readback differs");
+            }
+            rows.push(["tween", "smoke_motion_cross", crossSpan.tweenType, crossSpan.duration, crossMiddle.tweenType,
+                crossMiddle.startFrame, crossMiddle.elements[0].rotation, crossMiddle.elements[0].scaleX,
+                timeline.layers[crossLayer].frames[10].tweenType, crossSpan.motionTweenRotate, crossSpan.motionTweenRotateTimes, ""].join("\\t"));
+
+            // The Host Graphic is static on stage; its inner Motion span drives the hoisted clip row.
+            timeline.addNewLayer("smoke_motion_hoist", "normal", true);
+            timeline.currentFrame = 0;
+            // The Host is placed by its animated bounds, so x 120 keeps the clip on-canvas at frame 0.
+            if (!doc.library.addItemToDocument({x: 120, y: 200}, "motion_host")) throw new Error("Could not place the hoist target");
+            timeline.insertFrames(10, false, 0);
+            rows.push(hoistRow);
+
+            timeline.currentFrame = 0;
+            timeline.currentLayer = 0;
+        } catch (error) { operationError = String(error); }
+        finally {
+            try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); }
+            catch (error) { restoreError = String(error); }
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        fl.setActiveWindow(doc);
+        return rows.join("\\n");
+    })()`;
+}
+
+/**
  * Builds the tween fixture document JSFL: classic tween layers, plus the Shape and Motion spans
  * when the fixture asks for them.
  * @param pathURI Exact disposable document URI.
@@ -1426,6 +1676,9 @@ export function tweenKeysForExport(spec) {
  * @returns JSFL source that creates the fixture and returns the readback rows.
  */
 export function buildTweenFixtureCode(pathURI, stage, fixture) {
+    if (fixture.motionEdges) {
+        return buildMotionEdgesFixtureCode(pathURI, stage);
+    }
     const [baseLayer, ...extraLayers] = fixture.specs.map(({ layer }) => layer);
     const specs = fixture.specs.map((spec) => ({ ...spec, keys: tweenKeysForExport(spec) }));
     // Only the items a spec names are created, so a plain fixture still builds one symbol. `layers`

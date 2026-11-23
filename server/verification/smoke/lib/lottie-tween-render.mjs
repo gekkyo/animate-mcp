@@ -166,6 +166,17 @@ export function assertTweenComparison(records, regions, clippedRotation) {
             assert.equal(lottie.area, 0, `color-effect frame omits ${layer} from Lottie`);
             continue;
         }
+        if (region.sliverFrames?.includes(frame)) {
+            // A near-zero scale frame renders as a sub-pixel sliver in both renders, so centroid and
+            // scale follow anti-aliasing; assert presence and area agreement only.
+            assert.ok(animate.area > 0 && lottie.area > 0, `frame ${frame} renders a sliver in both`);
+            const areaRatio = lottie.area / animate.area;
+            assert.ok(
+                Math.abs(areaRatio - 1) <= 0.1,
+                `${layer} frame ${frame} sliver area differs by ${(areaRatio - 1).toFixed(3)}`,
+            );
+            continue;
+        }
         assert.ok(lottie.area > 100, `Lottie frame ${frame} shows ${layer}`);
         assert.ok(
             Math.hypot(record.dx, record.dy) <= TWEEN_POSITION_TOLERANCE,
@@ -296,18 +307,21 @@ export function assertTweenReadback(tweenReadback, fixture) {
  * @param tweenExport Export result with frameCount and diagnostics.
  * @param tweenExport.frameCount Exported frame count.
  * @param tweenExport.diagnostics Per-frame diagnostics.
- * @param regions Layer bands with their diagnostic reasons, details, or explicit per-frame lists.
+ * @param regions Layer bands with their diagnostic reasons, details, or explicit per-frame lists;
+ *   `diagnosticLayer` names the inner layer a definition-scoped Motion span reports instead.
  * @returns Nothing.
  */
 export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
     assert.equal(frameCount, TWEEN_FRAME_COUNT);
     const expected = regions
         .filter(({ reason }) => reason !== "bezier" && reason !== "group")
-        .flatMap(({ layer, reason, detail, diagnosticFrames, expectedDiagnostics }) => {
+        .flatMap(({ layer, diagnosticLayer, reason, detail, diagnosticFrames, expectedDiagnostics }) => {
+            // A Motion span inside a definition reports its own inner layer name, not the stage layer.
+            const reportLayer = diagnosticLayer ?? layer;
             if (expectedDiagnostics) {
                 // An explicit list lets one layer mix reasons (hold detail plus color-effect).
                 return expectedDiagnostics.map((entry) => ({
-                    layer,
+                    layer: reportLayer,
                     frame: entry.frame + 1,
                     kind: entry.kind ?? "tween-baked",
                     reason: entry.reason,
@@ -317,7 +331,7 @@ export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
             if (diagnosticFrames) {
                 // A multi/partial-span layer bakes only its span frames, not the held gap frames.
                 return diagnosticFrames.map((index) => ({
-                    layer,
+                    layer: reportLayer,
                     frame: index + 1,
                     kind: "tween-baked",
                     reason,
@@ -328,7 +342,13 @@ export function assertTweenDiagnostics({ frameCount, diagnostics }, regions) {
             const allFrames = reason === "motion-not-supported" || reason === "motion";
             const count = allFrames ? TWEEN_FRAME_COUNT : TWEEN_FRAME_COUNT - 1;
             const kind = reason === "motion-not-supported" ? "tween" : "tween-baked";
-            return Array.from({ length: count }, (_, index) => ({ layer, frame: index + 1, kind, reason, detail }));
+            return Array.from({ length: count }, (_, index) => ({
+                layer: reportLayer,
+                frame: index + 1,
+                kind,
+                reason,
+                detail,
+            }));
         });
     /**
      * Matches one recorded reason against a region's reason plus its detail.

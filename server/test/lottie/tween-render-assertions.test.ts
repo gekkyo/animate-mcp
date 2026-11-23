@@ -224,6 +224,29 @@ test("clipped band skips the rotation guard while the ink touches the band edge"
     );
 });
 
+test("a sliver frame asserts presence and area agreement instead of scale", () => {
+    const sliver = region({ sliverFrames: [0], checkRotation: false, minRotationChecks: 0 });
+    const animate = ink({ area: 300 });
+    const lottie = ink({ area: 290 });
+    // The thin frame's area-derived scale is 1.7 % off, past the normal 1 % guard.
+    assertTweenComparison([buildTweenRecord(0, sliver, animate, lottie)], [sliver], false);
+    // A sliver whose area differs by more than 10 % still fails.
+    assert.throws(
+        () => assertTweenComparison([buildTweenRecord(0, sliver, animate, ink({ area: 200 }))], [sliver], false),
+        /sliver area differs/,
+    );
+    // Without the option the same frame fails the scale guard, so the relaxation is needed by its region.
+    assert.throws(
+        () =>
+            assertTweenComparison(
+                [buildTweenRecord(0, region({ checkRotation: false, minRotationChecks: 0 }), animate, lottie)],
+                [region({ checkRotation: false, minRotationChecks: 0 })],
+                false,
+            ),
+        /scale differs/,
+    );
+});
+
 test("rotation checked on fewer frames than minRotationChecks fails", () => {
     const clipped = region();
     const records = [buildTweenRecord(0, clipped, ink({ topRow: 100 }), ink())];
@@ -718,10 +741,11 @@ type OverlaySpec = { overlayOnly?: boolean; overlayOf?: string; overlayInFront?:
 test("every fixture keeps its authored poses on-stage and its readback expectations in its own span", () => {
     for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         // One region per recorded readback row: specs minus `noReadback` and overlay-only layers,
-        // plus the Shape and two Motion rows.
-        const readbackRows =
-            fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
-            (fixture.includeShapeMotion ? 3 : 0);
+        // plus the Shape and two Motion rows; the Motion edge builder writes one row per region.
+        const readbackRows = fixture.motionEdges
+            ? fixture.regions.length
+            : fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
+              (fixture.includeShapeMotion ? 3 : 0);
         assert.equal(fixture.regions.length, readbackRows, `${name} states one region per readback row`);
         for (const spec of fixture.specs) {
             if ((spec as OverlaySpec).overlayOnly) {
