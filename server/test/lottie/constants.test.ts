@@ -35,15 +35,15 @@ test("Lottie frame limit matches across the tool, protocol parser and JSFL guard
 });
 
 test("group transform tolerances match across conversion, JSFL grouping and tween assertions", async () => {
-    const [convert, smoke] = await Promise.all([
-        read("server/src/tools/lottie/convert.ts"),
-        read("server/verification/smoke/lib/lottie-tween-render.mjs"),
+    const [model, smoke] = await Promise.all([
+        read("server/src/tools/lottie/model.ts"),
+        read("server/verification/smoke/lib/lottie/tween/assertions.mjs"),
     ]);
     const jsfl = bundle("lottie/export-lottie");
     const conversion = {
-        position: numericConstant(convert, "TWEEN_POSITION_TOLERANCE"),
-        scale: numericConstant(convert, "TWEEN_SCALE_TOLERANCE"),
-        rotation: numericConstant(convert, "TWEEN_ROTATION_TOLERANCE"),
+        position: numericConstant(model, "TWEEN_POSITION_TOLERANCE"),
+        scale: numericConstant(model, "TWEEN_SCALE_TOLERANCE"),
+        rotation: numericConstant(model, "TWEEN_ROTATION_TOLERANCE"),
     };
     // Ticket tolerance: position 0.5 px, scale and opacity 1 %, rotation 1 degree.
     assert.deepEqual(conversion, { position: 0.5, scale: 0.01, rotation: 1 });

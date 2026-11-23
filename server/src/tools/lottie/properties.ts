@@ -1,0 +1,482 @@
+/**
+ * Builds Lottie properties (path, fill, stroke, opacity and transform keys) from wire records.
+ * The functions are pure: they read `protocol` types and return `model` structures, never a `convert` layer.
+ */
+
+import {
+    type LottieAnimatedTransform,
+    type LottieKey,
+    type LottieOpacity,
+    type LottiePath,
+    TWEEN_POSITION_TOLERANCE,
+    TWEEN_ROTATION_TOLERANCE,
+    TWEEN_SCALE_TOLERANCE,
+} from "./model.js";
+import type {
+    EaseSpan,
+    ExportFrame,
+    ExportShape,
+    GroupSpan,
+    InstanceMatrix,
+    LayerOpacity,
+    LayerOpacityCurve,
+    MotionTransformCurve,
+} from "./protocol.js";
+
+/**
+ * Checks that exported vertices and tangents follow the same curve without a style or topology change.
+ * @param frames Shapes in the candidate slot for the whole export.
+ * @param span Candidate easing span.
+ * @returns True when the per-frame output can be represented by the endpoints.
+ */
+export function fitsEase(frames: readonly (ExportShape | undefined)[], span: EaseSpan): boolean {
+    const { start, end, ease } = span;
+    const first = frames[start];
+    const last = frames[end];
+    if (!first || !last) {
+        return false;
+    }
+    for (let frame = start; frame <= end; frame++) {
+        const shape = frames[frame];
+        if (
+            !shape ||
+            shape.layer !== first.layer ||
+            shape.closed !== first.closed ||
+            shape.stroke ||
+            shape.alpha !== first.alpha ||
+            String(shape.color) !== String(first.color)
+        ) {
+            return false;
+        }
+        const t = (frame - start) / (end - start);
+        const p = t + (ease / 100) * t * (1 - t);
+        for (const field of ["vertices", "inTangents", "outTangents"] as const) {
+            const from = first[field],
+                to = last[field];
+            // Ticket tolerance: position 0.5 px, scale 1 %.
+            if (
+                shape[field].length !== from.length ||
+                to.length !== from.length ||
+                shape[field].some(
+                    ([x, y], n) =>
+                        Math.hypot(
+                            x - (from[n][0] + p * (to[n][0] - from[n][0])),
+                            y - (from[n][1] + p * (to[n][1] - from[n][1])),
+                        ) > TWEEN_POSITION_TOLERANCE,
+                )
+            ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * Returns the outgoing Bézier control point for a numeric Classic ease.
+ * @param ease Numeric ease from -100 to 100.
+ * @returns Lottie outgoing control point.
+ */
+export const easeOut = (ease: number) => ({ x: 1 / 3, y: (1 + ease / 100) / 3 });
+
+/**
+ * Returns the incoming Bézier control point for a numeric Classic ease.
+ * @param ease Numeric ease from -100 to 100.
+ * @returns Lottie incoming control point.
+ */
+export const easeIn = (ease: number) => ({ x: 2 / 3, y: (2 + ease / 100) / 3 });
+
+/**
+ * Builds held keyframes plus the terminal key at the exclusive end frame.
+ * @param frames Frame values.
+ * @param pick Serialized value for one frame.
+ * @param fallback Terminal value when the final frame is absent.
+ * @returns Hold keyframes.
+ */
+export function holdKeys<T>(
+    frames: readonly (T | undefined)[],
+    pick: (frame: T | undefined, index: number) => number[],
+    fallback: number[],
+): { t: number; s: number[]; h?: number }[] {
+    const keys: { t: number; s: number[]; h?: number }[] = frames.map((frame, index) => ({
+        t: index,
+        s: pick(frame, index),
+        h: 1,
+    }));
+    const lastFrame = frames.at(-1);
+    keys.push({ t: frames.length, s: lastFrame === undefined ? fallback : pick(lastFrame, frames.length - 1) });
+    return keys;
+}
+
+/**
+ * Pads a path to a consistent vertex count without changing its rendered contour.
+ * @param frame Extracted shape for one keyframe.
+ * @param vertexCount Required path vertex count.
+ * @returns Lottie shape path with padded vertices and tangents.
+ */
+export function pathShape(frame: ExportShape, vertexCount: number): LottiePath {
+    const vertices = frame.vertices.map((vertex) => [...vertex] as [number, number]);
+    const inTangents = frame.inTangents.map((tangent) => [...tangent] as [number, number]);
+    const outTangents = frame.outTangents.map((tangent) => [...tangent] as [number, number]);
+    const lastVertex = vertices.at(-1);
+    const lastOutTangent = outTangents.at(-1);
+    if (!lastVertex || !lastOutTangent) {
+        throw new Error("Cannot pad an empty Lottie path.");
+    }
+    while (vertices.length < vertexCount) {
+        outTangents[outTangents.length - 1] = [0, 0];
+        vertices.push([...lastVertex]);
+        inTangents.push([0, 0]);
+        outTangents.push(vertices.length === vertexCount ? [...lastOutTangent] : [0, 0]);
+    }
+    return { c: frame.closed, v: vertices, i: inTangents, o: outTangents };
+}
+
+/**
+ * Builds one layer's opacity property from its flattened alpha rows and Motion alpha curves.
+ * An `O` row exists only while the layer's alpha is below 100, so a frame that has a shape row
+ * (`S`) but no `O` row is fully opaque; frames without a shape row (inside a compact ease or a
+ * group span) keep the previous value. A curve replaces the hold keys inside its span and leaves
+ * the sparse values outside it alone.
+ * @param rows Alpha rows of the whole scope.
+ * @param curves Motion alpha curves of the whole scope.
+ * @param slot Sibling slot the layer occupies.
+ * @param frames Scope frames, used to tell shape frames from compact/group span frames.
+ * @param frameCount Scope frame count.
+ * @returns Static opacity, hold keys, or curve keys.
+ */
+export function opacityProperty(
+    rows: LayerOpacity[],
+    curves: LayerOpacityCurve[],
+    slot: number,
+    frames: ExportFrame[],
+    frameCount: number,
+): LottieOpacity {
+    const byFrame = new Map(rows.filter((row) => row.slot === slot).map((row) => [row.frame, row.alpha]));
+    const slotCurves = curves.filter((entry) => entry.slot === slot).sort((a, b) => a.start - b.start);
+    const keys: OpacityKey[] = [];
+    let terminal = 100;
+    let frame = 0;
+    let curveIndex = 0;
+    while (frame < frameCount) {
+        const curve = slotCurves[curveIndex];
+        if (curve && frame === curve.start) {
+            appendCurveKeys(keys, curve);
+            terminal = curve.keys[curve.keys.length - 1].value;
+            frame = curve.end + 1;
+            curveIndex++;
+            continue;
+        }
+        const row = byFrame.get(frame);
+        const hasShape = Object.keys(frames[frame] ?? {}).some((key) => key.startsWith(`${slot}:`));
+        let value = terminal;
+        if (row !== undefined) {
+            value = row;
+        } else if (hasShape) {
+            value = 100;
+        }
+        if (frame === 0 || value !== terminal) {
+            if (keys.length > 0) {
+                keys[keys.length - 1].h = 1;
+            }
+            keys.push({ t: frame, s: [value], h: 1 });
+        }
+        terminal = value;
+        frame++;
+    }
+    if (slotCurves.length === 0 && keys.length === 1) {
+        return { a: 0, k: keys[0].s[0] };
+    }
+    return { a: 1, k: keys };
+}
+
+/** One animated layer-opacity key. */
+type OpacityKey = {
+    t: number;
+    s: number[];
+    e?: number[];
+    h?: number;
+    o?: { x: number; y: number };
+    i?: { x: number; y: number };
+};
+
+/**
+ * Appends one Motion alpha curve's keys, holding from the previous key into the span start.
+ * @param keys Key list being built, in frame order.
+ * @param curve Motion alpha curve of the slot.
+ */
+function appendCurveKeys(keys: OpacityKey[], curve: LayerOpacityCurve): void {
+    if (keys.length > 0) {
+        keys[keys.length - 1].h = 1;
+    }
+    for (const [index, key] of curve.keys.entries()) {
+        const next = curve.keys[index + 1];
+        if (!next) {
+            keys.push({ t: key.frame, s: [key.value] });
+            break;
+        }
+        const delta = next.value - key.value;
+        if (Math.abs(delta) < 1e-9) {
+            keys.push({ t: key.frame, s: [key.value], h: 1 });
+            continue;
+        }
+        const duration = next.frame - key.frame;
+        keys.push({
+            t: key.frame,
+            s: [key.value],
+            e: [next.value],
+            o: { x: key.nextDelta / duration, y: (key.nextValue - key.value) / delta },
+            i: { x: 1 + next.previousDelta / duration, y: (next.previousValue - key.value) / delta },
+        });
+    }
+}
+
+/**
+ * Decomposes an instance matrix into Lottie layer transform properties, refusing shear.
+ * @param matrix Animate element matrix (a, b, c, d, tx, ty).
+ * @param offsetX Symbol viewport offset that the referenced asset applies to its content.
+ * @param offsetY Symbol viewport offset that the referenced asset applies to its content.
+ * @param alpha Instance layer opacity (0-100).
+ * @returns Static layer transform properties.
+ */
+export function instanceTransform(matrix: InstanceMatrix, offsetX: number, offsetY: number, alpha: number) {
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    if (!(scaleX > 0) || !Number.isFinite(determinant)) {
+        throw new Error("Animate returned a degenerate Lottie symbol matrix.");
+    }
+    // A layer transform has no shear channel; the JSFL only references similarity matrices.
+    const scaleY = determinant / scaleX;
+    const radians = Math.atan2(matrix.b, matrix.a);
+    // The shear measure is the correlation of the two axis vectors, relative to their lengths;
+    // 1e-4 matches the JSFL's groupTransform bound. Animate's ~4-decimal matrix rounding gives
+    // ~4e-5 for a rotated scale-1.3 instance, while a real 1-degree shear is ~0.017.
+    if (Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 1e-4 * scaleX * Math.abs(scaleY)) {
+        throw new Error("Animate returned a sheared Lottie symbol matrix.");
+    }
+    return {
+        o: { a: 0 as const, k: alpha },
+        r: { a: 0 as const, k: (radians * 180) / Math.PI },
+        p: { a: 0 as const, k: [matrix.tx, matrix.ty, 0] },
+        // The asset content is shifted by its viewport offset, so the anchor takes the same shift.
+        a: { a: 0 as const, k: [offsetX, offsetY, 0] },
+        s: { a: 0 as const, k: [scaleX * 100, scaleY * 100, 100] },
+    };
+}
+
+/**
+ * Builds the animated group transform shared by aligned G spans of one slot.
+ * @param groupSpans Group spans of one slot, in frame order.
+ * @param label Slot description used in errors.
+ * @returns Animated Lottie transform for the slot.
+ */
+export function groupedTransform(groupSpans: GroupSpan[], label: string): LottieAnimatedTransform {
+    // One group carries one pivot; the JSFL writes the same layer-wide fit to every span.
+    const anchor = groupSpans[0].anchor;
+    for (const span of groupSpans) {
+        // shortcut: pivot equality within 1e-6 px covers the G row's decimal round-trip;
+        // upgrade if the protocol ever rounds these numbers further.
+        if (Math.abs(span.anchor.x - anchor.x) > 1e-6 || Math.abs(span.anchor.y - anchor.y) > 1e-6) {
+            throw new Error(`Animate returned group spans with different pivots for Lottie slot ${label}.`);
+        }
+    }
+    /**
+     * Returns the allowed scale difference for one endpoint scale.
+     * @param value Scale ratio at the shared frame.
+     * @returns Absolute tolerance, matching the JSFL's 1% of at least 1.
+     */
+    const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
+    // A degenerate G row (start === end) is an explicit hold key: it carries one pose and no
+    // segment. It must not sit inside another span or duplicate another hold.
+    const holds = groupSpans.filter((span) => span.start === span.end);
+    for (const hold of holds) {
+        const { startTransform: start, endTransform: end } = hold;
+        // The JSFL writes one pose into both endpoint fields, so a valid row is exactly equal; a
+        // tolerance would let a malformed row pick one of two different poses silently.
+        const samePose =
+            start.x === end.x &&
+            start.y === end.y &&
+            start.scaleX === end.scaleX &&
+            start.scaleY === end.scaleY &&
+            start.rotation === end.rotation;
+        if (!samePose) {
+            throw new Error(`Animate returned a hold span with different endpoint poses for Lottie slot ${label}.`);
+        }
+        if (
+            groupSpans.some(
+                (span) =>
+                    span !== hold && span.start !== span.end && span.start <= hold.start && hold.start <= span.end,
+            )
+        ) {
+            throw new Error(`Animate returned a hold span inside a tween span for Lottie slot ${label}.`);
+        }
+        if (holds.filter((other) => other.start === hold.start).length > 1) {
+            throw new Error(`Animate returned duplicate hold spans for Lottie slot ${label}.`);
+        }
+    }
+    // Unwrap once per span in frame order: each span continues the previous span's rotation
+    // rather than jumping to the same pose 360 degrees away. An exact half-turn join has two
+    // equally short representatives; both map to the same value here, and a whole turn shift
+    // renders the same angles, so the choice cannot add a turn.
+    const rotationBounds: { from: number[]; to: number[] }[] = [];
+    let previousRotation: number | undefined;
+    for (const span of groupSpans) {
+        const total = span.endTransform.rotation - span.startTransform.rotation;
+        const start =
+            previousRotation === undefined
+                ? span.startTransform.rotation
+                : span.startTransform.rotation +
+                  360 * Math.round((previousRotation - span.startTransform.rotation) / 360);
+        previousRotation = start + total;
+        rotationBounds.push({ from: [start], to: [start + total] });
+    }
+    for (let index = 1; index < groupSpans.length; index++) {
+        const previous = groupSpans[index - 1];
+        const next = groupSpans[index];
+        // A hold cannot share a span endpoint or another hold's frame (validated above), so only
+        // two real spans can meet at a shared key here.
+        if (previous.end !== next.start) {
+            continue;
+        }
+        // Adjacent spans share one keyframe, so the layer has exactly one pose there. Collapse
+        // the endpoint key only when both source poses agree within the group tolerances;
+        // otherwise one transform cannot represent both and the row set is inconsistent.
+        // The JSFL normally rejects this with group=adjacent; this check guards malformed
+        // or stale rows.
+        const rotationEnd = rotationBounds[index - 1].to[0];
+        const rotationStart = rotationBounds[index].from[0];
+        const agrees =
+            Math.abs(previous.endTransform.x - next.startTransform.x) <= TWEEN_POSITION_TOLERANCE &&
+            Math.abs(previous.endTransform.y - next.startTransform.y) <= TWEEN_POSITION_TOLERANCE &&
+            Math.abs(previous.endTransform.scaleX - next.startTransform.scaleX) <=
+                scaleTolerance(next.startTransform.scaleX) &&
+            Math.abs(previous.endTransform.scaleY - next.startTransform.scaleY) <=
+                scaleTolerance(next.startTransform.scaleY) &&
+            Math.abs(rotationEnd - rotationStart) <= TWEEN_ROTATION_TOLERANCE;
+        if (!agrees) {
+            throw new Error(
+                `Animate returned group spans that disagree at shared frame ${next.start} of Lottie slot ${label}.`,
+            );
+        }
+    }
+    /**
+     * Builds one transform property's keys across every G span of the slot.
+     * Adjacent spans share their endpoint key; a gap holds the previous pose until the next
+     * span's key, and an explicit hold key replaces that default where the hold run's pose differs.
+     * @param channel Endpoint values of one transform channel, by span and span index.
+     * @returns Lottie keyframes.
+     */
+    const transformKeys = (channel: (span: GroupSpan, index: number) => { from: number[]; to: number[] }) => {
+        const keys: LottieKey<number[]>[] = [];
+        for (const [index, span] of groupSpans.entries()) {
+            const { from, to } = channel(span, index);
+            const previous = keys.at(-1);
+            if (span.start === span.end) {
+                // The hold key carries only a value; the segment before it holds until this frame.
+                // Holds cannot duplicate a frame (validated above), so a previous key at the same
+                // time would already have been rejected.
+                if (previous) {
+                    previous.h = 1;
+                }
+                keys.push({ t: span.start, s: from });
+                continue;
+            }
+            if (previous && previous.e === undefined) {
+                if (previous.t === span.start) {
+                    // Both spans key the same frame, so the layer has one pose there. The
+                    // adjacency check accepted this span's start pose as its value.
+                    previous.s = from;
+                    previous.e = to;
+                    previous.o = easeOut(span.ease);
+                    previous.i = easeIn(span.ease);
+                    keys.push({ t: span.end, s: to });
+                    continue;
+                }
+                // A held gap needs an explicit hold key: lottie-web takes a segment's end value
+                // from the next keyframe's `s` (its `e` is only a fallback), so only `h` holds.
+                previous.h = 1;
+            }
+            keys.push({ t: span.start, s: from, e: to, o: easeOut(span.ease), i: easeIn(span.ease) });
+            keys.push({ t: span.end, s: to });
+        }
+        const first = keys[0];
+        if (first && first.t > 0) {
+            // The JSFL verified the lead hold; an explicit key avoids relying on pre-first-key hold.
+            keys.unshift({ t: 0, s: first.s, e: first.s, o: easeOut(0), i: easeIn(0) });
+        }
+        return keys;
+    };
+    return {
+        ty: "tr" as const,
+        p: {
+            a: 1,
+            k: transformKeys((span) => ({
+                from: [span.startTransform.x, span.startTransform.y],
+                to: [span.endTransform.x, span.endTransform.y],
+            })),
+        },
+        a: { a: 0, k: [anchor.x, anchor.y] },
+        s: {
+            a: 1,
+            k: transformKeys((span) => ({
+                from: [span.startTransform.scaleX * 100, span.startTransform.scaleY * 100],
+                to: [span.endTransform.scaleX * 100, span.endTransform.scaleY * 100],
+            })),
+        },
+        r: { a: 1, k: transformKeys((_span, index) => rotationBounds[index]) },
+        o: { a: 0, k: 100 },
+        sk: { a: 0, k: 0 },
+        sa: { a: 0, k: 0 },
+        nm: "Transform",
+    };
+}
+
+/**
+ * Builds one Motion transform property's Lottie keys.
+ * The JSFL writes either curve keys with handles or per-frame hold keys.
+ * @param curve Position, rotation or scale curve.
+ * @returns Lottie keyframes.
+ */
+export function motionTransformProperty(curve: MotionTransformCurve): LottieKey<number[]>[] {
+    /**
+     * Shapes one key's value array for its property.
+     * @param x X ordinate (the only ordinate for rotation).
+     * @param y Y ordinate.
+     * @returns Lottie value array.
+     */
+    const values = (x: number, y: number) => {
+        if (curve.property === "r") {
+            return [x];
+        }
+        return curve.property === "p" ? [x, y, 0] : [x, y, 100];
+    };
+    return curve.keys.map((key, index) => {
+        if (key.hold) {
+            return { t: key.frame, s: values(key.x, key.y), h: 1 };
+        }
+        const next = curve.keys[index + 1];
+        if (!next) {
+            return { t: key.frame, s: values(key.x, key.y) };
+        }
+        const duration = next.frame - key.frame;
+        const deltaX = next.x - key.x;
+        const deltaY = curve.property === "r" ? 0 : next.y - key.y;
+        const flatX = Math.abs(deltaX) < 1e-9;
+        const flatY = Math.abs(deltaY) < 1e-9;
+        // A zero-delta segment holds; a flat dimension borrows the moving one's easing.
+        if (curve.property === "r" ? flatX : flatX && flatY) {
+            return { t: key.frame, s: values(key.x, key.y), h: 1 };
+        }
+        const delta = flatX ? deltaY : deltaX;
+        const nextHandle = flatX ? key.nextY : key.nextX;
+        const previousHandle = flatX ? next.previousY : next.previousX;
+        const value = flatX ? key.y : key.x;
+        return {
+            t: key.frame,
+            s: values(key.x, key.y),
+            e: values(next.x, next.y),
+            o: { x: key.nextDelta / duration, y: (nextHandle - value) / delta },
+            i: { x: 1 + next.previousDelta / duration, y: (previousHandle - value) / delta },
+        };
+    });
+}

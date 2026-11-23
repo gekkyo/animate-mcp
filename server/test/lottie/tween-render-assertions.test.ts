@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { WIDTH } from "../../verification/smoke/lib/lottie-fixtures.mjs";
+import { WIDTH } from "../../verification/smoke/lib/lottie/render/fixtures.mjs";
 import {
     assertAlphaCurve,
     assertCompactPath,
@@ -12,7 +12,7 @@ import {
     authorsTween,
     buildTweenRecord,
     type InkMeasurement,
-} from "../../verification/smoke/lib/lottie-tween-render.mjs";
+} from "../../verification/smoke/lib/lottie/tween/assertions.mjs";
 import {
     buildTweenFixtureCode,
     TWEEN_FIXTURES,
@@ -20,7 +20,7 @@ import {
     type TweenFixture,
     type TweenRegion,
     tweenKeysForExport,
-} from "../../verification/smoke/lib/tween-fixtures.mjs";
+} from "../../verification/smoke/lib/lottie/tween/fixtures.mjs";
 
 /** Builds a synthetic ink measurement inside a 100-150 band.
  * @param overrides Fields to replace.
