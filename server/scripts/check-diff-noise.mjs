@@ -58,6 +58,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         for (const file of noisy) {
             console.error(`  ${file}`);
         }
+        // Lines moved into untracked files skew the -w comparison; the check passes once they are tracked.
+        const untracked = git(["ls-files", "-o", "--exclude-standard"]).trim();
+        if (untracked) {
+            console.error(
+                "Untracked files exist: this may be a false positive; re-run after `git add -N <new files>` or committing.",
+            );
+        }
         process.exitCode = 1;
     } else {
         console.log(`Diff noise ok: no file exceeds ${THRESHOLD} whitespace-only added/deleted lines`);
