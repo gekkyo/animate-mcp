@@ -1,4 +1,4 @@
-// @requires lottie/symbol, lottie/motion, lottie/scope, lottie/diagnostics
+// @requires lottie/symbol, lottie/motion, lottie/scope, lottie/diagnostics, lottie/movie-script
 /**
  * Escapes a Library item name for the wire.
  * @param value Text to encode.
@@ -6,6 +6,25 @@
  */
 function wireName(value) {
     return encodeURIComponent(String(value));
+}
+
+/**
+ * Returns the inner frames a MovieClip's runtime playback reaches over one run of elapsed frames.
+ * The run is simulated once; stepping frame by frame would re-walk the prefix each time.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param item Animate Library item.
+ * @param elapsed First elapsed frame of the run.
+ * @param count Number of consecutive elapsed frames to return.
+ * @param scriptPlans Frame-script playback plans to reuse.
+ * @returns Playback frame per elapsed frame and a diagnostic kind, or simple-loop fallback frames.
+ */
+function moviePlayheadRun(state, item, elapsed, count, scriptPlans) {
+    var length = (item.timeline && item.timeline.frameCount) || 1;
+    var playback = movieScriptFrames(item.timeline, elapsed, count, "$" + item.name, scriptPlans, state.isCanvas);
+    if (!playback.kind) return playback;
+    var frames = [];
+    for (var offset = 0; offset < count; offset++) frames.push((elapsed + offset) % length);
+    return { frames: frames, kind: playback.kind };
 }
 
 /**
@@ -49,12 +68,10 @@ function registerInstance(state, instance, scopeKey, layerIndex, elementIndex, s
     var first, firstFrame, playheads = null;
     if (playback.playback === "movieclip") {
         // Runtime playback: simple looping until a stop() holds, as the frame-script plan says.
-        playheads = [];
-        for (var offset = 0; offset < visibleEnd - visibleStart; offset++) {
-            var stepped = moviePlayhead(state, item, elapsed + offset, movieScriptPlans);
-            if (offset === 0 && stepped.kind) diag(state, fromFor(state, scopeKey) + visibleStart, layerName, stepped.kind);
-            playheads.push(stepped.frame);
-        }
+        // One incremental simulation supplies every displayed position in the run.
+        var scriptRun = moviePlayheadRun(state, item, elapsed, visibleEnd - visibleStart, movieScriptPlans);
+        playheads = scriptRun.frames;
+        if (scriptRun.kind) diag(state, fromFor(state, scopeKey) + visibleStart, layerName, scriptRun.kind);
         firstFrame = playheads[0];
     } else {
         first = Math.min(playback.firstFrame, length - 1);

@@ -17,6 +17,23 @@ test("production export_lottie JSFL loops a MovieClip as one instance row", asyn
     assert.ok(String(result).indexOf("A|Movie|Movie") < String(result).indexOf("S|"));
 });
 
+test("production export_lottie JSFL keeps a long MovieClip run's simulated playheads", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 12,
+        symbols: [
+            {
+                name: "Held",
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+                scripts: { 2: "stop();" },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    // The run's playheads come from one simulation over the whole range: the stop holds after frame 2.
+    assert.match(String(result), /\|movieclip\|0\|0\|12\|.*\|0,1,2,2,2,2,2,2,2,2,2,2$/m);
+});
+
 test("production export_lottie JSFL shares one MovieClip definition between instances", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 4,

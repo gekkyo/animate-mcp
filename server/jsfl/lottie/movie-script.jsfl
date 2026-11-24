@@ -1,19 +1,21 @@
 /**
- * Simulates a MovieClip playhead from its exposure start through the requested parent frame.
- * Runtime semantics measured on AIR 51.3.1 (`adl`, docs/animate-quirks.md): a keyframe's statements
- * run in order, a goto sets the pending frame and its play state (the last goto wins, and a later
- * stop()/play() in the same script does not override it), the target keyframe's statements then run,
- * and a goto to the frame already playing does not re-enter it (only the last goto on a keyframe takes
- * effect, and an intermediate target's script never runs). Goto cycles are detected here, before
- * playback, so the whole symbol falls back instead of switching modes mid-playhead.
+ * Simulates a MovieClip's playheads for one run's displayed frames with a single pass from the
+ * exposure start. Runtime semantics measured on AIR 51.3.1 (`adl`, docs/animate-quirks.md): a
+ * keyframe's statements run in order, a goto sets the pending frame and its play state (the last goto
+ * wins, and a later stop()/play() in the same script does not override it), the target keyframe's
+ * statements then run, and a goto to the frame already playing does not re-enter it (only the last
+ * goto on a keyframe takes effect, and an intermediate target's script never runs). Goto cycles are
+ * detected here, before playback, so the whole symbol falls back instead of switching modes
+ * mid-playhead.
  * @param symbolTimeline MovieClip timeline.
- * @param elapsedFrame Frames since the instance appeared in its parent timeline.
+ * @param elapsedFrame First elapsed frame of the run (frames since the instance appeared).
+ * @param count Number of consecutive elapsed frames to simulate.
  * @param itemKey Library item key for one-export script parsing cache.
  * @param movieScriptPlans Cache for parsed plans keyed by Library item.
  * @param isCanvas True for an HTML5 Canvas document, where a numeric goto is zero-based.
- * @returns Inner frame, or frame-script when a statement/target/cycle is unsupported.
+ * @returns Inner frame per elapsed frame, or frame-script when a statement/target/cycle is unsupported.
  */
-function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans, isCanvas) {
+function movieScriptFrames(symbolTimeline, elapsedFrame, count, itemKey, movieScriptPlans, isCanvas) {
     var length = symbolTimeline.frameCount || 1;
     var plan = movieScriptPlans[itemKey];
     var scripts = null;
@@ -115,18 +117,37 @@ function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlan
     scripts = plan.scripts;
     var current = 0;
     var playing = true;
-    for (var tick = 0; tick <= elapsedFrame; tick++) {
+    var playheads = [];
+    var lastTick = elapsedFrame + count - 1;
+    for (var tick = 0; tick <= lastTick; tick++) {
         var entered = tick === 0;
         if (tick > 0 && playing) {
             current = (current + 1) % length;
             entered = true;
         }
-        if (!entered) continue;
-        // The plan-time dry run already rejected every cycle, so the result is not needed here.
-        var state = { current: current, playing: playing };
-        applyStatements(current, state, 0);
-        current = state.current;
-        playing = state.playing;
+        if (entered) {
+            // The plan-time dry run already rejected every cycle, so the result is not needed here.
+            var state = { current: current, playing: playing };
+            applyStatements(current, state, 0);
+            current = state.current;
+            playing = state.playing;
+        }
+        if (tick >= elapsedFrame) playheads.push(current);
     }
-    return { frame: current };
+    return { frames: playheads };
+}
+
+/**
+ * Simulates a MovieClip playhead from its exposure start through the requested parent frame.
+ * Runtime semantics and whole-symbol fallback are described on movieScriptFrames.
+ * @param symbolTimeline MovieClip timeline.
+ * @param elapsedFrame Frames since the instance appeared in its parent timeline.
+ * @param itemKey Library item key for one-export script parsing cache.
+ * @param movieScriptPlans Cache for parsed plans keyed by Library item.
+ * @param isCanvas True for an HTML5 Canvas document, where a numeric goto is zero-based.
+ * @returns Inner frame, or frame-script when a statement/target/cycle is unsupported.
+ */
+function movieScriptFrame(symbolTimeline, elapsedFrame, itemKey, movieScriptPlans, isCanvas) {
+    var playback = movieScriptFrames(symbolTimeline, elapsedFrame, 1, itemKey, movieScriptPlans, isCanvas);
+    return playback.kind ? playback : { frame: playback.frames[0] };
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { convert } from "../../src/tools/lottie/convert.js";
 import { parseExtraction } from "../../src/tools/lottie/protocol.js";
+import { motionFadeXml, motionTransformXml, rotation, transformPose } from "./group-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 
 test("production JSFL rows round-trip through the extraction protocol", async () => {
@@ -530,4 +531,140 @@ test("protocol parses and validates group transform rows", () => {
         () => parseExtraction(`${clippedMeta}\nG|0|8|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false),
         /invalid Lottie group span/,
     );
+});
+
+test("every wire row family from real JSFL parses and converts without drift", async () => {
+    const families = new Set<string>();
+    /**
+     * Runs the production JSFL and feeds its rows through the real parser and converter.
+     * @param options Harness fixture settings.
+     * @param read Asserts the parsed scope this fixture contributes.
+     * @returns Nothing.
+     */
+    const conformance = async (
+        options: Parameters<typeof runExportLottieJsfl>[0],
+        read: (parsed: ReturnType<typeof parseExtraction>) => void,
+    ) => {
+        const { result, error } = await runExportLottieJsfl(options);
+        assert.equal(error, undefined, String(error));
+        const raw = String(result);
+        for (const row of raw.split("\n")) {
+            families.add(row.slice(0, row.indexOf("|")));
+        }
+        const parsed = parseExtraction(raw, false);
+        // Conversion reads the same payload the protocol accepted, so a row it drops would drift here.
+        const lottie = convert(raw);
+        assert.equal(lottie.frameCount, parsed.frames.length);
+        assert.equal(lottie.frameRate, parsed.frameRate);
+        read(parsed);
+    };
+    // META + S: the unauthored stage is one layer holding one solid rectangle.
+    await conformance({}, (parsed) => {
+        assert.equal(parsed.path, "/tmp/movie.fla");
+        assert.equal(parsed.name, "movie.fla");
+        assert.equal(parsed.frames[0]["0:0"]?.layer, "Shapes");
+    });
+    // A + I: a placed Graphic takes an instance row and its definition a symbol section.
+    await conformance({ symbols: [{ name: "Move" }], parentFrameCount: 2 }, (parsed) => {
+        assert.deepEqual(
+            parsed.symbols.map((symbol) => symbol.id),
+            ["Move"],
+        );
+        assert.equal(parsed.instances[0]?.symbol, "Move");
+    });
+    // T + M: a Motion span's pivot and p/r/s curves.
+    await conformance(
+        {
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml({
+                    x: [0, 200],
+                    y: [0, 50],
+                    rotation: [0, 60],
+                    scale: [100, 150],
+                }),
+                matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+            },
+        },
+        (parsed) => {
+            assert.deepEqual(parsed.transformAnchors, [{ start: 0, slot: 0, x: 40, y: 50 }]);
+            assert.deepEqual(
+                parsed.transformCurves.map(({ property }) => property),
+                ["p", "r", "s"],
+            );
+        },
+    );
+    // C + D: a Motion alpha fade becomes one curve, and each sampled frame keeps its bake diagnostic.
+    await conformance(
+        {
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                motionXML: motionFadeXml(100, 0, 2),
+                matrices: Array.from({ length: 3 }, (_, frame) => rotation(0, 10 + frame * 20, 0)),
+            },
+        },
+        (parsed) => {
+            assert.equal(parsed.opacityCurves.length, 1);
+            assert.equal(parsed.diagnostics.length, 3);
+            assert.ok(parsed.diagnostics.every(({ kind, reason }) => kind === "tween-baked" && reason === "motion"));
+        },
+    );
+    // O: an ineligible instance flattens, so its alpha rides on the shape layer.
+    await conformance(
+        {
+            symbols: [
+                {
+                    name: "Fade",
+                    matrix: { a: 1, b: 0, c: 0.05, d: 1, tx: 0, ty: 0 },
+                    colorMode: "alpha",
+                    colorAlphaPercent: 40,
+                },
+            ],
+            parentFrameCount: 2,
+        },
+        (parsed) => {
+            assert.deepEqual(parsed.opacities[0], { frame: 0, slot: 0, alpha: 40 });
+        },
+    );
+    // E: a supported Classic ease keeps the compact two-key span.
+    await conformance(
+        {
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: { start: 0, end: 2, ease: -100, matrices: [0, 25, 100].map((x) => rotation(0, x, 0)) },
+        },
+        (parsed) => {
+            assert.deepEqual(parsed.easeSpans, [{ start: 0, end: 2, slot: "0:0", ease: -100 }]);
+        },
+    );
+    // G: a rotating Classic span becomes one group-transform span.
+    await conformance(
+        {
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 4,
+            tweenSpan: {
+                start: 0,
+                end: 3,
+                ease: 0,
+                matrices: [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)],
+            },
+        },
+        (parsed) => {
+            assert.equal(parsed.groupSpans.length, 1);
+            assert.equal(parsed.groupSpans[0].slot, "0:0");
+            assert.equal(parsed.groupSpans[0].end, 3);
+        },
+    );
+    assert.deepEqual([...families].sort(), ["A", "C", "D", "E", "G", "I", "M", "META", "O", "S", "T"]);
 });
