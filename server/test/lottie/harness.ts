@@ -73,6 +73,14 @@ type TweenSpanFixture = {
     startColorMode?: string;
     /** Instance alpha percent on the span start keyframe (used with startColorMode alpha). */
     startColorAlphaPercent?: number;
+    /** Optional color effect on the span's end keyframe. */
+    endColorMode?: string;
+    /** Instance alpha percent on the span end keyframe (used with endColorMode alpha). */
+    endColorAlphaPercent?: number;
+    /** Per-frame alpha the copy's `convertToKeyframes` writes, start..end inclusive. */
+    convertedAlphaPercents?: number[];
+    /** Models an unreadable alpha readback after conversion: stale keeps the start value; missing reads NaN. */
+    convertAlpha?: "stale" | "missing" | "advanced";
     ease?: number;
     customEase?: boolean;
     motionObject?: boolean;
@@ -97,6 +105,7 @@ type TweenSpanFixture = {
  * @param options.duplicateSolid Whether to duplicate the solid contour.
  * @param options.multipleShapes Whether to add a second overlapping raw shape.
  * @param options.symbols Symbol instance fixtures with local timelines and transforms.
+ * @param options.symbols[].frameCount Library item frame count override; `null` models an unreadable readback.
  * @param options.mainScripts Optional scripts on the first two main-timeline keyframes.
  * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
  * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
@@ -234,6 +243,8 @@ export async function runExportLottieJsfl(options: {
         /** Per stage frame instance behavior (`symbolType`) override, keyed by stage frame. */
         symbolTypes?: Record<number, string>;
         contents?: string[][];
+        /** Overrides the Library item's frameCount; `null` models an unreadable readback. */
+        frameCount?: number | null;
         scripts?: Record<number, string>;
         labels?: Record<number, string>;
         labelTypes?: Record<number, string>;
@@ -241,6 +252,18 @@ export async function runExportLottieJsfl(options: {
         innerTween?: boolean;
         innerSpan?: boolean | "shape";
         innerSpanStart?: number;
+        /** Instance color mode on the inner span's start keyframe (Classic alpha fixture). */
+        innerStartColorMode?: string;
+        /** Instance alpha percent on the inner span's start keyframe. */
+        innerStartColorAlphaPercent?: number;
+        /** Instance color mode on the inner span's end keyframe (Classic alpha fixture). */
+        innerEndColorMode?: string;
+        /** Instance alpha percent on the inner span's end keyframe. */
+        innerEndColorAlphaPercent?: number;
+        /** Converted inner alpha frames read "advanced" like real Animate, or "alpha" for the VM default. */
+        innerConvertAlpha?: "advanced" | "alpha";
+        /** Per inner-frame alpha the converted copy writes (start..end inclusive). */
+        innerAlphaPercents?: number[];
         innerEase?: number;
         innerCustomEase?: boolean;
         /** Models one Motion span over every inner frame (terminal frame included). */
@@ -499,6 +522,7 @@ export async function runExportLottieJsfl(options: {
             if (symbol.innerSpan) {
                 const tweenType = symbol.innerSpan === "shape" ? "shape" : "motion";
                 const spanStart = symbol.innerSpanStart ?? 0;
+                const spanEnd = frames.length - 1;
                 frames.forEach((frame, frameIndex) => {
                     const inSpan = frameIndex >= spanStart && frameIndex < frames.length - 1;
                     Object.assign(frame, {
@@ -508,6 +532,14 @@ export async function runExportLottieJsfl(options: {
                         tweenEasing: inSpan ? symbol.innerEase : undefined,
                         hasCustomEase: inSpan && symbol.innerCustomEase,
                     });
+                    const element = frame.elements[0] as Record<string, unknown> | undefined;
+                    if (element && frameIndex === spanStart && symbol.innerStartColorMode !== undefined) {
+                        element.colorMode = symbol.innerStartColorMode;
+                        element.colorAlphaPercent = symbol.innerStartColorAlphaPercent;
+                    } else if (element && frameIndex === spanEnd && symbol.innerEndColorMode !== undefined) {
+                        element.colorMode = symbol.innerEndColorMode;
+                        element.colorAlphaPercent = symbol.innerEndColorAlphaPercent;
+                    }
                 });
             }
             if (symbol.innerMotion) {
@@ -538,7 +570,7 @@ export async function runExportLottieJsfl(options: {
                 name: symbol.name,
                 itemType: symbol.itemType ?? "graphic",
                 timeline: {
-                    frameCount: frames.length,
+                    frameCount: symbol.frameCount === null ? undefined : (symbol.frameCount ?? frames.length),
                     currentLayer: 0,
                     layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
                     /** Inner-timeline selection used by the Motion XML probe. */
@@ -562,6 +594,18 @@ export async function runExportLottieJsfl(options: {
                         convertCalls.push([-1, from, to]);
                         for (let frameIndex = from; frameIndex < to; frameIndex++) {
                             Object.assign(frames[frameIndex], { startFrame: frameIndex, duration: 1 });
+                            if (symbol.innerSpan && symbol.innerStartColorMode === "alpha") {
+                                const element = frames[frameIndex].elements[0] as Record<string, unknown> | undefined;
+                                if (element) {
+                                    const startAlpha = Number(symbol.innerStartColorAlphaPercent ?? 100);
+                                    const endAlpha = Number(symbol.innerEndColorAlphaPercent ?? 25);
+                                    const alpha =
+                                        symbol.innerAlphaPercents?.[frameIndex] ??
+                                        startAlpha + ((endAlpha - startAlpha) * (frameIndex - from)) / (to - from);
+                                    element.colorMode = symbol.innerConvertAlpha === "alpha" ? "alpha" : "advanced";
+                                    element.colorAlphaPercent = alpha;
+                                }
+                            }
                         }
                     },
                 },
@@ -735,12 +779,17 @@ export async function runExportLottieJsfl(options: {
             // A Motion object's span runs through its terminal keyframe; Classic's end keyframe is plain.
             const inSpan = span.motionObject || frameIndex < span.end;
             const spanFrameItem = frameIndex === span.end && endItem ? endItem : spanItem;
-            // A Motion color effect is one instance property, so every frame of its span reads it.
+            // The start and end keyframes carry their own color effect; in-span Classic frames keep
+            // the placement's (usually none) until conversion writes the interpolated alpha. A
+            // Motion color effect is one instance property, so every frame of its span reads it.
             let spanColorMode = instance.colorMode;
             let spanColorAlphaPercent = instance.colorAlphaPercent;
             if (frameIndex === span.start || (span.motionObject && frameIndex <= span.end)) {
                 spanColorMode = span.startColorMode;
                 spanColorAlphaPercent = span.startColorAlphaPercent;
+            } else if (frameIndex === span.end && span.endColorMode !== undefined) {
+                spanColorMode = span.endColorMode;
+                spanColorAlphaPercent = span.endColorAlphaPercent;
             }
             const element: Record<string, unknown> = {
                 ...instance,
@@ -944,6 +993,25 @@ export async function runExportLottieJsfl(options: {
                         options.bakedFirstFrames !== undefined
                             ? options.bakedFirstFrames[elapsedInSpan]
                             : displayedFrame;
+                    // Real Animate re-reads interpolated instance alpha on each converted keyframe;
+                    // the fixture passes explicit per-frame values or falls back to a linear ramp.
+                    const startAlpha =
+                        activeSpan.startColorMode === "alpha" ? Number(activeSpan.startColorAlphaPercent ?? 100) : 100;
+                    const endAlpha =
+                        activeSpan.endColorMode === "alpha" ? Number(activeSpan.endColorAlphaPercent ?? 100) : 100;
+                    const alphaSpan = activeSpan.startColorMode === "alpha" || activeSpan.endColorMode === "alpha";
+                    let convertedAlpha: number;
+                    if (activeSpan.convertAlpha === "stale") {
+                        convertedAlpha = startAlpha;
+                    } else if (activeSpan.convertAlpha === "missing") {
+                        convertedAlpha = Number.NaN;
+                    } else {
+                        convertedAlpha =
+                            activeSpan.convertedAlphaPercents?.[elapsedInSpan] ??
+                            startAlpha +
+                                ((endAlpha - startAlpha) * elapsedInSpan) /
+                                    Math.max(1, activeSpan.end - activeSpan.start);
+                    }
                     copyFrames[frameIndex] = {
                         ...copyFrames[frameIndex],
                         startFrame: frameIndex,
@@ -954,6 +1022,13 @@ export async function runExportLottieJsfl(options: {
                                 ...copyFrames[frameIndex].elements[0],
                                 matrix: spanMatrix,
                                 ...(bakedFirst !== undefined ? { firstFrame: bakedFirst } : {}),
+                                ...(alphaSpan
+                                    ? {
+                                          // Real Animate writes interpolated Classic alpha as "advanced".
+                                          colorMode: activeSpan.convertAlpha === "advanced" ? "advanced" : "alpha",
+                                          colorAlphaPercent: convertedAlpha,
+                                      }
+                                    : {}),
                             },
                         ],
                     };

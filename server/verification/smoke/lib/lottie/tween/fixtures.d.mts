@@ -30,6 +30,10 @@ export type TweenRegion = {
     alphaTolerance?: number;
     /** The band's layer opacity must export as a Bézier curve, not per-frame hold keys. */
     alphaCurve?: boolean;
+    /** The band's Classic alpha span must export per-frame opacity hold keys (no Bézier handles). */
+    alphaHoldKeys?: boolean;
+    /** Asserts one opacity hold key for every exported frame (the non-custom alpha bands). */
+    alphaFrameKeys?: boolean;
     /** The band's Motion instance must export p/r/s as Bézier curves, not per-frame hold keys. */
     transformCurve?: boolean;
     minRotationChecks?: number;
@@ -83,6 +87,12 @@ export type TweenFixture = {
         static?: boolean;
         /** Instance alpha percent applied to the placed element (colorMode "alpha"). */
         alpha?: number;
+        /** Instance alpha percent applied to the span start keyframe (Classic alpha fixtures). */
+        alphaStart?: number;
+        /** Instance alpha percent applied to the span end keyframe (Classic alpha fixtures). */
+        alphaEnd?: number;
+        /** Applies a shared `all` custom ease or a per-property `color` curve to the tween. */
+        customEase?: "all" | "color";
         /** Instance alpha percent applied to the item placed inside `container`. */
         containerAlpha?: number;
         /** Skips this spec's readback row without creating a tween. */

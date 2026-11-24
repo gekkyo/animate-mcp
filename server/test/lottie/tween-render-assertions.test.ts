@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { WIDTH } from "../../verification/smoke/lib/lottie/render/fixtures.mjs";
 import {
     assertAlphaCurve,
+    assertAlphaHoldKeys,
     assertCompactPath,
     assertGroupRotations,
     assertMotionTransformCurve,
@@ -284,6 +285,65 @@ test("the alpha curve guard rejects a per-frame hold-key bake", () => {
     };
     assert.throws(() => assertAlphaCurve(bake, region({ alphaCurve: true })), /Bézier handles/);
     assert.throws(() => assertAlphaCurve({ layers: [] }, region({ alphaCurve: true })), /animated layer opacity/);
+});
+
+test("the Classic alpha hold-key guard rejects curves and frame gaps", () => {
+    const hold = {
+        layers: [
+            {
+                ks: {
+                    o: {
+                        a: 1,
+                        k: Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => ({
+                            t: frame,
+                            s: [100 - frame * 7.5],
+                            h: 1,
+                        })),
+                    },
+                },
+            },
+        ],
+    };
+    assertAlphaHoldKeys(hold, [region({ alphaHoldKeys: true, alphaFrameKeys: true })]);
+    const curve = {
+        layers: [
+            {
+                ks: {
+                    o: {
+                        a: 1,
+                        k: [
+                            { t: 0, s: [100], e: [25], o: { x: 0.2, y: 0.1 }, i: { x: 0.8, y: 0.9 } },
+                            { t: 10, s: [25] },
+                        ],
+                    },
+                },
+            },
+        ],
+    };
+    assert.throws(() => assertAlphaHoldKeys(curve, [region({ alphaHoldKeys: true })]), /hold keys/);
+    const gap = {
+        layers: [
+            {
+                ks: {
+                    o: {
+                        a: 1,
+                        k: [
+                            { t: 0, s: [100], h: 1 },
+                            { t: 10, s: [25], h: 1 },
+                        ],
+                    },
+                },
+            },
+        ],
+    };
+    assert.throws(
+        () => assertAlphaHoldKeys(gap, [region({ alphaHoldKeys: true, alphaFrameKeys: true })]),
+        /every frame/,
+    );
+    assert.throws(
+        () => assertAlphaHoldKeys(hold, [region({ alphaHoldKeys: true }), region({ alphaHoldKeys: true })]),
+        /one animated opacity layer/,
+    );
 });
 
 test("the Motion transform guard rejects a per-frame hold-key bake", () => {
@@ -1201,6 +1261,9 @@ test("fixture generator authors only the new group fallbacks that need symbols",
     assert.match(plain, /Alpha_Amount/);
     assert.match(plain, /"tween_alpha_inner"/);
     assert.match(plain, /doc\.library\.editItem\(spec\.container\)/);
-    assert.match(plain, /doc\.setInstanceAlpha\(spec\.alpha\)/);
+    assert.match(
+        plain,
+        /setElementAlpha\(timeline\.layers\[index\]\.frames\[startFrame\]\.elements\[0\], startAlphaValue/,
+    );
     assert.doesNotMatch(plain, /tween_box_pair|tween_box_alt|swapElement/);
 });

@@ -246,6 +246,12 @@ export function assertTweenReadback(tweenReadback, fixture) {
         rotateMode,
         turnCount,
         startRotation,
+        startAlphaMode,
+        startAlphaPercent,
+        endAlphaMode,
+        endAlphaPercent,
+        customEaseRead,
+        singleEaseRead,
     ] of tweenRows) {
         const region = fixture.regions.find((entry) => entry.layer === layer);
         assert.ok(region, `unknown fixture ${layer}`);
@@ -299,6 +305,25 @@ export function assertTweenReadback(tweenReadback, fixture) {
                 Math.abs(delta) <= 0.01,
                 `${layer} reads back its authored start rotation ${spec.startRotation}, got ${startRotation}`,
             );
+        }
+        if (spec?.alphaStart !== undefined) {
+            assert.equal(startAlphaMode, "alpha", `${layer} start alpha mode`);
+            assert.ok(
+                Math.abs(Number(startAlphaPercent) - spec.alphaStart) <= 0.001,
+                `${layer} start alpha reads ${startAlphaPercent}, expected ${spec.alphaStart}`,
+            );
+        }
+        if (spec?.alphaEnd !== undefined) {
+            assert.equal(endAlphaMode, "alpha", `${layer} end alpha mode`);
+            assert.ok(
+                Math.abs(Number(endAlphaPercent) - spec.alphaEnd) <= 0.001,
+                `${layer} end alpha reads ${endAlphaPercent}, expected ${spec.alphaEnd}`,
+            );
+        }
+        if (spec?.customEase !== undefined) {
+            assert.equal(customEaseRead, "true", `${layer} reads back its custom ease`);
+            // A shared `all` curve reads useSingleEaseCurve true; a per-property curve reads false.
+            assert.equal(singleEaseRead, spec.customEase === "all" ? "true" : "false", `${layer} ease scope`);
         }
     }
 }
@@ -501,6 +526,40 @@ export function assertAlphaCurve(animation, region) {
     assert.ok(keys.length < TWEEN_FRAME_COUNT, `${region.layer} opacity does not keep one key per frame`);
 }
 
+/** Asserts each Classic alpha band exports per-frame opacity hold keys rather than a curve.
+ * @param animation Lottie JSON document.
+ * @param regions Fixture regions flagged `alphaHoldKeys`.
+ * @returns Nothing.
+ */
+export function assertAlphaHoldKeys(animation, regions) {
+    const holdRegions = regions.filter(({ alphaHoldKeys }) => alphaHoldKeys);
+    // A Classic alpha span flattens to a shape layer with animated opacity.
+    const layers = animation.layers.filter(({ ks }) => ks?.o?.a === 1);
+    assert.equal(layers.length, holdRegions.length, "one animated opacity layer per Classic alpha band");
+    for (const layer of layers) {
+        const keys = layer.ks.o.k;
+        assert.ok(
+            keys.every(({ o, i }) => !o && !i),
+            "Classic alpha exports hold keys, not a Bézier opacity curve",
+        );
+        assert.ok(keys.length >= 2 && keys.length <= TWEEN_FRAME_COUNT, "Classic alpha key count");
+        assert.equal(keys[0].s[0], 100, "the fade starts at full opacity");
+        assert.equal(keys[keys.length - 1].s[0], 25, "the fade ends at 25%");
+    }
+    const everyFrame = holdRegions.some(({ alphaFrameKeys }) => alphaFrameKeys);
+    if (everyFrame) {
+        for (const layer of layers) {
+            const keys = layer.ks.o.k;
+            assert.equal(keys.length, TWEEN_FRAME_COUNT, "the default and numeric-ease fades key every frame");
+            assert.deepEqual(
+                keys.map(({ t }) => t),
+                Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => frame),
+                "opacity keys cover every exported frame",
+            );
+        }
+    }
+}
+
 /** Asserts one band's Motion instance exports p/r/s as Bézier curves rather than hold keys.
  * @param animation Lottie JSON document.
  * @param region Fixture region flagged `transformCurve`.
@@ -699,6 +758,10 @@ export async function runTweenComparison({
     const alphaCurveRegion = fixture.regions.find(({ alphaCurve }) => alphaCurve);
     if (alphaCurveRegion) {
         assertAlphaCurve(tweenAnimation, alphaCurveRegion);
+    }
+    const alphaHoldRegions = fixture.regions.filter(({ alphaHoldKeys }) => alphaHoldKeys);
+    if (alphaHoldRegions.length > 0) {
+        assertAlphaHoldKeys(tweenAnimation, alphaHoldRegions);
     }
     const transformCurveRegion = fixture.regions.find(({ transformCurve }) => transformCurve);
     if (transformCurveRegion) {

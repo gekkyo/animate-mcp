@@ -346,6 +346,24 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
             }
             return false;
         }
+        /**
+         * Applies instance alpha through the inspector path and asserts its readback.
+         * @param element Instance element to change.
+         * @param percent Alpha percent.
+         * @param label Fixture label for errors.
+         * @returns Nothing.
+         */
+        function setElementAlpha(element, percent, label) {
+            if (!element) throw new Error(label + " has no element");
+            doc.selectNone();
+            element.selected = true;
+            doc.setInstanceAlpha(percent);
+            doc.selectNone();
+            if (element.colorMode !== "alpha" ||
+                Math.abs(Number(element.colorAlphaPercent) - percent) > 0.001) {
+                throw new Error(label + " alpha readback differs: " + element.colorMode + " " + element.colorAlphaPercent);
+            }
+        }
         doc.backgroundColor = "#FFFFFF"; doc.width = ${stage.width}; doc.height = ${stage.height}; doc.frameRate = ${stage.frameRate};
         var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
         if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
@@ -492,19 +510,12 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                     timeline.currentFrame = 0;
                 }
                 if (!doc.library.addItemToDocument({x: spec.x, y: spec.y}, specItem)) throw new Error("Could not place " + specItem);
-                if (spec.alpha !== undefined) {
-                    // The inspector path ("alpha" colorMode) is what the exporter supports; a direct
-                    // colorAlphaPercent write reads "advanced", which stays a color-effect.
-                    var alphaElement = timeline.layers[index].frames[startFrame].elements[0];
-                    doc.selectNone();
-                    alphaElement.selected = true;
-                    doc.setInstanceAlpha(spec.alpha);
-                    doc.selectNone();
-                    if (alphaElement.colorMode !== "alpha" ||
-                        Math.abs(Number(alphaElement.colorAlphaPercent) - spec.alpha) > 0.001) {
-                        throw new Error(spec.layer + " alpha readback differs: " + alphaElement.colorMode + " " +
-                            alphaElement.colorAlphaPercent);
-                    }
+                // The inspector path ("alpha" colorMode) is what the exporter supports; a direct
+                // colorAlphaPercent write reads "advanced", which stays a color-effect.
+                var startAlphaValue = spec.alphaStart !== undefined ? spec.alphaStart : spec.alpha;
+                if (startAlphaValue !== undefined) {
+                    setElementAlpha(timeline.layers[index].frames[startFrame].elements[0], startAlphaValue,
+                        spec.layer + " start");
                 }
                 // Hold a late static layer's content through the exported range.
                 if (startFrame > 0) timeline.insertFrames(${TWEEN_FRAME_COUNT - 1} - startFrame, false, startFrame);
@@ -565,9 +576,27 @@ ${swapCode}                    }
                     timeline.currentFrame = ${TWEEN_FRAME_COUNT - 1};
                     var end = timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}].elements[0];
                     end.rotation = spec.rotation; end.scaleX = spec.scale; end.scaleY = spec.scale; end.x = spec.endX; end.y = spec.endY;
+                    if (spec.alphaEnd !== undefined) {
+                        setElementAlpha(end, spec.alphaEnd, spec.layer + " end");
+                    }
                     timeline.currentLayer = index;
                     timeline.createMotionTween(0, ${TWEEN_FRAME_COUNT - 1});
                     timeline.layers[index].frames[0].tweenEasing = spec.ease;
+                    if (spec.customEase) {
+                        // A shared all curve vs a per-property color curve, proven by the Ticket 04
+                        // custom-ease probe (hasCustomEase true; useSingleEaseCurve true / false).
+                        var customFrame = timeline.layers[index].frames[0];
+                        var customPoints = [{x: 0, y: 0}, {x: 0.2, y: 0.1}, {x: 0.8, y: 0.95}, {x: 1, y: 1}];
+                        customFrame.hasCustomEase = true;
+                        if (spec.customEase === "color") {
+                            customFrame.useSingleEaseCurve = false;
+                            customFrame.setCustomEase("color", customPoints);
+                        } else {
+                            customFrame.useSingleEaseCurve = true;
+                            customFrame.setCustomEase("all", customPoints);
+                        }
+                        customFrame.hasCustomEase = true;
+                    }
                     if (spec.rotateMode !== undefined) {
                         timeline.layers[index].frames[0].motionTweenRotate = spec.rotateMode;
                         if (spec.times !== undefined) timeline.layers[index].frames[0].motionTweenRotateTimes = spec.times;
@@ -576,9 +605,29 @@ ${swapCode}                    }
 ${colorCode}                if (!spec.noReadback) {
                     timeline.currentFrame = 5;
                     var span = timeline.layers[index].frames[0], middle = timeline.layers[index].frames[5], middleElement = middle.elements[0];
+                    // Read the alpha endpoints at their own playheads: a tween span's elements[0]
+                    // otherwise reflects the current playhead. The row keeps these columns for every
+                    // fixture; only alpha/custom fixtures assert them.
+                    timeline.currentFrame = startFrame;
+                    var alphaStartElement = timeline.layers[index].frames[startFrame].elements[0];
+                    var alphaStartMode = alphaStartElement ? String(alphaStartElement.colorMode || "") : "";
+                    var alphaStartPercent = alphaStartElement && alphaStartElement.colorAlphaPercent !== undefined
+                        ? String(alphaStartElement.colorAlphaPercent) : "";
+                    timeline.currentFrame = ${TWEEN_FRAME_COUNT - 1};
+                    var alphaEndFrame = timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}];
+                    var alphaEndElement = alphaEndFrame && alphaEndFrame.elements && alphaEndFrame.elements[0];
+                    var alphaEndMode = alphaEndElement ? String(alphaEndElement.colorMode || "") : "";
+                    var alphaEndPercent = alphaEndElement && alphaEndElement.colorAlphaPercent !== undefined
+                        ? String(alphaEndElement.colorAlphaPercent) : "";
+                    timeline.currentFrame = 5;
+                    var easeFrame = timeline.layers[index].frames[startFrame];
+                    var customEaseRead = easeFrame ? String(easeFrame.hasCustomEase) : "";
+                    var singleEaseRead = easeFrame ? String(easeFrame.useSingleEaseCurve) : "";
                     rows.push(["tween", spec.layer, span.tweenType, span.duration, middle.tweenType, middle.startFrame,
                         middleElement.rotation, middleElement.scaleX, timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}].tweenType,
-                        span.motionTweenRotate, span.motionTweenRotateTimes, startRotationRead].join("\\t"));
+                        span.motionTweenRotate, span.motionTweenRotateTimes, startRotationRead,
+                        alphaStartMode, alphaStartPercent, alphaEndMode, alphaEndPercent, customEaseRead,
+                        singleEaseRead].join("\\t"));
                 }
                 if (spec.wrapper) {
                     doc.exitEditMode();

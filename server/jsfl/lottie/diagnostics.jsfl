@@ -54,6 +54,11 @@ function skipTweenFrame(state, frame, key, frameIndex, layerName, allowCurveSupp
     var bakeResults = state.bakeResults;
     var outcome = tweenFrameOutcome(state, frame, key, allowCurveSuppression !== false);
     var result = bakeResults[key];
+    // A Classic span with an unsupported color mode reports the static color-effect kind.
+    if (result === "color-effect") {
+        diag(state, frameIndex, layerName, "color-effect");
+        return true;
+    }
     if (outcome === "baked") {
         // Object results carry a reason (and optional detail); plain strings are the reason itself.
         var bakedReason = result && typeof result === "object"

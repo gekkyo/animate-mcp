@@ -11,7 +11,7 @@
         output: [], metaRowCount: 0,
         // Tween conversion outcomes and Motion sampling results.
         tweenMovieScriptPlans: {}, tweenItems: {}, bakeResults: {},
-        motionMatrices: {}, motionAlphas: {},
+        motionMatrices: {}, motionAlphas: {}, classicAlphas: {},
         motionAlphaCurves: {}, motionAlphaCurveFrames: {},
         motionTransformData: {}, motionTransformFrames: {}, motionTransformEmitted: {}, motionCurveFrameKeys: {},
         motionSpanEnds: {}, motionSpanStarts: {}, motionSpanDisabled: {},

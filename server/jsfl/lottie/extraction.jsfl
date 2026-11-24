@@ -9,14 +9,14 @@
  * @param parentMatrix Composed ancestor transform, or null for local coordinates.
  * @param localOnly Whether to retain symbol-local vertices.
  * @param matrixOverride Live Motion frame matrix, or undefined for the element's own matrix.
- * @param alphaOverride Live Motion frame alpha, or undefined for the element's own alpha.
+ * @param alphaOverride Live Motion frame alpha or a converted Classic alpha frame, or undefined for the element's own alpha.
  * @param parentAlpha Product of the flattened ancestors' alphas (0-100).
  * @returns Extracted shapes and diagnostics.
  */
 function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, parentMatrix, localOnly, matrixOverride,
     alphaOverride, parentAlpha) {
     var hoistPlan = state.hoistPlan, motionAlphas = state.motionAlphas, motionMatrices = state.motionMatrices,
-        movieScriptPlans = state.movieScriptPlans;
+        movieScriptPlans = state.movieScriptPlans, classicAlphas = state.classicAlphas;
     var item = instance.libraryItem;
     if (!item) {
         diag(state, parentFrame, layerName, "nested-symbol");
@@ -27,13 +27,14 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
         diag(state, parentFrame, layerName, "nested-symbol");
         return [];
     }
-    var ownAlpha = instanceAlpha(instance);
+    // A Motion alpha channel or a converted Classic alpha frame replaces the element's own alpha;
+    // the converted frame may read colorMode "advanced", which instanceAlpha rejects on its own.
+    var ownAlpha = alphaOverride !== undefined && alphaOverride !== null
+        ? alphaOverride : instanceAlpha(instance);
     if (ownAlpha === null) {
         diag(state, parentFrame, layerName, "color-effect");
         return [];
     }
-    // A Motion span's alpha channel drives the instance alpha; the DOM percent stays stale.
-    if (alphaOverride !== undefined && alphaOverride !== null) ownAlpha = alphaOverride;
     var effectiveAlpha = ownAlpha * (parentAlpha === undefined ? 100 : parentAlpha) / 100;
     var matrix;
     try {
@@ -89,7 +90,10 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                         diag(state, parentFrame, layerName, "nested-movieclip");
                     }
                     var childMotion = motionMatrices[bakeKey(item.name, symbolLayer, innerFrame)];
-                    var childAlpha = motionAlphas[bakeKey(item.name, symbolLayer, innerFrame)];
+                    var childAlpha = classicAlphas[bakeKey(item.name, symbolLayer, innerFrame)];
+                    if (childAlpha === undefined) {
+                        childAlpha = motionAlphas[bakeKey(item.name, symbolLayer, innerFrame)];
+                    }
                     var descendants = readSymbol(state, child, parentFrame, childElapsed, layerName, matrix, localOnly,
                         childMotion, childAlpha, effectiveAlpha);
                     for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
@@ -430,7 +434,8 @@ function pushElement(state, shapes, element, layerName, frameIndex, layerFrame, 
     scopeKey, layerIndex, elementIndex) {
     var hoistPlan = state.hoistPlan, motionAlphas = state.motionAlphas,
         motionCurveFrameKeys = state.motionCurveFrameKeys, motionMatrices = state.motionMatrices,
-        motionTransformFrames = state.motionTransformFrames, scopeSlots = state.scopeSlots;
+        motionTransformFrames = state.motionTransformFrames, scopeSlots = state.scopeSlots,
+        classicAlphas = state.classicAlphas;
     if (!symbolElement(element)) {
         if (isRawShape(element)) {
             shapes.push({ shape: element.contours ? element : element.shape, layerName: layerName,
@@ -451,6 +456,7 @@ function pushElement(state, shapes, element, layerName, frameIndex, layerFrame, 
     }
     var motionMatrix = motionMatrices[bakeKey(scopeKey, layerIndex, frameIndex)];
     var motionAlpha = motionAlphas[bakeKey(scopeKey, layerIndex, frameIndex)];
+    var classicAlpha = classicAlphas[bakeKey(scopeKey, layerIndex, frameIndex)];
     var transformSpan = motionTransformFrames[bakeKey(scopeKey, layerIndex, frameIndex)];
     if (motionMatrix && transformSpan !== undefined) {
         var motionInfo = motionInstanceRow(state, element, layerFor(state, scopeKey, layerIndex), frameIndex, transformSpan,
@@ -474,7 +480,7 @@ function pushElement(state, shapes, element, layerName, frameIndex, layerFrame, 
     }
     var elapsedFrame = frameIndex - Number(layerFrame.startFrame || 0);
     var descendants = readSymbol(state, element, frameIndex, elapsedFrame, layerName, null, localOnly, motionMatrix,
-        motionAlpha, 100);
+        classicAlpha !== undefined ? classicAlpha : motionAlpha, 100);
     var slot = shapes.length;
     for (var descendantIndex = 0; descendantIndex < descendants.length; descendantIndex++) {
         shapes.push({ instance: null, layerName: descendants[descendantIndex].layerName,

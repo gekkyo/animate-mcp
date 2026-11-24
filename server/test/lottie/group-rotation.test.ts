@@ -22,7 +22,7 @@ test("Lottie export converts the entire Classic span even for a range clipped to
     );
 });
 
-test("Lottie export keeps the tween diagnostic when a Classic span cannot be baked", async () => {
+test("Lottie export keeps a diagnostic when a Classic span cannot be baked", async () => {
     const matrices = [rotation(0, 10, 5), rotation(30, 20, 5), rotation(60, 30, 5), rotation(90, 40, 5)];
     const fixture = { symbols: [{ name: "Move" }], parentFrameCount: 4 };
     for (const [convertFails, reason] of [
@@ -43,16 +43,16 @@ test("Lottie export keeps the tween diagnostic when a Classic span cannot be bak
         assert.ok(!refusedRows.some((row) => row.includes("tween-baked")));
     }
 
-    // Classic alpha is deferred (docs/instance-alpha/deferred.md): the span stays unconverted and
-    // omitted with a plain `tween` diagnostic, unchanged by the instance-alpha support.
+    // An unsupported color effect reports color-effect instead of converting; alpha-only spans
+    // bake instead (group-classic-alpha.test.ts).
     const tinted = await runGroupExport({
         ...fixture,
-        tweenSpan: { start: 0, end: 3, matrices, startColorMode: "alpha" },
+        tweenSpan: { start: 0, end: 3, matrices, startColorMode: "tint" },
     });
     assert.equal(tinted.error, undefined);
     assert.deepEqual(tinted.convertCalls, []);
     for (const frame of [0, 1, 2]) {
-        assert.ok(String(tinted.result).split("\n").includes(`D|${frame}|Move|tween|`));
+        assert.ok(String(tinted.result).split("\n").includes(`D|${frame}|Move|color-effect|`));
         assert.equal(verticesAt(tinted.result, frame), undefined);
     }
 });

@@ -520,4 +520,150 @@ export const CLASSIC_FIXTURES = {
         groupRotations: [{ rotations: [0, 60, 120] }, { rotations: [0, 40, 100, 130] }, { rotations: [0, 0, 100] }],
         includeShapeMotion: false,
     },
+    // Classic alpha spans: the two ticket-02 bands (alpha 100 -> 25 with and without a numeric
+    // ease) plus a multi-frame MovieClip target that must stay on the tween omission. A separate
+    // small document keeps the stage-read load low (docs/animate-quirks.md).
+    alpha: {
+        stageHeight: 160,
+        specs: [
+            {
+                layer: "smoke_alpha_classic",
+                x: 60,
+                y: 25,
+                endX: 380,
+                endY: 25,
+                rotation: 0,
+                scale: 1,
+                ease: 0,
+                alphaStart: 100,
+                alphaEnd: 25,
+            },
+            {
+                layer: "smoke_alpha_classic_ease",
+                x: 60,
+                y: 95,
+                endX: 380,
+                endY: 95,
+                rotation: 0,
+                scale: 1,
+                ease: 50,
+                alphaStart: 100,
+                alphaEnd: 25,
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_alpha_classic",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "classic",
+                alphaHoldKeys: true,
+                alphaFrameKeys: true,
+            },
+            {
+                layer: "smoke_alpha_classic_ease",
+                top: 70,
+                bottom: 140,
+                type: "motion",
+                reason: "classic",
+                alphaHoldKeys: true,
+                alphaFrameKeys: true,
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Ticket 02 guard premise: a multi-frame MovieClip target keeps the tween omission rather than
+    // a flattened per-frame pose (the existing MovieClip probe shows the clip does not restart at
+    // a tween keyframe). A separate one-layer document keeps its sparse terminal keyframe out of
+    // the alpha hold-key bands.
+    "alpha-guard": {
+        stageHeight: 80,
+        specs: [
+            {
+                layer: "smoke_alpha_movieclip",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 25,
+                endX: 380,
+                endY: 25,
+                rotation: 0,
+                scale: 1,
+                ease: 0,
+                alphaStart: 100,
+                alphaEnd: 25,
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_alpha_movieclip",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "classic",
+                omittedFrames: Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => frame),
+                expectedDiagnostics: Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => ({
+                    frame,
+                    kind: "tween",
+                    reason: "",
+                })),
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Custom/per-property Classic alpha easing: the exporter bakes per frame rather than writing a
+    // curve. Authoring uses frame.setCustomEase (the Ticket 04 probe's API).
+    "alpha-ease": {
+        stageHeight: 160,
+        specs: [
+            {
+                layer: "smoke_alpha_custom_all",
+                x: 60,
+                y: 25,
+                endX: 380,
+                endY: 25,
+                rotation: 0,
+                scale: 1,
+                ease: 0,
+                customEase: "all",
+                alphaStart: 100,
+                alphaEnd: 25,
+            },
+            {
+                layer: "smoke_alpha_custom_color",
+                x: 60,
+                y: 95,
+                endX: 380,
+                endY: 95,
+                rotation: 0,
+                scale: 1,
+                ease: 0,
+                customEase: "color",
+                alphaStart: 100,
+                alphaEnd: 25,
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_alpha_custom_all",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "classic",
+                alphaHoldKeys: true,
+            },
+            {
+                layer: "smoke_alpha_custom_color",
+                top: 70,
+                bottom: 140,
+                type: "motion",
+                reason: "classic",
+                alphaHoldKeys: true,
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
 };

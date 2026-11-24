@@ -73,3 +73,16 @@ export function assertAlphaCurve(
     },
     region: TweenRegion,
 ): void;
+export function assertAlphaHoldKeys(
+    animation: {
+        layers: Array<{
+            ks?: {
+                o?: {
+                    a?: number;
+                    k: Array<{ t: number; s: number[]; e?: number[]; h?: number; o?: unknown; i?: unknown }>;
+                };
+            };
+        }>;
+    },
+    regions: TweenRegion[],
+): void;
