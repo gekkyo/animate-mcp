@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { type ManifestFile, type ManifestTimeline, writeManifest } from "./export-workspace.js";
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { installExport, type ManifestFile, type ManifestTimeline, writeManifest } from "./export-workspace.js";
 
 export type ExportElement = { name: string; item: string; type: string };
 export type ExportFrame = {
@@ -241,6 +242,24 @@ async function renderSceneMarkdown(
  * @returns Exported and failed timeline names plus linked classes (AS3 only; empty for Canvas).
  */
 export async function writeExport(data: ExportData, dir: string) {
+    const root = resolve(dir);
+    // Stage the whole export beside the workspace and swap it in, so a write failure keeps the previous export.
+    const staging = `${root}.export-${randomUUID()}.tmp`;
+    try {
+        const { exported, failed, linkedClasses } = await stageExport(data, staging);
+        await installExport(root, staging);
+        return { dir, exported, failed, linkedClasses };
+    } finally {
+        await rm(staging, { recursive: true, force: true });
+    }
+}
+
+/** Writes a complete export into a staging directory.
+ * @param data Result of export-scenes.jsfl
+ * @param staging Staging directory
+ * @returns Exported and failed timeline names plus linked classes
+ */
+async function stageExport(data: ExportData, staging: string) {
     const scriptExtension = data.type === "htmlcanvas" ? "js" : "as";
     const files: Record<string, ManifestFile> = {};
     const manifestTimelines: ManifestTimeline[] = [];
@@ -250,7 +269,7 @@ export async function writeExport(data: ExportData, dir: string) {
      * @returns Nothing.
      */
     const writeToExportDir = async (relativePath: string, content: string) => {
-        const path = join(dir, relativePath);
+        const path = join(staging, relativePath);
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, content);
     };
@@ -340,12 +359,12 @@ export async function writeExport(data: ExportData, dir: string) {
     }
     await writeToExportDir("index.md", `${indexMarkdownLines.join("\n")}\n`);
     // For Apply's conflict detection: record the content at Export
-    await writeManifest(dir, {
+    await writeManifest(staging, {
         document: data.document,
         type: data.type,
         files,
         timelines: manifestTimelines,
         ...(data.libraryFingerprint ? { libraryFingerprint: data.libraryFingerprint } : {}),
     });
-    return { dir, exported, failed, linkedClasses };
+    return { exported, failed, linkedClasses };
 }

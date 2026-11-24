@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { collectChanges, prepareExport, recordApplied } from "../../src/tools/frame-scripts/lib/export-workspace.js";
@@ -61,7 +61,8 @@ test("apply manifest lifecycle is idempotent and clears only exported files", { 
         const untrackedPath = join(exportDir, "keep.txt");
         await writeFile(untrackedPath, "keep");
         await prepareExport(exportDir, false);
-        await assert.rejects(readFile(scriptPath), { code: "ENOENT" });
+        // prepareExport only checks for unapplied edits; the next Export replaces tracked scripts.
+        assert.equal(await readFile(scriptPath, "utf8"), "play();");
         assert.equal(await readFile(untrackedPath, "utf8"), "keep");
         assert.ok((await readdir(exportDir)).includes(".export.json"));
     }),
@@ -472,6 +473,24 @@ test("apply_scripts rejects manifest paths outside the export directory", { time
         const failed = (result.structuredContent as { failed: { file: string; error: string }[] }).failed;
         assert.equal(failed[0]?.file, "../secret.txt");
         assert.match(failed[0]?.error ?? "", /outside the export directory/);
+    }),
+);
+
+test("apply_scripts rejects tracked scripts reached through a symlink", { timeout: 30_000 }, () =>
+    withServer({}, async (client, tempDir) => {
+        const exportDir = join(tempDir, "out");
+        await client.callTool({ name: "export_scripts", arguments: { dir: exportDir } });
+        const outside = join(tempDir, "outside");
+        await mkdir(outside, { recursive: true });
+        await writeFile(join(outside, "1.as"), "outside();");
+        await rm(join(exportDir, "scenes/Scene 1/a_b"), { recursive: true });
+        await symlink(outside, join(exportDir, "scenes/Scene 1/a_b"));
+
+        const result = await client.callTool({ name: "apply_scripts", arguments: { dir: exportDir } });
+        const failed = (result.structuredContent as { failed: { file: string; error: string }[] }).failed;
+        const sceneFailure = failed.find(({ file }) => file === SCENE_FILE);
+        assert.match(sceneFailure?.error ?? "", /outside the export directory/);
+        assert.equal(await readFile(join(outside, "1.as"), "utf8"), "outside();");
     }),
 );
 

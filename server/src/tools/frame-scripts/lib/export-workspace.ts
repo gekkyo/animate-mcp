@@ -1,5 +1,6 @@
-import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { isInside } from "../../core/paths.js";
 
 /** Manifest entry for Apply: frame position (0-based) and the script at Export. A library symbol uses item instead of scene. */
@@ -46,19 +47,51 @@ function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-/** Resolves a manifest path only when it stays inside the export directory.
+/** Resolves a manifest path only when its canonical location stays inside the export directory.
  * @param dir Export directory
  * @param file Relative manifest path
- * @returns Absolute path within the export directory
+ * @returns Canonical absolute path within the export directory
  */
-function insideDir(dir: string, file: string): string {
-    const root = resolve(dir);
+async function insideDir(dir: string, file: string): Promise<string> {
+    const root = await realpath(resolve(dir));
     const absolutePath = resolve(root, file);
     // Require a separator after root so similarly prefixed sibling paths are rejected too.
     if (!isInside(root, absolutePath)) {
         throw new Error(`Path outside the export directory: ${file}`);
     }
-    return absolutePath;
+    const canonicalPath = await canonicalTarget(absolutePath);
+    // A symlink can keep a lexical path inside while pointing outside, so check the canonical target too.
+    if (!isInside(root, canonicalPath)) {
+        throw new Error(`Path outside the export directory: ${file}`);
+    }
+    if ((await lstat(absolutePath).catch(() => undefined))?.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link in the export directory: ${file}`);
+    }
+    return canonicalPath;
+}
+
+/** Resolves a path through symlinks, continuing at its nearest existing ancestor when it does not exist yet.
+ * @param path Absolute target path
+ * @returns Canonical target path
+ */
+async function canonicalTarget(path: string): Promise<string> {
+    const missingSegments: string[] = [];
+    let existing = path;
+    while (true) {
+        try {
+            return join(await realpath(existing), ...missingSegments.reverse());
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                throw error;
+            }
+            const parent = dirname(existing);
+            if (parent === existing) {
+                throw error;
+            }
+            missingSegments.push(basename(existing));
+            existing = parent;
+        }
+    }
 }
 
 /**
@@ -69,19 +102,25 @@ function insideDir(dir: string, file: string): string {
  */
 export async function writeManifest(dir: string, manifest: ExportManifest): Promise<void> {
     const path = join(dir, MANIFEST);
-    await writeFile(`${path}.tmp`, JSON.stringify(manifest));
-    await rename(`${path}.tmp`, path);
+    // A unique name keeps concurrent Export and Apply writes from sharing one temporary file.
+    const temporaryPath = `${path}.${randomUUID()}.tmp`;
+    try {
+        await writeFile(temporaryPath, JSON.stringify(manifest));
+        await rename(temporaryPath, path);
+    } catch (error) {
+        await rm(temporaryPath, { force: true });
+        throw error;
+    }
 }
 
-/** Reads the previous workspace, refuses unapplied changes unless forced, and removes only its tracked scripts.
+/** Reads the previous workspace and refuses unapplied changes unless forced. The next Export replaces its tracked scripts.
  * @param dir Export directory
  * @param force Whether to replace unapplied edits
  * @returns Nothing.
  */
 export async function prepareExport(dir: string, force: boolean): Promise<void> {
-    let manifest: ExportManifest;
     try {
-        manifest = await readManifest(dir);
+        await readManifest(dir);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             return;
@@ -96,9 +135,6 @@ export async function prepareExport(dir: string, force: boolean): Promise<void> 
                 `Unapplied edits in ${dir}: ${unapplied.map((edit) => edit.file).join(", ")}. Run apply_scripts first, or pass force: true to overwrite.`,
             );
         }
-    }
-    for (const file of Object.keys(manifest.files)) {
-        await rm(insideDir(dir, file), { force: true });
     }
 }
 
@@ -115,7 +151,7 @@ export async function collectChanges(dir: string) {
     let unchanged = 0;
     for (const [file, manifestFile] of Object.entries(manifest.files)) {
         try {
-            const script = await readFile(insideDir(dir, file), "utf8");
+            const script = await readFile(await insideDir(dir, file), "utf8");
             if (script === manifestFile.script) {
                 unchanged++;
             } else {
@@ -128,7 +164,7 @@ export async function collectChanges(dir: string) {
     for (const timeline of manifest.timelines ?? []) {
         let layerEntries: import("node:fs").Dirent[];
         try {
-            layerEntries = await readdir(insideDir(dir, timeline.dir), { withFileTypes: true });
+            layerEntries = await readdir(await insideDir(dir, timeline.dir), { withFileTypes: true });
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") {
                 continue;
@@ -149,7 +185,7 @@ export async function collectChanges(dir: string) {
             const targetLayer = mappedLayer ?? (asLayer ? topAsLayer : undefined);
             let scriptEntries: import("node:fs").Dirent[];
             try {
-                scriptEntries = await readdir(insideDir(dir, `${timeline.dir}/${layerEntry.name}`), {
+                scriptEntries = await readdir(await insideDir(dir, `${timeline.dir}/${layerEntry.name}`), {
                     withFileTypes: true,
                 });
             } catch (error) {
@@ -183,7 +219,7 @@ export async function collectChanges(dir: string) {
                     continue;
                 }
                 try {
-                    const script = await readFile(insideDir(dir, file), "utf8");
+                    const script = await readFile(await insideDir(dir, file), "utf8");
                     newScripts.push({
                         file,
                         scene: timeline.scene,
@@ -279,4 +315,57 @@ export async function recordApplied(dir: string, successful: SuccessfulApply): P
         }
     }
     await writeManifest(dir, manifest);
+}
+
+/** Installs a fully written staging directory and removes the previous export's stale tracked scripts.
+ * @param dir Export directory
+ * @param staging Staging directory holding the complete new export
+ * @returns Nothing.
+ */
+export async function installExport(dir: string, staging: string): Promise<void> {
+    const root = resolve(dir);
+    const newFileNames = new Set(Object.keys((await readManifest(staging)).files));
+    const previous = await readManifest(root).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return undefined;
+        }
+        throw error;
+    });
+    await mkdir(root, { recursive: true });
+    // Validate every destination before moving anything so a symlink escape leaves the workspace untouched.
+    const destinations = new Map<string, string>();
+    for (const file of await listFiles(staging)) {
+        destinations.set(file, await insideDir(root, file));
+    }
+    const stalePaths: string[] = [];
+    for (const file of Object.keys(previous?.files ?? {})) {
+        if (!newFileNames.has(file)) {
+            stalePaths.push(await insideDir(root, file));
+        }
+    }
+    for (const [file, destination] of destinations) {
+        await mkdir(dirname(destination), { recursive: true });
+        await rename(join(staging, file), destination);
+    }
+    for (const stalePath of stalePaths) {
+        await rm(stalePath, { force: true });
+    }
+}
+
+/** Lists every file under a directory as paths relative to it.
+ * @param dir Directory to scan
+ * @param prefix Relative path of the directory being scanned
+ * @returns Relative file paths
+ */
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+    const files: string[] = [];
+    for (const entry of await readdir(join(dir, prefix), { withFileTypes: true })) {
+        const file = join(prefix, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...(await listFiles(dir, file)));
+        } else {
+            files.push(file);
+        }
+    }
+    return files;
 }

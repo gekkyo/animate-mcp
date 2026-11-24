@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -36,7 +36,7 @@ test("Export workspace collects edits and new scripts from its manifest", async 
     );
 });
 
-test("prepareExport tolerates a missing manifest and force removes only tracked scripts", async () => {
+test("prepareExport tolerates a missing manifest and refuses unapplied edits unless forced", async () => {
     const dir = await mkdtemp(join(tmpdir(), "export-workspace-"));
     await prepareExport(dir, false);
     await writeManifest(dir, {
@@ -49,9 +49,9 @@ test("prepareExport tolerates a missing manifest and force removes only tracked 
 
     await assert.rejects(prepareExport(dir, false), /Unapplied edits.*tracked\.as/);
     assert.equal(await readFile(join(dir, "tracked.as"), "utf8"), "edited");
+    // prepareExport only checks; the next Export replaces its tracked scripts.
     await prepareExport(dir, true);
-
-    await assert.rejects(readFile(join(dir, "tracked.as")), { code: "ENOENT" });
+    assert.equal(await readFile(join(dir, "tracked.as"), "utf8"), "edited");
     assert.equal(await readFile(join(dir, "unrelated.txt"), "utf8"), "keep");
 });
 
@@ -114,4 +114,27 @@ test("recordApplied updates only successful files and structure metadata", async
         ],
     );
     assert.equal(manifest.timelines[0].structureFingerprint, "new-fingerprint");
+});
+
+test("writeManifest uses a unique temporary file and cleans it up on failure", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "export-workspace-"));
+    const manifest: ExportManifest = {
+        document: "a.fla",
+        type: "Flash",
+        files: { "tracked.as": { scene: 0, layer: 0, start: 0, script: "original" } },
+    };
+    // A stale fixed-name temp path must not block or be reused by the write.
+    await mkdir(join(dir, ".export.json.tmp"));
+
+    await writeManifest(dir, manifest);
+    assert.equal(JSON.parse(await readFile(join(dir, ".export.json"), "utf8")).document, "a.fla");
+
+    // A failed rename must not leave the temporary manifest behind.
+    await rm(join(dir, ".export.json"));
+    await mkdir(join(dir, ".export.json"));
+    await assert.rejects(writeManifest(dir, manifest));
+    const temporaryFiles = (await readdir(dir, { withFileTypes: true }))
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".tmp"))
+        .map((entry) => entry.name);
+    assert.deepEqual(temporaryFiles, []);
 });

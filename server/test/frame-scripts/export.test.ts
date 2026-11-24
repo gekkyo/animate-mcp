@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { writeExport } from "../../src/tools/frame-scripts/lib/export.js";
+import { prepareExport } from "../../src/tools/frame-scripts/lib/export-workspace.js";
 import { SCENE_FILE, text, withServer } from "../helpers/fake-animate.js";
 
 test("layer names differing only in case get separate folders", async () => {
@@ -171,5 +172,65 @@ test("relative dir is resolved to an absolute path", { timeout: 20_000 }, () =>
             arguments: { dir: relative(resolve("."), exportDir) },
         });
         assert.equal((result.structuredContent as { dir: string }).dir, exportDir);
+    }),
+);
+
+test("a failed export keeps the previous workspace intact", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "export-"));
+    const dir = join(tempDir, "out");
+    /** Creates a one-frame script-bearing layer frame.
+     * @param script Script text for the frame
+     * @returns A single-frame timeline
+     */
+    const frame = (script: string) => [{ start: 0, duration: 1, label: "", tween: "none", script, elements: [] }];
+    /** Builds export data with one layer per scene.
+     * @param scenes Scene names and scripts
+     * @returns Export data
+     */
+    const data = (scenes: { name: string; script: string }[]) => ({
+        document: "a.fla",
+        type: "Flash",
+        scenes: scenes.map(({ name, script }) => ({
+            name,
+            layers: [{ index: 0, name: "Layer", frames: frame(script) }],
+        })),
+    });
+    await writeExport(data([{ name: "s", script: "old();" }]), dir);
+    await prepareExport(dir, true);
+
+    // The over-long scene name fails the staged write after the previous workspace was prepared for replacement.
+    await assert.rejects(
+        writeExport(
+            data([
+                { name: "s", script: "new();" },
+                { name: "x".repeat(300), script: "bad();" },
+            ]),
+            dir,
+        ),
+    );
+
+    assert.equal(await readFile(join(dir, "scenes/s/Layer/1.as"), "utf8"), "old();");
+    assert.match(await readFile(join(dir, ".export.json"), "utf8"), /old\(\);/);
+    const stagingLeftovers = (await readdir(tempDir)).filter((name) => name.includes(".export-"));
+    assert.deepEqual(stagingLeftovers, [], "staging is cleaned up");
+});
+
+test("export_scripts refuses a symlinked layer that escapes the export directory", { timeout: 30_000 }, () =>
+    withServer({}, async (client, tempDir) => {
+        const exportDir = join(tempDir, "out");
+        await client.callTool({ name: "export_scripts", arguments: { dir: exportDir } });
+        const outside = join(tempDir, "outside");
+        await mkdir(outside, { recursive: true });
+        await writeFile(join(outside, "keep.txt"), "keep");
+        await rm(join(exportDir, "scenes/Scene 1/a_b"), { recursive: true });
+        await symlink(outside, join(exportDir, "scenes/Scene 1/a_b"));
+
+        const result = await client.callTool({
+            name: "export_scripts",
+            arguments: { dir: exportDir, force: true },
+        });
+        assert.equal(result.isError, true);
+        assert.match(text(result), /outside the export directory|symbolic link/i);
+        assert.deepEqual((await readdir(outside)).sort(), ["keep.txt"], "nothing is written through the symlink");
     }),
 );
