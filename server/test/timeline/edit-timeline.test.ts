@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { z } from "zod";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
+import { registerEditTimeline } from "../../src/tools/timeline/edit-timeline.js";
 import { editTimeline, layersLog, stateLog, text, withServer } from "../helpers/fake-animate.js";
 
 test("edit_timeline applies layer operations, parenting and relative placement", { timeout: 30_000 }, () =>
@@ -541,4 +545,50 @@ test("edit_timeline keeps native layers when post-distribution validation fails"
             assert.deepEqual(elements.map((element: { x: number }) => element.x).sort(), [10, 20, 30]);
         },
     );
+});
+
+test("edit_timeline restores a library timeline's current layer", async () => {
+    const context = createContext({});
+    runInContext(
+        `var __sceneLayer = { name: "Scene", layerType: "normal", locked: false, frames: [{ startFrame: 0, duration: 1, tweenType: "none", name: "", elements: [] }] };
+var __sceneTimeline = { currentLayer: 0, currentFrame: 0, libraryItem: null, layers: [__sceneLayer], getSelectedFrames: function () { return []; }, setSelectedFrames: function () {} };
+var __symbolFrame = { startFrame: 0, duration: 1, tweenType: "none", name: "", elements: [] };
+var __symbolLayer0 = { name: "L", layerType: "normal", locked: false, frames: [__symbolFrame] };
+var __symbolLayer1 = { name: "Other", layerType: "normal", locked: false, frames: [{ startFrame: 0, duration: 1, tweenType: "none", name: "", elements: [] }] };
+var __symbolTimeline = { currentLayer: 1, currentFrame: 0, libraryItem: { name: "dir/Hero" }, layers: [__symbolLayer0, __symbolLayer1],
+  getSelectedFrames: function () { return []; },
+  setSelectedFrames: function (start, end) { if (end !== undefined) this.currentLayer = start; },
+  setFrameProperty: function (property, value, start) { this.layers[this.currentLayer].frames[start][property] = value; } };
+var __editing = null;
+var __doc = { name: "symbol.fla", type: "Flash", currentTimeline: 0, timelines: [__sceneTimeline], library: { items: [{ name: "dir/Hero" }], editItem: function (name) { __editing = name; } }, getTimeline: function () { return __editing ? __symbolTimeline : __sceneTimeline; }, exitEditMode: function () { __editing = null; }, editScene: function (index) { this.currentTimeline = index; } };
+var fl = { documents: [__doc], trace: function () {} };`,
+        context,
+    );
+    let handler: ((input: unknown) => Promise<unknown>) | undefined;
+    let inputSchema: z.ZodRawShape = {};
+    const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
+    registerEditTimeline(
+        {
+            registerTool: (_name: string, config: { inputSchema: unknown }, callback: (input: unknown) => unknown) => {
+                inputSchema = config.inputSchema as z.ZodRawShape;
+                handler = callback as unknown as (input: unknown) => Promise<unknown>;
+            },
+        } as unknown as Parameters<typeof registerEditTimeline>[0],
+        {
+            runner,
+            jsfl: createJsflRunner(runner),
+        },
+    );
+    /* eslint-enable no-restricted-syntax */
+    const parsed = z.object(inputSchema).safeParse({
+        timeline: "dir/Hero",
+        ops: [{ op: "setLabel", layer: "L", frame: 1, label: "intro" }],
+    });
+    assert.equal(parsed.success, true);
+    const result = (await handler?.(parsed.success ? parsed.data : {})) as { isError?: boolean };
+    assert.equal(result.isError, undefined);
+    assert.equal(runInContext("__symbolLayer0.frames[0].name", context), "intro");
+    assert.equal(runInContext("__symbolTimeline.currentLayer", context), 1);
+    assert.equal(runInContext("__sceneTimeline.currentLayer", context), 0);
 });

@@ -27,18 +27,6 @@ function findLayerIndex(timeline, name, requestedIndex) {
     return found;
 }
 
-/** Finds a layer's current zero-based position by object identity.
-   * @param timeline Timeline whose layers are inspected.
-   * @param targetLayer The layer object to locate.
-   * @returns The layer's zero-based index, or -1 when it is not present.
-   */
-function layerPosition(timeline, targetLayer) {
-    for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
-        if (timeline.layers[layerIndex] === targetLayer) return layerIndex;
-    }
-    return -1;
-}
-
 /** Verifies that the selected parent layer can contain the requested layer type.
    * @param timeline Timeline whose layers are inspected.
    * @param name Layer name to find.
@@ -61,7 +49,7 @@ function parentFor(timeline, name, layerType) {
    */
 function validateParentPosition(timeline, layerIndex, parentLayer) {
     if (!parentLayer) return;
-    var parentIndex = layerPosition(timeline, parentLayer);
+    var parentIndex = editLayerPosition(timeline, parentLayer);
     if (parentIndex < 0 || parentIndex >= layerIndex) throw new Error('Parent must appear above the layer');
 }
 

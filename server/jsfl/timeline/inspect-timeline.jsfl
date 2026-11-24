@@ -8,7 +8,7 @@
     var originalLayerIndex = originalTimeline.currentLayer, originalLayer = originalTimeline.layers[originalLayerIndex];
     var originalFrame = originalTimeline.currentFrame, originalSelectedFrames = originalTimeline.getSelectedFrames ? originalTimeline.getSelectedFrames() : null;
     var resultLayers = [], restoreWarning = '';
-    var targetSelectedFramesAfter = null;
+    var targetOriginalLayerIndex = -1;
 
     /** Resolves optional layer names or indexes, defaulting to every layer.
    * @returns Selected layer indexes in request order.
@@ -175,10 +175,10 @@
      */
             function (targetTimeline) {
                 timeline = targetTimeline;
+                targetOriginalLayerIndex = timeline.currentLayer;
                 var indexes = requestedLayerIndexes(), frameIndex = __frame - 1, targetOriginalFrame = timeline.currentFrame;
                 try {
                     for (var requestIndex = 0; requestIndex < indexes.length; requestIndex++) resultLayers.push(inspectLayer(indexes[requestIndex], frameIndex));
-                    targetSelectedFramesAfter = timeline.getSelectedFrames ? timeline.getSelectedFrames() : null;
                 } finally {
                     if (timeline.currentFrame !== targetOriginalFrame) timeline.currentFrame = targetOriginalFrame;
                 }
@@ -192,8 +192,11 @@
         if (restoredLayerIndex >= 0) restoredTimeline.currentLayer = restoredLayerIndex;
         else if (restoredTimeline.layers.length) restoredTimeline.currentLayer = Math.max(0, Math.min(originalLayerIndex, restoredTimeline.layers.length - 1));
         if (restoredTimeline.currentFrame !== originalFrame) restoredTimeline.currentFrame = originalFrame;
+        // withTimelineEdit restores the target selection but leaves its current layer changed by inspection.
+        if (timeline && timeline !== originalTimeline && targetOriginalLayerIndex >= 0 && timeline.currentLayer !== targetOriginalLayerIndex) {
+            timeline.currentLayer = targetOriginalLayerIndex;
+        }
     }
-    if (timeline !== originalTimeline && targetSelectedFramesAfter && timeline.setSelectedFrames) timeline.setSelectedFrames(targetSelectedFramesAfter);
     restoreWarning = session.warnings.join('; ');
     var result = { timeline: __timelineRef, frame: __frame, layers: resultLayers };
     if (restoreWarning) result.warning = restoreWarning;

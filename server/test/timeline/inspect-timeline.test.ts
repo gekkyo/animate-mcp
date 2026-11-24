@@ -278,3 +278,42 @@ var fl = { documents: [__doc], trace: function () {} };`,
     assert.equal(runInContext("timeline.currentFrame", context), 0);
     assert.deepEqual(JSON.parse(JSON.stringify(runInContext("__frameAssignments", context))), [1, 1, 0]);
 });
+
+test("inspect_timeline leaves a non-active library timeline's layer and selection unchanged", async () => {
+    const context = createContext({});
+    runInContext(
+        `var __sceneLayer = { name: "Scene", layerType: "normal", locked: false, visible: true, frames: [{ startFrame: 0, duration: 2, tweenType: "none", elements: [] }] };
+var __sceneTimeline = { currentLayer: 0, currentFrame: 1, selectedFrames: [0, 1, 2], libraryItem: null, layers: [__sceneLayer], getSelectedFrames: function () { return this.selectedFrames.slice(); }, setSelectedFrames: function (start, end) { if (end === undefined) { this.selectedFrames = start.slice(); if (this.selectedFrames.length) this.currentLayer = this.selectedFrames[0]; } else this.selectedFrames = [this.currentLayer, start, end]; } };
+var __symbolTweenFrame = { startFrame: 0, duration: 2, tweenType: "motion object", elements: [], getMotionObjectXML: function () { return '<AnimationCore TimeScale="24000"/>'; } };
+var __symbolLayer0 = { name: "Tween", layerType: "normal", locked: false, visible: true, frames: [__symbolTweenFrame, __symbolTweenFrame] };
+var __symbolLayer1 = { name: "Other", layerType: "normal", locked: false, visible: true, frames: [{ startFrame: 0, duration: 2, tweenType: "none", elements: [] }] };
+var __symbolTimeline = { currentLayer: 1, currentFrame: 1, selectedFrames: [1, 0, 2], libraryItem: { name: "dir/Hero" }, layers: [__symbolLayer0, __symbolLayer1], getSelectedFrames: function () { return this.selectedFrames.slice(); }, setSelectedFrames: function (start, end) { if (end === undefined) { this.selectedFrames = start.slice(); if (this.selectedFrames.length) this.currentLayer = this.selectedFrames[0]; } else this.selectedFrames = [this.currentLayer, start, end]; } };
+var __editing = null;
+var __doc = { name: "symbol.fla", type: "Flash", currentTimeline: 0, timelines: [__sceneTimeline], library: { items: [{ name: "dir/Hero" }], editItem: function (name) { __editing = name; } }, getTimeline: function () { return __editing ? __symbolTimeline : __sceneTimeline; }, exitEditMode: function () { __editing = null; }, editScene: function (index) { this.currentTimeline = index; } };
+var fl = { documents: [__doc], trace: function () {} };`,
+        context,
+    );
+    let handler: ((input: unknown) => Promise<unknown>) | undefined;
+    const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
+    registerInspectTimeline(
+        {
+            registerTool: (_name: string, _config: unknown, callback: (input: unknown) => unknown) => {
+                handler = callback as unknown as (input: unknown) => Promise<unknown>;
+            },
+        } as unknown as Parameters<typeof registerInspectTimeline>[0],
+        {
+            runner,
+            jsfl: createJsflRunner(runner),
+        },
+    );
+    /* eslint-enable no-restricted-syntax */
+
+    const result = (await handler?.({ timeline: "dir/Hero", frame: 1 })) as { isError?: boolean };
+    assert.equal(result.isError, undefined);
+    assert.equal(runInContext("__symbolTimeline.currentLayer", context), 1);
+    assert.equal(runInContext("__symbolTimeline.currentFrame", context), 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(runInContext("__symbolTimeline.selectedFrames", context))), [1, 0, 2]);
+    assert.equal(runInContext("__sceneTimeline.currentLayer", context), 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(runInContext("__sceneTimeline.selectedFrames", context))), [0, 1, 2]);
+});

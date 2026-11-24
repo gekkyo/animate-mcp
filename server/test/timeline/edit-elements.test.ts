@@ -15,6 +15,7 @@ import { layersLog, stateLog, text, withServer } from "../helpers/fake-animate.j
  * @param options.timeline Optional fixture timeline data.
  * @param options.timeline.frameCount Optional total frame count.
  * @param options.timeline.layers Optional fixture layers and frames.
+ * @param options.beforeRun Optional hook to mutate the fixture before the tool runs.
  * @returns The tool result and VM context for state assertions.
  */
 const callEditElementsWithSymbolType = async (
@@ -23,6 +24,7 @@ const callEditElementsWithSymbolType = async (
         libraryItemType: string;
         symbolType: string;
         timeline?: { frameCount?: number; layers?: { frames?: unknown[] }[] };
+        beforeRun?: (context: ReturnType<typeof createContext>) => void;
     },
 ) => {
     const context = createContext({});
@@ -44,6 +46,7 @@ Object.defineProperty(__doc, "selection", { get: function () { return __element.
 var fl = { documents: [__doc], trace: function () {} };`,
         context,
     );
+    options.beforeRun?.(context);
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     let inputSchema: z.ZodRawShape = {};
     const runner = { execute: async (code: string) => runInContext(code, context) };
@@ -774,3 +777,29 @@ test("edit_elements tools/list reuses the repeated element-set schema", { timeou
         }
     }),
 );
+
+test("edit_elements reports the applied count when a later write fails", async () => {
+    const result = await callEditElementsWithSymbolType(
+        {
+            timeline: 0,
+            ops: [
+                { layer: "L", frame: 1, element: 0, set: { x: 5 } },
+                { layer: "L", frame: 1, element: 0, set: { blendMode: "multiply" } },
+            ],
+        },
+        {
+            libraryItemType: "movie clip",
+            symbolType: "movie clip",
+            beforeRun: (context) => {
+                runInContext(
+                    'Object.defineProperty(__element, "blendMode", { get: function () { return "normal"; }, set: function () { throw new Error("write failed"); } });',
+                    context,
+                );
+            },
+        },
+    );
+    assert.equal(result.isError, true);
+    assert.match(text(result), /1 element\(s\) were applied; partially applied; undo to revert/);
+    assert.match(text(result), /write failed/);
+    assert.equal(runInContext("__element.x", result.context), 5);
+});

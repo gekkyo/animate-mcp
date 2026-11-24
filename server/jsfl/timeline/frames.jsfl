@@ -102,7 +102,7 @@ function applyFrameOp(ctx, op) {
                 ctx.timeline.insertFrames(count, op.ripple === true, frameIndex);
             } else {
                 for (layerIndexToEdit = 0; layerIndexToEdit < layers.length; layerIndexToEdit++) {
-                    ctx.timeline.currentLayer = op.ripple === true ? layerPosition(ctx.timeline, layers[layerIndexToEdit]) : layerIndex;
+                    ctx.timeline.currentLayer = op.ripple === true ? editLayerPosition(ctx.timeline, layers[layerIndexToEdit]) : layerIndex;
                     ctx.timeline.removeFrames(frameIndex, frameIndex + count);
                 }
             }
@@ -168,7 +168,7 @@ function applyFrameOp(ctx, op) {
                     ctx.timeline.insertFrames(count, op.ripple === true, Math.max(spanStart, delta - 1));
                 } else {
                     for (layerIndexToEdit = 0; layerIndexToEdit < layers.length; layerIndexToEdit++) {
-                        ctx.timeline.currentLayer = op.ripple === true ? layerPosition(ctx.timeline, layers[layerIndexToEdit]) : layerIndex;
+                        ctx.timeline.currentLayer = op.ripple === true ? editLayerPosition(ctx.timeline, layers[layerIndexToEdit]) : layerIndex;
                         ctx.timeline.removeFrames(spanStart + op.length, spanEnd);
                     }
                 }

@@ -219,13 +219,14 @@ function resolveEditElement(elements, reference) {
  */
 function withEditUnlockedLayers(layers, callback) {
     var states = [];
-    for (var index = 0; index < layers.length; index++) {
-        states.push({ layer: layers[index], locked: layers[index].locked });
-        if (layers[index].locked) layers[index].locked = false;
-    }
     try {
+        for (var index = 0; index < layers.length; index++) {
+            states.push({ layer: layers[index], locked: layers[index].locked });
+            if (layers[index].locked) layers[index].locked = false;
+        }
         return callback();
     } finally {
+        // Restore the layers unlocked before a failure so they are not left writable.
         for (var stateIndex = 0; stateIndex < states.length; stateIndex++) {
             states[stateIndex].layer.locked = states[stateIndex].locked;
         }

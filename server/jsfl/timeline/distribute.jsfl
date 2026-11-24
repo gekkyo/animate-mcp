@@ -40,7 +40,7 @@ function distributeToLayers(ctx, op) {
         var nativeLayers = originalElements.length ? distributeWithNative(ctx, sourceLayer, sourceFrame, originalElements, names, parent, wasLocked) : null;
         if (nativeLayers) { created = nativeLayers; nativeDistribution = true; }
         else if (originalElements.length) distributeWithCopies(ctx, sourceLayer, sourceFrame, originalElements, names, parent, wasLocked, spanLength, created);
-        var sourceIndex = layerPosition(ctx.timeline, sourceLayer);
+        var sourceIndex = editLayerPosition(ctx.timeline, sourceLayer);
         if (sourceIndex < 0) throw new Error('Source layer disappeared before copies were complete');
         ctx.timeline.currentLayer = sourceIndex;
         ctx.timeline.deleteLayer(sourceIndex);
@@ -50,9 +50,9 @@ function distributeToLayers(ctx, op) {
         if (!nativeDistribution) removeCreatedLayers(ctx, created);
         throw error;
     } finally {
-        if (sourceLayer && layerPosition(ctx.timeline, sourceLayer) >= 0) sourceLayer.locked = wasLocked;
+        if (sourceLayer && editLayerPosition(ctx.timeline, sourceLayer) >= 0) sourceLayer.locked = wasLocked;
         ctx.document.selectNone();
-        var restoreLayer = layerPosition(ctx.timeline, oldCurrentLayerObject);
+        var restoreLayer = editLayerPosition(ctx.timeline, oldCurrentLayerObject);
         ctx.timeline.currentLayer = restoreLayer >= 0 ? restoreLayer : Math.max(0, Math.min(oldCurrentLayer, ctx.timeline.layers.length - 1));
         ctx.timeline.currentFrame = oldCurrentFrame;
     }
@@ -71,10 +71,10 @@ function distributeToLayers(ctx, op) {
 function distributeWithNative(ctx, sourceLayer, sourceFrame, elements, names, parent, locked) {
     if (typeof ctx.document.distributeToLayers !== 'function') return null;
     var originalLayers = ctx.timeline.layers.slice(), originalElements = [], added = [], ordered = [], nativeReturned = false;
-    var originalSourceIndex = layerPosition(ctx.timeline, sourceLayer);
+    var originalSourceIndex = editLayerPosition(ctx.timeline, sourceLayer);
     for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) originalElements.push(elements[elementIndex]);
     try {
-        ctx.timeline.currentLayer = layerPosition(ctx.timeline, sourceLayer);
+        ctx.timeline.currentLayer = editLayerPosition(ctx.timeline, sourceLayer);
         ctx.timeline.currentFrame = sourceFrame.startFrame;
         ctx.document.selectNone();
         for (elementIndex = 0; elementIndex < elements.length; elementIndex++) elements[elementIndex].selected = true;
@@ -108,7 +108,7 @@ function distributeWithNative(ctx, sourceLayer, sourceFrame, elements, names, pa
             if (currentElements[compareIndex] !== originalElements[compareIndex]) changed = true;
         }
         if (!changed) return null;
-        var currentSourceIndex = layerPosition(ctx.timeline, sourceLayer);
+        var currentSourceIndex = editLayerPosition(ctx.timeline, sourceLayer);
         try {
             if (currentSourceIndex >= 0 && currentSourceIndex !== originalSourceIndex) ctx.timeline.reorderLayer(currentSourceIndex, originalSourceIndex, true);
         } catch (restoreError) {
@@ -132,7 +132,7 @@ function distributeWithNative(ctx, sourceLayer, sourceFrame, elements, names, pa
    */
 function distributeWithCopies(ctx, sourceLayer, sourceFrame, elements, names, parent, locked, spanLength, createdLayers) {
     for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
-        var sourceElement = elements[elementIndex], sourceIndex = layerPosition(ctx.timeline, sourceLayer);
+        var sourceElement = elements[elementIndex], sourceIndex = editLayerPosition(ctx.timeline, sourceLayer);
         ctx.timeline.currentLayer = sourceIndex;
         var newIndex = ctx.timeline.addNewLayer(names[elementIndex], 'normal', true), newLayer = ctx.timeline.layers[newIndex];
         createdLayers.push(newLayer);
@@ -174,7 +174,7 @@ function distributeWithCopies(ctx, sourceLayer, sourceFrame, elements, names, pa
    */
 function finishDistributedLayers(ctx, layers, names, parent, sourceLayer, locked, frameIndex, elements) {
     for (var layerIndex = layers.length - 1; layerIndex >= 0; layerIndex--) {
-        var targetLayer = layers[layerIndex], targetIndex = layerPosition(ctx.timeline, targetLayer), sourceIndex = layerPosition(ctx.timeline, sourceLayer);
+        var targetLayer = layers[layerIndex], targetIndex = editLayerPosition(ctx.timeline, targetLayer), sourceIndex = editLayerPosition(ctx.timeline, sourceLayer);
         if (targetIndex < 0) throw new Error('Native distribution layer disappeared');
         if (targetIndex !== sourceIndex - 1) ctx.timeline.reorderLayer(targetIndex, sourceIndex, true);
         targetLayer.name = names[layerIndex];
@@ -268,7 +268,7 @@ function copyInstanceProperties(ctx, source, target) {
    * @returns Nothing.
    */
 function ensureSpanLength(ctx, layer, length) {
-    var layerIndex = layerPosition(ctx.timeline, layer), currentLength = layer.frames.length;
+    var layerIndex = editLayerPosition(ctx.timeline, layer), currentLength = layer.frames.length;
     if (currentLength === length) return;
     ctx.timeline.currentLayer = layerIndex;
     if (currentLength > length) ctx.timeline.removeFrames(length, currentLength);
@@ -323,7 +323,7 @@ function samePoint(left, right) {
    */
 function removeCreatedLayers(ctx, layers) {
     for (var layerIndex = layers.length - 1; layerIndex >= 0; layerIndex--) {
-        var index = layerPosition(ctx.timeline, layers[layerIndex]);
+        var index = editLayerPosition(ctx.timeline, layers[layerIndex]);
         if (index >= 0) {
             layers[layerIndex].locked = false;
             ctx.timeline.deleteLayer(index);

@@ -11,7 +11,7 @@
     var originalSelection = document.selection ? document.selection.slice() : [];
     var targetLayerState = null, targetFrameState = null, targetSelection = [];
     var originalSelectedFrameLayers = editSelectedFrameLayers(originalTimeline, originalSelectedFrames);
-    var resolved = [], resultElements = [], layersToUnlock = [], plannedLayers = [];
+    var resolved = [], resultElements = [], layersToUnlock = [], plannedLayers = [], writing = false;
     var TEXT_ATTR_FIELDS = ['face', 'size', 'fillColor', 'bold', 'italic'];
     var STYLE_FIELDS = TEXT_ATTR_FIELDS.concat(['alignment', 'textType', 'lineType']);
 
@@ -166,6 +166,7 @@
                         addLayerToUnlock(layer);
                     }
 
+                    writing = true;
                     withEditUnlockedLayers(layersToUnlock, /** Applies validated text operations while target layers are unlocked.
      * @returns Nothing.
      */
@@ -230,6 +231,9 @@
                             }
                         });
                     return serialize({ applied: resultElements.length, elements: resultElements });
+                } catch (error) {
+                    if (writing) throw new Error('Edit failed after ' + resultElements.length + ' element(s) were applied; partially applied; undo to revert. ' + String(error && error.message ? error.message : error));
+                    throw error;
                 } finally {
                     if (timeline && targetLayerState) {
                         // Clear first because Animate selection assignment adds to the current selection (see docs/animate-quirks.md).

@@ -5,7 +5,7 @@
     var originalTimeline = document.getTimeline(), originalLayerIndex = originalTimeline.currentLayer;
     var originalLayer = originalTimeline.layers[originalLayerIndex];
     var originalFrame = originalTimeline.currentFrame, applied = [], failed = null, skipped = [], warnings = [];
-    var targetSelectedFramesAfter = null;
+    var targetSelectedFramesAfter = null, targetOriginalLayer = null, targetOriginalLayerIndex = -1;
 
     /** Applies one createTween operation.
    * @param op createTween operation
@@ -154,6 +154,8 @@
      */
             function (targetTimeline) {
                 timeline = targetTimeline;
+                targetOriginalLayerIndex = timeline.currentLayer;
+                targetOriginalLayer = timeline.layers[targetOriginalLayerIndex];
                 for (var opIndex = 0; opIndex < __ops.length; opIndex++) {
                     var op = __ops[opIndex];
                     try {
@@ -179,6 +181,14 @@
         if (restoredLayerIndex >= 0) restoredTimeline.currentLayer = restoredLayerIndex;
         else if (restoredTimeline.layers.length) restoredTimeline.currentLayer = Math.max(0, Math.min(originalLayerIndex, restoredTimeline.layers.length - 1));
         restoredTimeline.currentFrame = originalFrame;
+        // A library-item edit leaves the target timeline's current layer on the last edited layer.
+        if (timeline && timeline !== originalTimeline) {
+            var targetLayerIndex = targetOriginalLayer ? editLayerPosition(timeline, targetOriginalLayer) : -1;
+            if (targetLayerIndex >= 0) timeline.currentLayer = targetLayerIndex;
+            else if (targetOriginalLayerIndex >= 0 && timeline.layers.length) {
+                timeline.currentLayer = Math.max(0, Math.min(targetOriginalLayerIndex, timeline.layers.length - 1));
+            }
+        }
     }
     return serialize({ applied: applied, failed: failed, skipped: skipped, warnings: warnings, layers: tweenListLayers(timeline) });
 })();

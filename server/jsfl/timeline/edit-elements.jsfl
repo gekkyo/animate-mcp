@@ -8,7 +8,7 @@
     var originalSelectedFrameLayers = editSelectedFrameLayers(originalTimeline, originalSelectedFrames);
     var originalSelection = document.selection ? document.selection.slice() : [];
     var targetLayerState = null, targetFrameState = null, targetSelection = [];
-    var resolved = [], resultElements = [], layersToUnlock = [], plannedLayers = [];
+    var resolved = [], resultElements = [], layersToUnlock = [], plannedLayers = [], writing = false;
 
     /** Finds a Library item by its exact name.
    * @param name Library item name.
@@ -279,6 +279,7 @@
                         }
                     }
 
+                    writing = true;
                     withEditUnlockedLayers(layersToUnlock, /** Applies validated symbol operations while target layers are unlocked.
      * @returns Nothing.
      */
@@ -294,7 +295,7 @@
                                         targetLayer.parentLayer = null;
                                         entry.layerPlan.layer = targetLayer;
                                     }
-                                    var targetLayerIndex = layerPosition(timeline, targetLayer), targetFrameIndex = entry.op.frame - 1;
+                                    var targetLayerIndex = editLayerPosition(timeline, targetLayer), targetFrameIndex = entry.op.frame - 1;
                                     if (targetLayerIndex < 0) throw new Error('Destination layer disappeared: ' + entry.op.layer);
                                     timeline.currentLayer = targetLayerIndex;
                                     if (targetFrameIndex >= targetLayer.frames.length) {
@@ -338,7 +339,7 @@
                                     resultElements.push(addedResult);
                                     continue;
                                 }
-                                var setLayerIndex = layerPosition(timeline, entry.layer);
+                                var setLayerIndex = editLayerPosition(timeline, entry.layer);
                                 if (setLayerIndex < 0) throw new Error('Layer disappeared: ' + entry.op.layerName);
                                 timeline.currentLayer = setLayerIndex;
                                 timeline.currentFrame = entry.frame.startFrame;
@@ -351,11 +352,14 @@
                             }
                         });
                     return serialize({ applied: resultElements.length, elements: resultElements });
+                } catch (error) {
+                    if (writing) throw new Error('Edit failed after ' + resultElements.length + ' element(s) were applied; partially applied; undo to revert. ' + String(error && error.message ? error.message : error));
+                    throw error;
                 } finally {
                     if (timeline && targetLayerState) {
                         // Clear first because Animate selection assignment adds to the current selection (see docs/animate-quirks.md).
                         if (document.selectNone) document.selectNone();
-                        var targetLayerIndex = layerPosition(timeline, targetLayerState);
+                        var targetLayerIndex = editLayerPosition(timeline, targetLayerState);
                         if (targetLayerIndex >= 0) timeline.currentLayer = targetLayerIndex;
                         timeline.currentFrame = targetFrameState;
                         for (var selectionIndex = 0; selectionIndex < targetSelection.length; selectionIndex++) targetSelection[selectionIndex].selected = true;

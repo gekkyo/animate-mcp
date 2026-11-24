@@ -88,3 +88,25 @@ test("withTimelineEdit returns warnings when the original edit state cannot be r
     const session = (await runSession(document, 'return "done";')) as { warnings: string[] };
     assert.match(session.warnings.join(" "), /Edit state was not restored: restore blocked/);
 });
+
+test("withEditUnlockedLayers restores already-unlocked layers when a later unlock throws", async () => {
+    const source = await readFile(EDIT_STATE_SOURCE, "utf8");
+    const context: { first: { locked: boolean }; second: Record<string, never> } = {
+        first: { locked: true },
+        second: {},
+    };
+    Object.defineProperty(context.second, "locked", {
+        get() {
+            throw new Error("lock read failed");
+        },
+    });
+    assert.throws(
+        () =>
+            runInNewContext(
+                `${source}\nwithEditUnlockedLayers([first, second], function () { return "ran"; })`,
+                context,
+            ),
+        /lock read failed/,
+    );
+    assert.equal(context.first.locked, true);
+});

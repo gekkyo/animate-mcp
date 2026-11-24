@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { z } from "zod";
+import { createJsflRunner } from "../../src/tools/core/run-jsfl.js";
+import { registerEditTween } from "../../src/tools/timeline/edit-tween.js";
 import { editTween, layersLog, text, withServer } from "../helpers/fake-animate.js";
 
 test("edit_tween creates a motion tween and reports the applied operation", { timeout: 30_000 }, () =>
@@ -401,3 +405,47 @@ test("edit_tween tools/list reuses repeated ease and filter schemas", { timeout:
         }
     }),
 );
+
+test("edit_tween restores a library timeline's current layer", async () => {
+    const context = createContext({});
+    runInContext(
+        `var __sceneLayer = { name: "Scene", layerType: "normal", locked: false, frames: [{ startFrame: 0, duration: 2, tweenType: "none", elements: [] }] };
+var __sceneTimeline = { currentLayer: 0, currentFrame: 0, libraryItem: null, layers: [__sceneLayer], getSelectedFrames: function () { return []; }, setSelectedFrames: function () {} };
+var __symbolSpan = { startFrame: 0, duration: 2, tweenType: "shape", tweenEasing: 0, elements: [] };
+var __symbolLayer0 = { name: "L", layerType: "normal", locked: false, frames: [__symbolSpan, __symbolSpan] };
+var __symbolTimeline = { frameCount: 2, currentLayer: 1, currentFrame: 0, libraryItem: { name: "dir/Hero" }, layers: [__symbolLayer0, { name: "Other", layerType: "normal", locked: false, frames: [{ startFrame: 0, duration: 2, tweenType: "none", elements: [] }] }],
+  getSelectedFrames: function () { return []; },
+  setSelectedFrames: function (start) { if (typeof start === "number") this.currentLayer = start; } };
+var __editing = null;
+var __doc = { name: "symbol.fla", type: "Flash", currentTimeline: 0, timelines: [__sceneTimeline], frameRate: 24, library: { items: [{ name: "dir/Hero" }], editItem: function (name) { __editing = name; } }, getTimeline: function () { return __editing ? __symbolTimeline : __sceneTimeline; }, exitEditMode: function () { __editing = null; }, editScene: function (index) { this.currentTimeline = index; } };
+var fl = { documents: [__doc], trace: function () {} };`,
+        context,
+    );
+    let handler: ((input: unknown) => Promise<unknown>) | undefined;
+    let inputSchema: z.ZodRawShape = {};
+    const runner = { execute: async (code: string) => runInContext(code, context) };
+    /* eslint-disable no-restricted-syntax -- Minimal test double crosses the SDK's full runtime type boundary. */
+    registerEditTween(
+        {
+            registerTool: (_name: string, config: { inputSchema: unknown }, callback: (input: unknown) => unknown) => {
+                inputSchema = config.inputSchema as z.ZodRawShape;
+                handler = callback as unknown as (input: unknown) => Promise<unknown>;
+            },
+        } as unknown as Parameters<typeof registerEditTween>[0],
+        {
+            runner,
+            jsfl: createJsflRunner(runner),
+        },
+    );
+    /* eslint-enable no-restricted-syntax */
+    const parsed = z.object(inputSchema).safeParse({
+        timeline: "dir/Hero",
+        ops: [{ op: "setEase", layer: "L", frame: 2, ease: -50 }],
+    });
+    assert.equal(parsed.success, true);
+    const result = (await handler?.(parsed.success ? parsed.data : {})) as { isError?: boolean };
+    assert.equal(result.isError, undefined);
+    assert.equal(runInContext("__symbolSpan.tweenEasing", context), -50);
+    assert.equal(runInContext("__symbolTimeline.currentLayer", context), 1);
+    assert.equal(runInContext("__sceneTimeline.currentLayer", context), 0);
+});

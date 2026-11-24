@@ -62,11 +62,18 @@ var fl = { documents: [__doc], trace: function () {} };`,
  * @param options.locked Whether the fixture layer starts locked.
  * @param options.tween Optional frame tween type.
  * @param options.text Whether the initial selection is a text element.
+ * @param options.beforeRun Optional hook to mutate the fixture before the tool runs.
  * @returns The tool result and VM context for state assertions.
  */
 const callEditText = async (
     input: Record<string, unknown>,
-    options: { type?: string; locked?: boolean; tween?: string; text?: boolean } = {},
+    options: {
+        type?: string;
+        locked?: boolean;
+        tween?: string;
+        text?: boolean;
+        beforeRun?: (context: ReturnType<typeof createContext>) => void;
+    } = {},
 ): Promise<{
     isError?: boolean;
     content?: { type: string; text: string }[];
@@ -74,6 +81,7 @@ const callEditText = async (
     context: ReturnType<typeof createContext>;
 }> => {
     const context = fakeDocument(options);
+    options.beforeRun?.(context);
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     let inputSchema: z.ZodRawShape = {};
     const runner = { execute: async (code: string) => runInContext(code, context) };
@@ -299,4 +307,29 @@ test("edit_text makes a normal-span frame a keyframe and extends the timeline", 
         (result.structuredContent as { elements: { style: { lineType: string | null } }[] }).elements[1].style.lineType,
         "single line",
     );
+});
+
+test("edit_text reports the applied count when a later write fails", async () => {
+    const result = await callEditText(
+        {
+            timeline: 0,
+            ops: [
+                { op: "set", layer: "Text", frame: 1, element: 0, text: "first" },
+                { op: "set", layer: "Text", frame: 1, element: 0, text: "second" },
+            ],
+        },
+        {
+            text: true,
+            beforeRun: (context) => {
+                runInContext(
+                    'var __originalSetText = __initialElement.setTextString; __initialElement.setTextString = function (next) { if (__writes > 0) throw new Error("write failed"); __originalSetText.call(this, next); };',
+                    context,
+                );
+            },
+        },
+    );
+    assert.equal(result.isError, true);
+    assert.match(result.content?.[0].text ?? "", /1 element\(s\) were applied; partially applied; undo to revert/);
+    assert.match(result.content?.[0].text ?? "", /write failed/);
+    assert.equal(runInContext("__initialElement.value", result.context), "first");
 });
