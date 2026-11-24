@@ -648,7 +648,8 @@ ${colorCode}                if (!spec.noReadback) {
                 var motionXml = String(mf[0].getMotionObjectXML());
                 var motionUnits = (Number((motionXml.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000) / (doc.frameRate || 24)) * 10;
                 /**
-                 * Replaces one Motion property with a two-key numeric-ease segment.
+                 * Replaces one Motion property with a three-key numeric-ease segment whose middle
+                 * key sits at half the span (a multi-key curve, not the old two-key ease).
                  * @param source Motion XML.
                  * @param id Property id.
                  * @param start Start anchor.
@@ -660,11 +661,15 @@ ${colorCode}                if (!spec.noReadback) {
                     var match = expression.exec(source);
                     if (!match) throw new Error("Motion property missing: " + id);
                     var delta = end - start;
-                    var first = '<Keyframe anchor="0,' + start + '" next="' + (motionUnits * 0.333) + ',' +
-                        (start + delta * 0.6665) + '" previous="0,' + start + '" roving="0" timevalue="0"/>';
+                    var first = '<Keyframe anchor="0,' + start + '" next="' + (motionUnits * 0.1) + ',' +
+                        (start + delta * 0.25) + '" previous="0,' + start + '" roving="0" timevalue="0"/>';
+                    var middle = '<Keyframe anchor="0,' + (start + delta * 0.7) + '" next="' + (motionUnits * 0.1) + ',' +
+                        (start + delta * 0.9) + '" previous="' + (-motionUnits * 0.1) + ',' +
+                        (start + delta * 0.55) + '" roving="0" timevalue="' + (motionUnits * 0.5) + '"/>';
                     var last = '<Keyframe anchor="0,' + end + '" next="0,' + end + '" previous="' +
-                        (-motionUnits * 0.333) + ',' + end + '" roving="0" timevalue="' + motionUnits + '"/>';
-                    return source.slice(0, match.index) + match[1] + first + last + match[3] +
+                        (-motionUnits * 0.1) + ',' + (start + delta * 0.8) + '" roving="0" timevalue="' +
+                        motionUnits + '"/>';
+                    return source.slice(0, match.index) + match[1] + first + middle + last + match[3] +
                         source.slice(match.index + match[0].length);
                 }
                 motionXml = putMotionChannel(motionXml, "Motion_X", 0, 100);

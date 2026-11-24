@@ -514,7 +514,9 @@ export function assertMotionTransformCurve(animation, region) {
             keys.some(({ o, i }) => o && i),
             `${region.layer} ${property} keeps Bézier handles (the curve path, not the hold-key bake)`,
         );
-        assert.ok(keys.length < TWEEN_FRAME_COUNT, `${region.layer} ${property} does not keep one key per frame`);
+        // The fixture authors three Motion keys per channel, so a per-segment curve proves the
+        // multi-key path rather than a single two-key ease.
+        assert.equal(keys.length, 3, `${region.layer} ${property} keeps one key per Motion key`);
     }
     // The pivot is the box's (20,10) Motion transform point in the shifted asset.
     assert.deepEqual(layer.ks.a.k, [20, 10, 0]);

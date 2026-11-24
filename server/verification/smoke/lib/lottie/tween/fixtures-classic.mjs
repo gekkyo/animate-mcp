@@ -89,7 +89,7 @@ export const CLASSIC_FIXTURES = {
                 top: 200,
                 bottom: 265,
                 type: "motion object",
-                // Non-linear p/r/s handles must export as one instance row with Bezier transform keys.
+                // Three-key p/r/s handles must export as one instance row with Bezier transform keys.
                 reason: "motion",
                 transformCurve: true,
                 expectedDiagnostics: [],

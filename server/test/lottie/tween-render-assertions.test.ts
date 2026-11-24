@@ -288,7 +288,8 @@ test("the alpha curve guard rejects a per-frame hold-key bake", () => {
 
 test("the Motion transform guard rejects a per-frame hold-key bake", () => {
     const curveKeys = [
-        { t: 0, s: [140, 110, 0], e: [340, 160, 0], o: { x: 0.333, y: 0.6665 }, i: { x: 0.667, y: 1 } },
+        { t: 0, s: [140, 110, 0], o: { x: 0.1, y: 0.25 }, i: { x: 0, y: 0 } },
+        { t: 5, s: [240, 117, 0], o: { x: 0.1, y: 0.9 }, i: { x: 0.9, y: 0.55 } },
         { t: 10, s: [340, 160, 0] },
     ];
     const curve = {
@@ -300,7 +301,8 @@ test("the Motion transform guard rejects a per-frame hold-key bake", () => {
                     p: { k: curveKeys },
                     r: {
                         k: [
-                            { t: 0, s: [0], e: [20], o: { x: 0.333, y: 0.6665 }, i: { x: 0.667, y: 1 } },
+                            { t: 0, s: [0], o: { x: 0.1, y: 0.25 }, i: { x: 0, y: 0 } },
+                            { t: 5, s: [14], o: { x: 0.1, y: 0.9 }, i: { x: 0.9, y: 0.55 } },
                             { t: 10, s: [20] },
                         ],
                     },
@@ -309,9 +311,14 @@ test("the Motion transform guard rejects a per-frame hold-key bake", () => {
                             {
                                 t: 0,
                                 s: [100, 100, 100],
-                                e: [120, 120, 100],
-                                o: { x: 0.333, y: 0.6665 },
-                                i: { x: 0.667, y: 1 },
+                                o: { x: 0.1, y: 0.25 },
+                                i: { x: 0, y: 0 },
+                            },
+                            {
+                                t: 5,
+                                s: [112, 112, 100],
+                                o: { x: 0.1, y: 0.9 },
+                                i: { x: 0.9, y: 0.55 },
                             },
                             { t: 10, s: [120, 120, 100] },
                         ],
