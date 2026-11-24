@@ -7,6 +7,10 @@ import { join } from "node:path";
 export const GREEN_SOCK_VERSION = "12.1.5";
 export const GREEN_SOCK_LICENSE_URL = "https://gsap.com/standard-license/";
 const GREEN_SOCK_URL = `https://codeload.github.com/greensock/GreenSock-AS3/tar.gz/refs/tags/${GREEN_SOCK_VERSION}`;
+/** Largest downloaded archive accepted, in bytes */
+const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+/** Time limit for extracting the archive, in milliseconds */
+const TAR_TIMEOUT_MS = 60_000;
 
 /** Converts a caught value to displayable text.
  * @param error Caught value
@@ -45,7 +49,7 @@ export async function installGreensock(folder: string): Promise<void> {
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status} ${response.statusText}`);
             }
-            await writeFile(archive, Buffer.from(await response.arrayBuffer()));
+            await writeFile(archive, await readArchive(response));
         } catch (error) {
             throw new Error(`Download failed: ${errorMessage(error)}`);
         }
@@ -76,6 +80,27 @@ export async function installGreensock(folder: string): Promise<void> {
     }
 }
 
+/** Reads a response body, refusing an archive larger than the size cap.
+ * @param response HTTP response to read
+ * @returns Body bytes
+ */
+async function readArchive(response: Response): Promise<Uint8Array> {
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MAX_ARCHIVE_BYTES) {
+        throw new Error(`archive exceeds the ${MAX_ARCHIVE_BYTES} byte limit (content-length ${declared})`);
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for await (const chunk of response.body ?? []) {
+        total += chunk.length;
+        if (total > MAX_ARCHIVE_BYTES) {
+            throw new Error(`archive exceeds the ${MAX_ARCHIVE_BYTES} byte limit`);
+        }
+        chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+}
+
 /** Extracts a gzip tar archive with the system tar command.
  * @param archive Path to the downloaded archive
  * @param destination Directory to extract into
@@ -90,6 +115,16 @@ function extractTar(archive: string, destination: string): Promise<void> {
          */
         (resolve, reject) => {
             const child = spawn("tar", ["-xzf", archive, "-C", destination], { stdio: ["ignore", "ignore", "pipe"] });
+            const timer = setTimeout(
+                /** Kills a tar that never finishes, so the install cannot hang forever.
+                 * @returns Nothing
+                 */
+                () => {
+                    child.kill("SIGKILL");
+                    reject(new Error(`Extract failed: tar timed out after ${TAR_TIMEOUT_MS} ms`));
+                },
+                TAR_TIMEOUT_MS,
+            );
             let stderr = "";
             child.stderr?.setEncoding("utf8");
             child.stderr?.on(
@@ -109,6 +144,7 @@ function extractTar(archive: string, destination: string): Promise<void> {
                  * @returns Nothing
                  */
                 (error: NodeJS.ErrnoException) => {
+                    clearTimeout(timer);
                     reject(
                         error.code === "ENOENT"
                             ? new Error("tar command not found")
@@ -123,6 +159,7 @@ function extractTar(archive: string, destination: string): Promise<void> {
                  * @returns Nothing
                  */
                 (code) => {
+                    clearTimeout(timer);
                     if (code === 0) {
                         resolve();
                     } else {

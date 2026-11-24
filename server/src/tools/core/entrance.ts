@@ -9,10 +9,23 @@ import {
     type ToolDeps,
 } from "./tool-definition.js";
 
-const SEARCH_INPUT = { query: z.string().min(1) };
+const SEARCH_INPUT = {
+    query: z
+        .string()
+        .min(1)
+        .describe("Exact tool name or free-text query.")
+        .meta({ examples: ["edit_timeline"] }),
+};
 const EXECUTE_INPUT = {
-    name: z.string(),
-    arguments: z.record(z.string(), z.unknown()).optional(),
+    name: z
+        .string()
+        .describe("Target tool name from search_tools.")
+        .meta({ examples: ["get_status"] }),
+    arguments: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe("Target tool input; see its inputSchema from search_tools.")
+        .meta({ examples: [{}] }),
 };
 const MAX_SEARCH_RESULTS = 5; // Keeps fuzzy suggestions within the initial metadata byte budget.
 const DIRECT_ONLY = `${runJsflTool.name} must be called directly, not through an execute entrance.`;

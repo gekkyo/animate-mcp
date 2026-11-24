@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type Launcher = (runFile: string) => Promise<void>;
+export type Launcher = (runFile: string, signal?: AbortSignal) => Promise<void>;
 
 // shortcut: JSFL has no JSON, so only primitives are serialized (objects become strings); extend when needed.
 /**
@@ -63,14 +63,49 @@ FLfile.write(__path, __out);
 const STALE_MS = 60 * 60 * 1000;
 /** Default delay between Result file polls */
 const DEFAULT_POLL_MS = 100;
+/** Names the Runner gives its own files, so cleanup cannot touch a user's other files */
+const RUN_FILE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jsfl|result\.json|started)$/;
+
+/**
+ * Races an operation against the Run deadline, so a hung check or launch cannot stall the queue.
+ * @param promise Operation to wait for
+ * @param deadline Absolute deadline in milliseconds
+ * @param onTimeout Builds the rejection error
+ * @param onExpire Optional cleanup when the deadline expires, such as aborting a child process
+ * @returns The operation result
+ */
+async function beforeDeadline<T>(
+    promise: Promise<T>,
+    deadline: number,
+    onTimeout: () => Error,
+    onExpire: () => void = () => {},
+): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+            /** Rejects the race when the deadline expires.
+             * @returns Nothing
+             */
+            () => {
+                onExpire();
+                reject(onTimeout());
+            },
+            Math.max(0, deadline - Date.now()),
+        );
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Removes Run leftovers, such as a Result file Animate wrote after a timeout.
  * @param dir Directory holding Run files / Result files
  */
 async function removeStaleFiles(dir: string) {
-    for (const name of await readdir(dir)) {
-        const path = join(dir, name);
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+        if (!entry.isFile() || !RUN_FILE_NAME.test(entry.name)) {
+            continue;
+        }
+        const path = join(dir, entry.name);
         try {
             if (Date.now() - (await stat(path)).mtimeMs > STALE_MS) {
                 await rm(path, { force: true });
@@ -87,7 +122,7 @@ async function removeStaleFiles(dir: string) {
 /**
  * Creates a Runner that runs JSFL in Animate. Runs are serialized, with a timeout and cleanup.
  * @param options Runner configuration
- * @param options.dir Directory for Run files / Result files (set to mode 0700)
+ * @param options.dir Directory for Run files / Result files (created with mode 0700)
  * @param options.launch Launcher that opens a Run file in Animate
  * @param options.isRunning Function that tells whether Animate is running
  * @param options.timeoutMs Timeout of one Run in milliseconds (includes launch time)
@@ -127,15 +162,18 @@ export function createRunner(options: {
         if (Date.now() >= deadline) {
             throw timedOut();
         }
-        if (!(await options.isRunning())) {
+        // A hung check must not hold the queue: the deadline ends it like any other Run.
+        if (!(await beforeDeadline(options.isRunning(), deadline, timedOut))) {
             throw new Error("Animate not running: start Adobe Animate and try again");
         }
         if (Date.now() >= deadline) {
             throw timedOut();
         }
-        await mkdir(options.dir, { recursive: true, mode: 0o700 });
-        // mkdir's mode has no effect on an existing directory
-        await chmod(options.dir, 0o700);
+        const created = await mkdir(options.dir, { recursive: true, mode: 0o700 });
+        // mkdir's mode has no effect on an existing directory, which keeps its owner's mode.
+        if (created) {
+            await chmod(options.dir, 0o700);
+        }
         await removeStaleFiles(options.dir);
         const runId = randomUUID();
         const runFile = join(options.dir, `${runId}.jsfl`);
@@ -149,30 +187,11 @@ export function createRunner(options: {
             if (Date.now() >= deadline) {
                 throw timedOut();
             }
-            let timer: NodeJS.Timeout | undefined;
-            try {
-                onLaunch();
-                await Promise.race([
-                    options.launch(runFile),
-                    new Promise<never>(
-                        /** Rejects the launch race when the Run timeout expires.
-                         * @param _ Unused resolve callback
-                         * @param reject Rejects the launch race
-                         */
-                        (_, reject) => {
-                            timer = setTimeout(
-                                /** Rejects the pending launch with the timeout error.
-                                 * @returns Timer handle
-                                 */
-                                () => reject(timedOut()),
-                                Math.max(0, deadline - Date.now()),
-                            );
-                        },
-                    ),
-                ]);
-            } finally {
-                clearTimeout(timer);
-            }
+            onLaunch();
+            const controller = new AbortController();
+            await beforeDeadline(options.launch(runFile, controller.signal), deadline, timedOut, () =>
+                controller.abort(),
+            );
             while (Date.now() < deadline) {
                 try {
                     const parsed = JSON.parse(await readFile(resultFile, "utf8")) as {

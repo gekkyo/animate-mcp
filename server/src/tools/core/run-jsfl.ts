@@ -41,15 +41,14 @@ export function createJsflRunner(runner: ToolDeps["runner"]): JsflRunner {
 const RUN_JSFL_INPUT = {
     code: z
         .string()
-        .describe(
-            "Arbitrary JSFL source to execute in Adobe Animate; use only when dedicated tools cannot accomplish the task.",
-        ),
+        .describe("JSFL source to run in Animate; only when dedicated tools cannot.")
+        .meta({ examples: ["fl.getDocumentDOM().name"] }),
 };
 
 export const runJsflTool: ToolDefinition<typeof RUN_JSFL_INPUT, Pick<ToolDeps, "runner">> = {
     name: "run_jsfl",
     description:
-        "Execute arbitrary code as JSFL inside Adobe Animate; it may modify documents or files. Prefer dedicated tools for document, timeline, tween, library, and script operations, and use run_jsfl only as a last resort when they cannot accomplish the task.",
+        "Execute arbitrary code as JSFL inside Adobe Animate; it may modify documents or files. Last resort: prefer dedicated tools.",
     inputSchema: RUN_JSFL_INPUT,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     guidance: {

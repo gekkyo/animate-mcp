@@ -99,6 +99,38 @@ function pathWithFakeCommands(directory: string): string {
     return [directory, process.env.PATH].filter(Boolean).join(delimiter);
 }
 
+/** Reports whether a process id is still alive.
+ * @param pid Process id to probe
+ * @returns Whether the process exists
+ */
+function processAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Polls until a condition holds, so a killed child is observed after the OS reaps it.
+ * @param condition Condition to check
+ * @returns Resolves when the condition holds; rejects after about two seconds
+ */
+async function waitFor(condition: () => boolean): Promise<void> {
+    const deadline = Date.now() + 2_000;
+    while (!condition()) {
+        if (Date.now() > deadline) {
+            throw new Error("condition did not become true in time");
+        }
+        await new Promise(
+            /** Waits for the next poll.
+             * @param resolve Resolves after the delay
+             */
+            (resolve) => setTimeout(resolve, 20),
+        );
+    }
+}
+
 test("installedMacApp selects the newest installed app or its fallback", {
     skip: !IS_MACOS,
 } /** Compares the selected app with the installed Adobe Animate directories.
@@ -185,6 +217,46 @@ test(
                         assert.equal(await isAnimateRunning(), true);
                         process.env.FAKE_TASKLIST_OUTPUT = "INFO: No tasks are running";
                         assert.equal(await isAnimateRunning(), false);
+                    },
+                );
+            },
+        ),
+);
+
+test(
+    "isAnimateRunning kills a hung process check after its timeout",
+    { skip: IS_WINDOWS, timeout: 10_000 },
+    /** Verifies a stalled pgrep is killed and reported instead of blocking forever.
+     * @returns Nothing
+     */
+    async () =>
+        withTempDirectory(
+            "animate-pgrep-timeout-",
+            /** Runs a fake pgrep that never exits.
+             * @param directory Temporary directory for the fake command
+             * @returns Nothing
+             */
+            async (directory) => {
+                const pidFile = join(directory, "pgrep.pid");
+                await createFakeExecutable(
+                    directory,
+                    "pgrep",
+                    `require("node:fs").writeFileSync(process.env.FAKE_PGREP_PID_FILE, String(process.pid));\nsetInterval(() => {}, 1000);\n`,
+                );
+                await withEnvironment(
+                    {
+                        PATH: pathWithFakeCommands(directory),
+                        ANIMATE_MCP_PROCESS_PATTERN: "fake-animate-pattern",
+                        FAKE_PGREP_PID_FILE: pidFile,
+                        ANIMATE_MCP_PROCESS_CHECK_TIMEOUT_MS: "1000",
+                    },
+                    /** Expects the timeout rejection and a dead child process.
+                     * @returns Nothing
+                     */
+                    async () => {
+                        await assert.rejects(isAnimateRunning(), /pgrep timed out after 1000 ms/);
+                        const pid = Number(await readFile(pidFile, "utf8"));
+                        await waitFor(() => !processAlive(pid));
                     },
                 );
             },

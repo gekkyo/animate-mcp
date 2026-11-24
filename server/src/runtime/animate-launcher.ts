@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
 import type { Launcher } from "./runner.js";
 
 const IS_WINDOWS = process.platform === "win32";
+/** Default time limit for the Animate process check, in milliseconds */
+const DEFAULT_CHECK_TIMEOUT_MS = 5_000;
 
 /**
  * Returns the newest "Adobe Animate <year>" in /Applications (2024 if none is found).
@@ -30,6 +32,28 @@ const installedMacApp = () => {
  */
 const macProcessPattern = () =>
     process.env.ANIMATE_MCP_PROCESS_PATTERN ?? "Adobe Animate [0-9]{4}\\.app/Contents/MacOS/Adobe Animate";
+
+/**
+ * Arms the timeout of one Animate process check, so a hung command cannot block Runs forever.
+ * @param child Spawned process-check command
+ * @param command Command name used in the timeout error
+ * @param reject Rejects the check promise
+ * @returns Timer to clear when the child settles
+ */
+function armCheckTimeout(child: ChildProcess, command: string, reject: (error: Error) => void): NodeJS.Timeout {
+    // The override exists so tests can use a short limit; users never need to set it.
+    const timeoutMs = Number(process.env.ANIMATE_MCP_PROCESS_CHECK_TIMEOUT_MS ?? DEFAULT_CHECK_TIMEOUT_MS);
+    return setTimeout(
+        /** Kills the check and reports that it did not answer in time.
+         * @returns Nothing
+         */
+        () => {
+            child.kill("SIGKILL");
+            reject(new Error(`${command} timed out after ${timeoutMs} ms`));
+        },
+        timeoutMs,
+    );
+}
 
 /**
  * Returns the .app bundle of the running Animate, so a Run never starts a second installed version.
@@ -86,9 +110,10 @@ export function launcher(): Launcher {
     return (
         /** Opens the Run file with the selected launch command.
          * @param runFile Absolute path of the Run file
+         * @param signal Aborts the launch and kills its child process when the Run deadline expires
          * @returns Resolves when the launch command exits normally; rejects on launch failure or abnormal exit
          */
-        async (runFile) => {
+        async (runFile, signal) => {
             // Target the running Animate; the newest installed one is only a fallback.
             const launchArgs = isMac ? ["-a", (await runningMacApp()) ?? installedMacApp()] : args;
             return new Promise<void>(
@@ -98,7 +123,7 @@ export function launcher(): Launcher {
                  * @returns Nothing
                  */
                 (resolve, reject) => {
-                    const child = spawn(command, [...launchArgs, runFile], { stdio: "ignore" });
+                    const child = spawn(command, [...launchArgs, runFile], { stdio: "ignore", signal });
                     child.once("error", reject);
                     child.once(
                         "exit",
@@ -116,7 +141,7 @@ export function launcher(): Launcher {
 
 /**
  * Tells whether Animate is running. pgrep -f matches the whole command line, and the pattern can be overridden for tests.
- * @returns Promise<boolean>, true when running (rejects when pgrep cannot be run)
+ * @returns Promise<boolean>, true when running (rejects when pgrep cannot be run or the check times out)
  */
 function isAnimateRunning(): Promise<boolean> {
     if (IS_WINDOWS) {
@@ -133,6 +158,7 @@ function isAnimateRunning(): Promise<boolean> {
                 const child = spawn("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/NH"], {
                     stdio: ["ignore", "pipe", "ignore"],
                 });
+                const timer = armCheckTimeout(child, "tasklist", reject);
                 child.stdout.on(
                     "data",
                     /** Appends a tasklist output chunk for the process check.
@@ -143,7 +169,10 @@ function isAnimateRunning(): Promise<boolean> {
                         output += chunk;
                     },
                 );
-                child.once("error", reject);
+                child.once("error", (error) => {
+                    clearTimeout(timer);
+                    reject(error);
+                });
                 // "close" (not "exit") fires after stdout is fully read
                 child.once(
                     "close",
@@ -151,7 +180,10 @@ function isAnimateRunning(): Promise<boolean> {
                      * Resolves whether tasklist output contains the process image.
                      * @returns Nothing.
                      */
-                    () => resolve(output.toLowerCase().includes(image.toLowerCase())),
+                    () => {
+                        clearTimeout(timer);
+                        resolve(output.toLowerCase().includes(image.toLowerCase()));
+                    },
                 );
             },
         );
@@ -165,14 +197,21 @@ function isAnimateRunning(): Promise<boolean> {
          */
         (resolve, reject) => {
             const child = spawn("pgrep", ["-f", pattern], { stdio: "ignore" });
-            child.once("error", reject);
+            const timer = armCheckTimeout(child, "pgrep", reject);
+            child.once("error", (error) => {
+                clearTimeout(timer);
+                reject(error);
+            });
             child.once(
                 "exit",
                 /** Resolves based on pgrep's exit status.
                  * @param code pgrep exit code
                  * @returns Whether pgrep found a matching process
                  */
-                (code) => resolve(code === 0),
+                (code) => {
+                    clearTimeout(timer);
+                    resolve(code === 0);
+                },
             );
         },
     );

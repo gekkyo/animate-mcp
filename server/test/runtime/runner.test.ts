@@ -1,10 +1,45 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { launcher } from "../../src/runtime/animate-launcher.js";
 import { createRunner } from "../../src/runtime/runner.js";
 import { text, withServer } from "../helpers/fake-animate.js";
+
+/** Reports whether a process id is still alive.
+ * @param pid Process id to probe
+ * @returns Whether the process exists
+ */
+function processAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Polls until a condition holds, so a killed child is observed after the OS reaps it.
+ * @param condition Condition to check
+ * @returns Resolves when the condition holds; rejects after about two seconds
+ */
+async function waitFor(condition: () => boolean): Promise<void> {
+    const deadline = Date.now() + 2_000;
+    while (!condition()) {
+        if (Date.now() > deadline) {
+            throw new Error("condition did not become true in time");
+        }
+        await new Promise(
+            /** Waits for the next poll.
+             * @param resolve Resolves after the delay
+             */
+            (resolve) => setTimeout(resolve, 20),
+        );
+    }
+}
 
 test("run_jsfl success, JSFL error, cleanup", { timeout: 20_000 }, () =>
     withServer({}, async (client, _tempDir, runsDir) => {
@@ -77,12 +112,25 @@ test("concurrent Runs are serialized", { timeout: 20_000 }, () =>
 test("old leftovers in the runs directory are removed on the next Run", { timeout: 20_000 }, () =>
     withServer({}, async (client, _tempDir, runsDir) => {
         await client.callTool({ name: "run_jsfl", arguments: { code: "1" } });
-        const old = join(runsDir, "orphan.result.json");
+        const old = join(runsDir, `${randomUUID()}.result.json`);
         await writeFile(old, "{}");
         const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
         await utimes(old, twoHoursAgo, twoHoursAgo);
         await client.callTool({ name: "run_jsfl", arguments: { code: "1" } });
         assert.deepEqual(await readdir(runsDir), []);
+    }),
+);
+
+test("stale cleanup keeps unrelated files and an existing runs directory's mode", { timeout: 20_000 }, () =>
+    withServer({}, async (client, _tempDir, runsDir) => {
+        await mkdir(runsDir, { recursive: true, mode: 0o755 });
+        const notes = join(runsDir, "notes.txt");
+        await writeFile(notes, "keep me");
+        const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+        await utimes(notes, twoHoursAgo, twoHoursAgo);
+        await client.callTool({ name: "run_jsfl", arguments: { code: "1" } });
+        assert.ok(existsSync(notes), "a file the Runner did not create survives cleanup");
+        assert.equal((await stat(runsDir)).mode & 0o777, 0o755, "a pre-existing runs directory keeps its mode");
     }),
 );
 
@@ -182,6 +230,57 @@ test("per-call timeout covers a stalled Animate-running check", async () => {
         assert.equal(launches, 0, "stalled Run does not launch after its deadline");
     } finally {
         resolveFirstCheck?.(true);
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("a hung Animate-running check releases the queue for the next Run", { timeout: 20_000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "animate-mcp-runner-test-"));
+    let checks = 0;
+    const runner = createRunner({
+        dir,
+        // Fake Animate: writes the Result file as soon as the Run is launched.
+        launch: (runFile) => writeFile(runFile.replace(/\.jsfl$/, ".result.json"), '{"result":2}'),
+        isRunning: () => {
+            checks++;
+            return checks === 1 ? new Promise<boolean>(() => {}) : Promise.resolve(true);
+        },
+        timeoutMs: 2_000,
+        pollMs: 5,
+    });
+    try {
+        await assert.rejects(runner.execute("1", 30), /Run timed out after 30 ms/);
+        assert.equal(await runner.execute("2", 2_000), 2, "the queued Run proceeds after the hung check");
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test("a launch that outlives the Run timeout has its child killed", { timeout: 20_000 }, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "animate-mcp-runner-launch-"));
+    const pidFile = join(dir, "launcher.pid");
+    const command = join(dir, "slow-launcher");
+    await writeFile(command, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
+    await chmod(command, 0o755);
+    const previousCommand = process.env.ANIMATE_MCP_LAUNCH_COMMAND;
+    process.env.ANIMATE_MCP_LAUNCH_COMMAND = command;
+    const runner = createRunner({
+        dir: join(dir, "runs"),
+        launch: launcher(),
+        isRunning: async () => true,
+        timeoutMs: 500,
+    });
+    try {
+        await assert.rejects(runner.execute("1"), /timed out/);
+        await waitFor(() => existsSync(pidFile));
+        const pid = Number(await readFile(pidFile, "utf8"));
+        await waitFor(() => !processAlive(pid));
+    } finally {
+        if (previousCommand === undefined) {
+            delete process.env.ANIMATE_MCP_LAUNCH_COMMAND;
+        } else {
+            process.env.ANIMATE_MCP_LAUNCH_COMMAND = previousCommand;
+        }
         await rm(dir, { recursive: true, force: true });
     }
 });

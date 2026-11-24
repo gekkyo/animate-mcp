@@ -213,6 +213,62 @@ test("install_greensock is a no-op when installed and rejects an incomplete fold
     );
 });
 
+test("install_greensock rejects an oversized download", {
+    timeout: 30_000,
+} /** Verifies the archive size cap rejects an oversized response.
+ * @returns Promise<void> after the assertion completes
+ */, async () => {
+    const server = createServer(
+        /** Advertises a body far above the size cap.
+         * @param _request Incoming HTTP request, unused by this handler
+         * @param response HTTP response
+         * @returns Nothing
+         */
+        (_request, response) => {
+            response.writeHead(200, {
+                "content-type": "application/gzip",
+                "content-length": String(100 * 1024 * 1024),
+            });
+            response.end();
+        },
+    );
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address() as AddressInfo;
+    try {
+        await withServer(
+            { ANIMATE_MCP_GREENSOCK_URL: `http://127.0.0.1:${address.port}/huge.tar.gz` },
+            /** Verifies the oversized response leaves no partial installation.
+             * @param client MCP client connected to the fake server
+             * @param tempDir Temporary document directory
+             * @returns Promise<void> after the assertions complete
+             */
+            async (client, tempDir) => {
+                const result = await client.callTool({ name: "install_greensock", arguments: { confirm: true } });
+                assert.equal(result.isError, true);
+                assert.match(text(result), /Download failed:.*exceeds the \d+ byte limit/);
+                assert.equal(existsSync(join(tempDir, "document", "com", "greensock")), false);
+            },
+        );
+    } finally {
+        await new Promise<void>(
+            /** Closes the oversized-response server.
+             * @param resolveClose Resolves after the server closes
+             * @param rejectClose Rejects if closing fails
+             * @returns Nothing
+             */
+            (resolveClose, rejectClose) =>
+                server.close(
+                    /** Reports whether the local server closed successfully.
+                     * @param error Server-close error, if any
+                     * @returns Nothing
+                     */
+                    (error) => (error ? rejectClose(error) : resolveClose()),
+                ),
+        );
+    }
+});
+
 test("install_greensock cleans up after a failed download", {
     timeout: 30_000,
 } /** Verifies download errors leave no installation directory.
