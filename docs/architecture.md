@@ -2,6 +2,26 @@
 
 Where things live. For terms see [GLOSSARY.md](../GLOSSARY.md); for rules see [CODING_STANDARDS.md](../CODING_STANDARDS.md); for decisions see [docs/adr/](adr/).
 
+## Repository layout
+
+```
+.
+├── server/
+│   ├── src/            TypeScript MCP server
+│   │   ├── index.ts        process entry
+│   │   ├── runtime/        launching Animate, JSFL bundling
+│   │   └── tools/          one folder per area, plus core/
+│   ├── jsfl/           Animate-side scripts, one folder per area, plus shared/
+│   ├── test/           tests mirroring the areas, plus fixtures/ helpers/ cross/
+│   ├── scripts/        dev checks and the call-tool helper
+│   ├── verification/   real-Animate smoke and verification runners
+│   └── dist/           build output
+├── docs/               architecture, ADRs, agent docs
+├── assets/             logo and README images
+├── README.md  TOOLS.md  SMOKE_TESTS.md     user docs (each has a .ja.md)
+└── GLOSSARY.md  CODING_STANDARDS.md        terms and rules
+```
+
 ## Feature areas mirror each other
 
 Every feature area has the same name in three places:

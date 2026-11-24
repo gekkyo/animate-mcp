@@ -15,8 +15,9 @@ AI エージェントから Adobe Animate を操作するための MCP サーバ
 [![CI](https://github.com/gekkyo/animate-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/gekkyo/animate-mcp/actions/workflows/ci.yml)
 [![MCP compatible](https://img.shields.io/badge/MCP-compatible-blue)](https://modelcontextprotocol.io)
 [![npm](https://img.shields.io/npm/v/animate-mcp)](https://www.npmjs.com/package/animate-mcp)
-[![npm downloads](https://img.shields.io/npm/dw/animate-mcp)](https://www.npmjs.com/package/animate-mcp)
 [![license MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+
+[![Animate MCP — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-gekkyo-animate-mcp?utm_source=badge)
 
 </div>
 
@@ -277,7 +278,7 @@ Canvas 出力を Chrome で開いて、コンソールエラーがないか確�
 
     npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'
 
-実機 Animate を使うリリース前の確認は、[スモークテスト](SMOKE_TESTS.ja.md)を参照してください。
+コードの置き場所は[アーキテクチャマップ](docs/architecture.md)を参照してください。実機 Animate を使うリリース前の確認は、[スモークテスト](SMOKE_TESTS.ja.md)を参照してください。
 
 ## ライセンス
 
