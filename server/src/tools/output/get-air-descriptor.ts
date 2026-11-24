@@ -1,16 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SaxesParser } from "saxes";
 import { z } from "zod";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
+import { type AirXmlNode, parseAirXml } from "./lib/air-xml.js";
 
 const INPUT = {
     document: z.string().optional().describe("Open document name; defaults to the only open document"),
     descriptorPath: z.string().optional().describe("Absolute path to an AIR *-app.xml descriptor"),
 };
-
-export type AirDescriptorElement = { name: string; text: string; children: AirDescriptorElement[] };
 
 /**
  * Derives the adjacent AIR descriptor path from a saved FLA path.
@@ -46,47 +44,12 @@ export const AIR_DESCRIPTOR_FIELDS = [
 ] as const;
 
 /**
- * Parses XML elements into a tree while preserving the text content of each element.
- * @param xml Descriptor XML.
- * @returns The root element, if present.
- */
-export function parseAirDescriptorElements(xml: string): AirDescriptorElement | undefined {
-    let root: AirDescriptorElement | undefined;
-    const stack: AirDescriptorElement[] = [];
-    const parser = new SaxesParser({ xmlns: true });
-    parser.on("opentag", (tag) => {
-        const element: AirDescriptorElement = { name: tag.local ?? tag.name, text: "", children: [] };
-        if (stack.length) {
-            stack[stack.length - 1].children.push(element);
-        } else {
-            root = element;
-        }
-        stack.push(element);
-    });
-    /**
-     * Adds XML text to every open element's content.
-     * @param text XML text or CDATA content.
-     * @returns Nothing.
-     */
-    const addText = (text: string) => {
-        for (const element of stack) {
-            element.text += text;
-        }
-    };
-    parser.on("text", addText);
-    parser.on("cdata", addText);
-    parser.on("closetag", () => stack.pop());
-    parser.write(xml).close();
-    return root;
-}
-
-/**
  * Parses an AIR descriptor and returns only its documented fields.
  * @param xml Descriptor XML.
  * @returns The application descriptor fields.
  */
 export function parseAirDescriptor(xml: string) {
-    const root = parseAirDescriptorElements(xml);
+    const root = parseAirXml(xml);
     if (root?.name !== "application") {
         throw new Error("AIR descriptor root element must be application.");
     }
@@ -96,7 +59,7 @@ export function parseAirDescriptor(xml: string) {
      * @param name Child element name.
      * @returns The matching child, if present.
      */
-    const child = (parent: AirDescriptorElement | undefined, name: string) =>
+    const child = (parent: AirXmlNode | undefined, name: string) =>
         parent?.children.find((element) => element.name === name);
     /**
      * Reads trimmed text from a direct child element.
@@ -104,7 +67,7 @@ export function parseAirDescriptor(xml: string) {
      * @param name Child element name.
      * @returns The child's text, if present.
      */
-    const text = (parent: AirDescriptorElement | undefined, name: string) => child(parent, name)?.text.trim();
+    const text = (parent: AirXmlNode | undefined, name: string) => child(parent, name)?.text.trim();
     const initialWindow = child(root, "initialWindow");
     const result: Record<string, unknown> = {};
     for (const { name, parent, type } of AIR_DESCRIPTOR_FIELDS) {

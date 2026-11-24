@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
+import { type Diagnostic, parseCompilerOutput } from "./lib/compiler-output.js";
 import { PANEL_RESULT } from "./lib/panel-result.js";
-import { type Diagnostic, parseCompilerOutput } from "./publish.js";
 
 export const readOutputTool: ToolDefinition = {
     name: "read_output",

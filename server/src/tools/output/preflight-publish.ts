@@ -4,12 +4,8 @@ import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/m
 import { z } from "zod";
 import { isInside } from "../core/paths.js";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
-import {
-    type AirDescriptorElement,
-    airDescriptorPathForFla,
-    missingAirDescriptorDetail,
-    parseAirDescriptorElements,
-} from "./get-air-descriptor.js";
+import { airDescriptorPathForFla, missingAirDescriptorDetail } from "./get-air-descriptor.js";
+import { type AirXmlNode, parseAirXml } from "./lib/air-xml.js";
 
 const INPUT = {
     document: z.string().optional().describe("Open document name; defaults to the only open document"),
@@ -213,9 +209,9 @@ async function checkAir(flaPath: string, playerTarget: string) {
         const readDetail = `AIR descriptor could not be read: ${error instanceof Error ? error.message : String(error)}`;
         return unavailable({ status: "fail", detail: readDetail }, "AIR descriptor could not be parsed.");
     }
-    let application: AirDescriptorElement | undefined;
+    let application: AirXmlNode | undefined;
     try {
-        application = parseAirDescriptorElements(xml);
+        application = parseAirXml(xml);
     } catch (error) {
         const detail = `AIR descriptor is not valid XML: ${error instanceof Error ? error.message : String(error)}`;
         return unavailable({ status: "fail", detail }, "AIR descriptor could not be parsed.");

@@ -7,7 +7,7 @@ import type { Browser } from "playwright-core";
 import { z } from "zod";
 import { isInside } from "../core/paths.js";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
-import { runPublish } from "./publish.js";
+import { runPublish } from "./lib/run-publish.js";
 
 const INPUT = {
     document: z.string().optional().describe("Saved HTML5 Canvas document; defaults to the only open document"),

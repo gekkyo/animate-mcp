@@ -4,8 +4,8 @@ import { join } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
+import { type Diagnostic, parseCompilerOutput } from "./lib/compiler-output.js";
 import { PANEL_RESULT } from "./lib/panel-result.js";
-import { type Diagnostic, parseCompilerOutput } from "./publish.js";
 
 const TEST_MOVIE_INPUT = {
     document: z.string().optional().describe("Saved AS3 document name; defaults to the only open document"),

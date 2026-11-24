@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { copyFile, lstat, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { SaxesParser } from "saxes";
 import { z } from "zod";
 import { isInside } from "../core/paths.js";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 import { AIR_DESCRIPTOR_FIELDS, missingAirDescriptorDetail, resolveAirDescriptor } from "./get-air-descriptor.js";
+import { type AirXmlNode, parseAirXml } from "./lib/air-xml.js";
 
 const INPUT = z.strictObject({
     document: z.string().optional().describe("Open document name; defaults to the only open document"),
@@ -26,15 +26,6 @@ const INPUT = z.strictObject({
 });
 type SetAirDescriptorInput = Parameters<ToolCallback<typeof INPUT>>[0];
 
-type Node = {
-    name: string;
-    openEnd: number;
-    start: number;
-    closeStart: number;
-    end: number;
-    selfClosing: boolean;
-    children: Node[];
-};
 type Edit = { start: number; end: number; text: string };
 const descriptorLocks = new Map<string, Promise<void>>();
 
@@ -122,39 +113,8 @@ async function withDescriptorLock<T>(path: string, action: () => Promise<T>): Pr
  * @param xml Descriptor source.
  * @returns The root element and its descendants.
  */
-function locateElements(xml: string): Node {
-    let root: Node | undefined;
-    const stack: Node[] = [];
-    const parser = new SaxesParser({ xmlns: true });
-    parser.on("opentag", (tag) => {
-        const openEnd = parser.position;
-        const start = xml.lastIndexOf("<", openEnd - 1);
-        const node: Node = {
-            name: tag.local ?? tag.name,
-            start,
-            openEnd,
-            closeStart: openEnd,
-            end: openEnd,
-            selfClosing: tag.isSelfClosing,
-            children: [],
-        };
-        if (stack.length) {
-            stack[stack.length - 1].children.push(node);
-        } else {
-            root = node;
-        }
-        stack.push(node);
-    });
-    parser.on("closetag", () => {
-        const node = stack.pop();
-        if (node) {
-            node.end = parser.position;
-            if (!node.selfClosing) {
-                node.closeStart = Math.max(node.openEnd, xml.lastIndexOf("</", parser.position));
-            }
-        }
-    });
-    parser.write(xml).close();
+function locateElements(xml: string): AirXmlNode {
+    const root = parseAirXml(xml);
     if (root?.name !== "application") {
         throw new Error("AIR descriptor root element must be application.");
     }
@@ -275,14 +235,14 @@ async function setAirDescriptorAtPath(args: SetAirDescriptorInput, path: string,
      * @param name Child element name.
      * @returns Matching children.
      */
-    const childrenNamed = (node: Node, name: string) => node.children.filter((child) => child.name === name);
+    const childrenNamed = (node: AirXmlNode, name: string) => node.children.filter((child) => child.name === name);
     /**
      * Finds a unique direct child element.
      * @param node Parent XML element.
      * @param name Child element name.
      * @returns Matching child if present.
      */
-    const uniqueChild = (node: Node, name: string) => {
+    const uniqueChild = (node: AirXmlNode, name: string) => {
         const found = childrenNamed(node, name);
         if (found.length > 1) {
             throw new Error(`AIR descriptor has ambiguous duplicate <${name}> elements.`);
@@ -298,7 +258,7 @@ async function setAirDescriptorAtPath(args: SetAirDescriptorInput, path: string,
      * @param encoded Whether the value is XML text or already serialized markup.
      * @returns Nothing.
      */
-    const patchChild = (parent: Node, name: string, value: string | null, encoded = true) => {
+    const patchChild = (parent: AirXmlNode, name: string, value: string | null, encoded = true) => {
         const found = uniqueChild(parent, name);
         if (value === null) {
             if (found) {

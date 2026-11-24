@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ToolDeps } from "../../src/tools/core/tool-definition.js";
-import { runGetAirDescriptor } from "../../src/tools/output/get-air-descriptor.js";
+import { parseAirDescriptor, runGetAirDescriptor } from "../../src/tools/output/get-air-descriptor.js";
+import { parseAirXml } from "../../src/tools/output/lib/air-xml.js";
 import { createFakeJsfl } from "../helpers/fake-jsfl.js";
 
 const deps: ToolDeps = {
@@ -20,6 +21,45 @@ const deps: ToolDeps = {
     },
 };
 const expectedIds = { desktop: "test-desktop", android: "android", ios: "jp.papipop.sample" };
+
+test("characterizes entity, comment, CDATA, and nested text semantics", () => {
+    const xml = [
+        "<application>",
+        "  <id>a&amp;b&#169;<!-- note -->c</id>",
+        "  <icon><image16x16>x.png</image16x16></icon>",
+        '  <android><manifestAdditions><![CDATA[<manifest a="1&2"/>]]></manifestAdditions></android>',
+        "</application>",
+    ].join("\n");
+    const root = parseAirXml(xml);
+    assert.equal(root?.name, "application");
+    // Text and CDATA append to every open ancestor; comments contribute nothing.
+    assert.equal(root?.text, '\n  a&b©c\n  x.png\n  <manifest a="1&2"/>\n');
+    assert.deepEqual(
+        root?.children.map((element) => [element.name, element.text]),
+        [
+            ["id", "a&b©c"],
+            ["icon", "x.png"],
+            ["android", '<manifest a="1&2"/>'],
+        ],
+    );
+    const descriptor = parseAirDescriptor(xml);
+    assert.equal(descriptor.id, "a&b©c");
+    assert.deepEqual(descriptor.icon, { image16x16: "x.png" });
+    assert.equal(descriptor.manifestAdditions, '<manifest a="1&2"/>');
+});
+
+test("characterizes element source offsets and self-closing state", () => {
+    const xml =
+        '<a:application xmlns:a="urn:a"><a:initialWindow/><a:id>x</a:id><a:filename>f</a:filename></a:application>';
+    const root = parseAirXml(xml);
+    const [window, id] = root?.children ?? [];
+    assert.equal(window?.selfClosing, true);
+    assert.equal(xml.slice(window?.start, window?.openEnd), "<a:initialWindow/>");
+    assert.deepEqual([window?.closeStart, window?.end], [window?.openEnd, window?.openEnd]);
+    assert.equal(id?.selfClosing, false);
+    assert.equal(xml.slice(id?.start, id?.openEnd), "<a:id>");
+    assert.equal(xml.slice(id?.closeStart, id?.end), "</a:id>");
+});
 
 test("reads the whitelisted AIR descriptor fields without Animate", async () => {
     const dir = await mkdtemp(join(tmpdir(), "air-descriptor-"));

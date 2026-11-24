@@ -83,6 +83,38 @@ test("deletes optional fields and rejects invalid values and ambiguous input", a
     }
 });
 
+test("edits a last child element without consuming the parent's closing tag", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "air-descriptor-"));
+    try {
+        const path = join(dir, "last-child-app.xml");
+        const cases = [
+            {
+                xml: "<application><id>a</id></application>",
+                patch: { id: "b" },
+                expected: "<application><id>b</id></application>",
+            },
+            {
+                xml: "<application><initialWindow><renderMode>auto</renderMode></initialWindow></application>",
+                patch: { renderMode: "cpu" as const },
+                expected: "<application><initialWindow><renderMode>cpu</renderMode></initialWindow></application>",
+            },
+            {
+                xml: "<application><android><manifestAdditions><![CDATA[<manifest/>]]></manifestAdditions></android></application>",
+                patch: { manifestAdditions: '<manifest a="1"/>' },
+                expected:
+                    '<application><android><manifestAdditions><![CDATA[<manifest a="1"/>]]></manifestAdditions></android></application>',
+            },
+        ];
+        for (const { xml, patch, expected } of cases) {
+            await writeFile(path, xml);
+            await runSetAirDescriptor({ dryRun: false, descriptorPath: path, ...patch }, deps);
+            assert.equal(await readFile(path, "utf8"), expected);
+        }
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test("updates self-closing target elements and refuses whole-list replacement over comments", async () => {
     const dir = await mkdtemp(join(tmpdir(), "air-descriptor-"));
     try {

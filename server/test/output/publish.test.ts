@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseCompilerOutput } from "../../src/tools/output/publish.js";
+import { parseCompilerOutput } from "../../src/tools/output/lib/compiler-output.js";
 import { text, withServer } from "../helpers/fake-animate.js";
 
 test("compiler output parser handles Japanese and English diagnostics, duplicates and clean summaries", () => {
