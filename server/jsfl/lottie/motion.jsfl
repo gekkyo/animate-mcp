@@ -573,7 +573,9 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to) {
                 for (var sampledIndex = 0; sampledIndex < matrices.length; sampledIndex++) {
                     var key = bakeKey(scope, layerIndex, frameIndex + sampledIndex);
                     motionMatrices[key] = matrices[sampledIndex];
-                    motionAlphas[key] = alphas[sampledIndex];
+                    // Only an alpha-supported span may override the element's own color effect; an
+                    // unsupported tint/advanced/brightness must still reach the color-effect diagnostic.
+                    if (alphaSupported) motionAlphas[key] = alphas[sampledIndex];
                     bakeResults[key] = "motion";
                 }
                 if (alphaCurve) {
@@ -589,7 +591,10 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to) {
                     var transform = motionTransformFromSpan(state, xml, startElement, poses, frameIndex,
                         frameIndex + length, motionUnits, from, to);
                     if (transform) {
-                        transform.alpha = alphas[0];
+                        // Only an alpha-supported span may turn the instance row's color mode into
+                        // "alpha"; a tint/advanced/brightness element must keep its own mode so the
+                        // row is rejected and the flatten path reports color-effect.
+                        if (alphaSupported) transform.alpha = alphas[0];
                         motionTransformData[bakeKey(scope, layerIndex, frameIndex)] = transform;
                         for (var transformFrame = frameIndex; transformFrame <= frameIndex + length;
                             transformFrame++) {

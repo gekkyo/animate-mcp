@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { rotation, runGroupExport, verticesAt } from "./group-helpers.js";
+import { motionTransformXml, rotation, runGroupExport, transformPose, verticesAt } from "./group-helpers.js";
 import { callExportLottie, extraction, extractionWithRows } from "./payload.js";
 
 test("Lottie export samples a Motion span followed by a plain keyframe", async () => {
@@ -292,6 +292,109 @@ test("Lottie export samples a Motion tween in an unsaved document", async () => 
     assert.equal(run.error, undefined);
     assert.equal(run.modifiedCallCount(), 0);
     assert.ok(String(run.result).split("\n").includes("D|0|Move|tween-baked|motion"));
+});
+
+test("Lottie export reports a Motion span with an unsupported instance color as color-effect", async () => {
+    for (const startColorMode of ["tint", "advanced", "brightness"]) {
+        const run = await runGroupExport({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode,
+                matrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+            },
+        });
+        assert.equal(run.error, undefined, String(run.error));
+        const rows = String(run.result).split("\n");
+        for (const frame of [0, 1, 2]) {
+            assert.ok(rows.includes(`D|${frame}|Move|color-effect|`), `${startColorMode}: ${rows.join(";")}`);
+        }
+        // The sampled pose must not be emitted silently for an unsupported color effect.
+        assert.ok(!rows.some((row) => row.startsWith("S|")), `${startColorMode}: ${rows.join(";")}`);
+    }
+});
+
+test("Lottie export reports an inner Motion span with an unsupported color as color-effect", async () => {
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Inner",
+                contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
+                innerMotion: true,
+                innerMatrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+                childColorMode: "tint",
+            },
+            { name: "InnerBox", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = String(run.result).split("\n");
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Inner|color-effect|`), rows.join(";"));
+    }
+    assert.ok(!rows.some((row) => row.startsWith("S|")), rows.join(";"));
+});
+
+test("Lottie export rejects a Motion instance row whose element carries an unsupported color", async () => {
+    for (const startColorMode of ["tint", "advanced", "brightness"]) {
+        const run = await runGroupExport({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: 3,
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode,
+                motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+                matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+            },
+        });
+        assert.equal(run.error, undefined, String(run.error));
+        const rows = String(run.result).split("\n");
+        assert.ok(!rows.some((row) => row.startsWith("I|")), `${startColorMode}: ${rows.join(";")}`);
+        assert.ok(!rows.some((row) => row.startsWith("S|")), `${startColorMode}: ${rows.join(";")}`);
+        for (const frame of [0, 1, 2]) {
+            assert.ok(rows.includes(`D|${frame}|Move|color-effect|`), `${startColorMode}: ${rows.join(";")}`);
+        }
+    }
+});
+
+test("Lottie export rejects an inner Motion instance row whose element carries an unsupported color", async () => {
+    for (const childColorMode of ["tint", "advanced", "brightness"]) {
+        const run = await runGroupExport({
+            symbols: [
+                {
+                    name: "Inner",
+                    contents: Array.from({ length: 3 }, () => ["nested:Box"]),
+                    innerMotion: true,
+                    childColorMode,
+                    innerMatrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+                    motionXML: motionTransformXml({
+                        x: [0, 200],
+                        y: [0, 50],
+                        rotation: [0, 60],
+                        scale: [100, 150],
+                    }),
+                },
+                { name: "Box", onStage: false, contents: [["shape"]] },
+            ],
+            parentFrameCount: 3,
+        });
+        assert.equal(run.error, undefined, String(run.error));
+        const rows = String(run.result).split("\n");
+        assert.ok(
+            !rows.some((row) => row.startsWith("I|") && row.includes("Box")),
+            `${childColorMode}: ${rows.join(";")}`,
+        );
+        assert.ok(!rows.some((row) => row.startsWith("S|")), `${childColorMode}: ${rows.join(";")}`);
+        for (const frame of [0, 1, 2]) {
+            assert.ok(rows.includes(`D|${frame}|Inner|color-effect|`), `${childColorMode}: ${rows.join(";")}`);
+        }
+    }
 });
 
 test("Lottie export bakes a Classic tween inside a symbol timeline", async () => {

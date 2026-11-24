@@ -735,13 +735,20 @@ export async function runExportLottieJsfl(options: {
             // A Motion object's span runs through its terminal keyframe; Classic's end keyframe is plain.
             const inSpan = span.motionObject || frameIndex < span.end;
             const spanFrameItem = frameIndex === span.end && endItem ? endItem : spanItem;
+            // A Motion color effect is one instance property, so every frame of its span reads it.
+            let spanColorMode = instance.colorMode;
+            let spanColorAlphaPercent = instance.colorAlphaPercent;
+            if (frameIndex === span.start || (span.motionObject && frameIndex <= span.end)) {
+                spanColorMode = span.startColorMode;
+                spanColorAlphaPercent = span.startColorAlphaPercent;
+            }
             const element: Record<string, unknown> = {
                 ...instance,
                 ...(spanFrameItem ? { libraryItem: spanFrameItem } : {}),
                 ...(span.symbolType ? { symbolType: span.symbolType } : {}),
                 matrix: span.matrices[inSpan ? 0 : span.end - span.start],
-                colorMode: frameIndex === span.start ? span.startColorMode : instance.colorMode,
-                colorAlphaPercent: frameIndex === span.start ? span.startColorAlphaPercent : instance.colorAlphaPercent,
+                colorMode: spanColorMode,
+                colorAlphaPercent: spanColorAlphaPercent,
             };
             if (span.motionObject) {
                 // Motion frames interpolate only through live property reads; the matrix stays stale.
