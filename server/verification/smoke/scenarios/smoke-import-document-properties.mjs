@@ -2,6 +2,7 @@
 // Animate must already be running. Assets and the saved disposable FLA stay under the approved temp directory.
 import assert from "node:assert/strict";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
@@ -11,7 +12,6 @@ import { registerSetDocumentProperties } from "../../../dist/tools/document/set-
 import { registerImportAssets } from "../../../dist/tools/library/import-assets.js";
 import { closeDocumentByPath, createSavedAs3Document, toolHandler } from "../lib/smoke-lib.mjs";
 
-const TEMP_ROOT = "/private/var/folders/c2/dmv_gdrs3jzcjpbgsv8t2k4c0000gn/T/opencode";
 const runJsfl = toolHandler(registerRunJsfl);
 const importAssets = toolHandler(registerImportAssets);
 const setDocumentProperties = toolHandler(registerSetDocumentProperties);
@@ -159,7 +159,7 @@ const librarySnapshot = (pathURI) =>
 const selectedLibraryItems = (pathURI) =>
     `(function () { var __path = ${JSON.stringify(pathURI)}, __docs = fl.documents || [], __doc = null, __selected = []; for (var __i = 0; __i < __docs.length; __i++) if (__docs[__i].pathURI === __path) __doc = __docs[__i]; if (!__doc) throw new Error("Disposable FLA not open"); var __items = __doc.library.getSelectedItems() || []; for (__i = 0; __i < __items.length; __i++) __selected.push(String(__items[__i].name)); return __selected.join("\\n"); })()`;
 
-const tempDir = await mkdtemp(join(TEMP_ROOT, "import-document-properties-"));
+const tempDir = await mkdtemp(join(tmpdir(), "animate-mcp-import-document-properties-"));
 const stem = basename(tempDir).replace(/[^A-Za-z0-9_]/g, "_");
 const imageName = `${stem}.png`;
 const audioName = `${stem}.wav`;

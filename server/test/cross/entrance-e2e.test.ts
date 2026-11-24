@@ -38,7 +38,8 @@ test("Entrance stdio accepts cancellation and remains usable", { timeout: 10_000
             );
 
             const logPath = join(tempDir, "log");
-            for (let attempt = 0; attempt < 100; attempt += 1) {
+            const deadline = Date.now() + 8000;
+            while (Date.now() < deadline) {
                 try {
                     if ((await readFile(logPath, "utf8")).includes("start")) {
                         break;

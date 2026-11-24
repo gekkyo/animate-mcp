@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runSequentialBatch } from "../batch-lib.mjs";
-import { runSmokeBatch } from "../smoke/smoke-all.mjs";
+import { runScript, runSmokeBatch } from "../smoke/smoke-all.mjs";
 import { runPromptBatch, runVerification } from "../verify-batch.mjs";
 
 /** Creates an isolated evidence directory for one focused test.
@@ -13,6 +13,53 @@ import { runPromptBatch, runVerification } from "../verify-batch.mjs";
 async function temporaryDirectory() {
     return mkdtemp(join(tmpdir(), "animate-verification-batch-"));
 }
+
+test("smoke timeout kills the scenario process group and its grandchild", {
+    skip: process.platform === "win32",
+}, async () => {
+    const directory = await temporaryDirectory();
+    const pidFile = join(directory, "grandchild.pid");
+    const script = join(directory, "fake-scenario.mjs");
+    let grandchildPid;
+    try {
+        await writeFile(
+            script,
+            [
+                'import { spawn } from "node:child_process";',
+                'import { writeFileSync } from "node:fs";',
+                'const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });',
+                `writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));`,
+                "setInterval(() => {}, 1000);",
+            ].join("\n"),
+        );
+        const outcome = await runScript(script, { timeoutMs: 500 });
+        assert.match(outcome.stderr, /Timed out/);
+        grandchildPid = Number((await readFile(pidFile, "utf8")).trim());
+        assert.ok(grandchildPid > 0, "fake scenario did not report its grandchild pid");
+        for (let attempt = 0; attempt < 100; attempt++) {
+            try {
+                process.kill(grandchildPid, 0);
+            } catch (error) {
+                if (error.code === "ESRCH") {
+                    break;
+                }
+            }
+            await new Promise((done) => setTimeout(done, 100));
+        }
+        assert.throws(() => process.kill(grandchildPid, 0), { code: "ESRCH" });
+    } finally {
+        if (grandchildPid) {
+            try {
+                process.kill(grandchildPid, "SIGKILL");
+            } catch (error) {
+                if (error.code !== "ESRCH") {
+                    console.error("Could not kill test grandchild:", error);
+                }
+            }
+        }
+        await rm(directory, { recursive: true, force: true });
+    }
+});
 
 test("batch runs each item once and stops after three consecutive failures", async () => {
     const runDir = await temporaryDirectory();

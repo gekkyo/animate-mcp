@@ -1,4 +1,6 @@
 node_modules/
+.env*
+!.env.example
 server/dist/
 .idea/
 .DS_Store

@@ -8,4 +8,4 @@ Verified on Animate 2027 (macOS, ja and en UI). Animate 2024 and AS3 warnings-on
 - `fl.setActiveWindow(doc)` takes effect only after the Run returns, and `fl.compilerErrors` follows the previously focused window. Activate in one Run, publish and save in a second.
 - HTML5 Canvas: `fl.compilerErrors` throws and errors are undetectable, so `ok:true` only means Publish ran. Check `doc.type` first.
 - Unsaved documents have no `pathURI`; refuse them. Do not use `.swf` existence as a success signal (stale files persist).
-- Real-Animate check: `server/verification/smoke/smoke-publish.mjs`.
+- Real-Animate check: `server/verification/smoke/scenarios/smoke-publish.mjs`.

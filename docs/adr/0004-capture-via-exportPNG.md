@@ -9,4 +9,4 @@ Verified on Animate 2027 (macOS), AS3 and HTML5 Canvas, saved and unsaved. Anima
 - Captures go to `~/.animate-mcp/captures/<document>/`, not `exports/`, which `export_scripts` owns and replaces.
 - `doc.modified` is always `undefined`: Animate's dirty marker after a capture is unchecked.
 - JSFL: calling `JSON.stringify` after saving a new document failed in a smoke-setup script; create and save in one Run, verify in another.
-- Real-Animate check: `server/verification/smoke/smoke-capture-frame.mjs`.
+- Real-Animate check: `server/verification/smoke/scenarios/smoke-capture-frame.mjs`.

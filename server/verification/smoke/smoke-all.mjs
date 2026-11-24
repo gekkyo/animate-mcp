@@ -40,18 +40,45 @@ async function closeAnchor(anchor) {
 /**
  * Runs one smoke script and captures its output and exit status.
  * @param script Path to the smoke script.
+ * @param options Optional timeout override for focused tests.
+ * @param options.timeoutMs Timeout in milliseconds.
  * @returns Child process outcome.
  */
-function runScript(script) {
+export function runScript(script, { timeoutMs = SCRIPT_TIMEOUT_MS } = {}) {
     return new Promise((resolve) => {
+        // POSIX: own process group so a timeout also kills harness-spawned Chromium.
+        const detached = process.platform !== "win32";
         const child = spawn(process.execPath, [script], {
             env: process.env,
             stdio: ["inherit", "pipe", "pipe"],
+            detached,
         });
         let stdout = "";
         let stderr = "";
         let settled = false;
         let forceKillTimer;
+
+        /**
+         * Signals the scenario's whole process group, falling back to the child alone.
+         * @param signal Signal name.
+         * @returns Nothing.
+         */
+        const killTree = (signal) => {
+            if (!child.pid) {
+                return;
+            }
+            if (detached) {
+                try {
+                    process.kill(-child.pid, signal);
+                    return;
+                } catch (error) {
+                    if (error.code === "ESRCH") {
+                        return;
+                    }
+                }
+            }
+            child.kill(signal);
+        };
 
         /**
          * Completes the child process once and releases its timeout.
@@ -64,7 +91,6 @@ function runScript(script) {
             }
             settled = true;
             clearTimeout(timeout);
-            clearTimeout(forceKillTimer);
             resolve({ exitCode, stdout, stderr });
         };
 
@@ -86,9 +112,11 @@ function runScript(script) {
 
         const timeout = setTimeout(() => {
             stderr += "\nTimed out after 10 minutes.";
-            child.kill("SIGTERM");
-            forceKillTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
-        }, SCRIPT_TIMEOUT_MS);
+            killTree("SIGTERM");
+            // Survives an early child exit so a SIGTERM-ignoring grandchild still dies; unref keeps it from holding the batch open.
+            forceKillTimer = setTimeout(() => killTree("SIGKILL"), 5000);
+            forceKillTimer.unref();
+        }, timeoutMs);
     });
 }
 
