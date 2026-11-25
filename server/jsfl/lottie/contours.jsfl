@@ -276,7 +276,8 @@ function readOpenContours(contours) {
 /**
  * Extracts one contour with an optional fill and uniform solid stroke.
  * @param shape Raw Animate shape.
- * @returns Extracted fill/stroke/orientation/points or an unsupported kind.
+ * @returns Extracted fill/stroke/orientation/points, plus a diagnostic when an ignored interior
+ *   fill was dropped, or an unsupported kind.
  */
 function readRectangle(shape) {
     var contours = shape.contours;
@@ -296,6 +297,7 @@ function readRectangle(shape) {
     var contour = null;
     var solidInteriorCount = 0;
     var interiorNoFillContours = [];
+    var unsupportedFill = false;
     for (var contourIndex = 0; contourIndex < contours.length; contourIndex++) {
         var candidate = contours[contourIndex];
         if (!candidate.interior) {
@@ -306,6 +308,10 @@ function readRectangle(shape) {
             solidInteriorCount++;
         } else if (candidate.fill && candidate.fill.style === "noFill") {
             interiorNoFillContours.push(candidate);
+        } else if (candidate.fill) {
+            // Gradient fills have no Lottie item here; a supported solid contour still exports, but
+            // the dropped fill must be reported instead of disappearing silently.
+            unsupportedFill = true;
         }
     }
     if (solidInteriorCount && interiorNoFillContours.length) {
@@ -443,14 +449,17 @@ function readRectangle(shape) {
     }
     var stroke = strokeResult.stroke;
     var fillColor = contour.fill && contour.fill.style === "solid" ? String(contour.fill.color) : "";
+    // The ignored gradient fill names an existing kind, so one diagnostic field rides the path.
+    var diagnostic = unsupportedFill ? "non-solid-fill" : undefined;
     if (!stroke && !fillColor) {
-        return { skip: true };
+        return { skip: true, diagnostic: diagnostic };
     }
     if (!curved && points.length !== 4) {
         return { kind: "curve" };
     }
     if (curved) {
-        return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points };
+        return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points,
+            diagnostic: diagnostic };
     }
     var minX = points[0][0];
     var maxX = points[0][0];
@@ -474,5 +483,6 @@ function readRectangle(shape) {
     ) {
         return { kind: "non-rectangle" };
     }
-    return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points };
+    return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points,
+        diagnostic: diagnostic };
 }

@@ -77,6 +77,8 @@ export type SymbolFixture = {
         control?: [number, number];
         controlFailure?: "throw" | "non-finite";
     }[];
+    /** Adds an interior gradient contour beside the solid one, like a mixed-filled raw shape. */
+    innerGradientFill?: boolean;
 };
 
 /** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
@@ -238,7 +240,16 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                 fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
                 getHalfEdge: () => symbolHalfEdges[0],
             };
-            return { elementType: "shape", contours: [{ interior: false }, contour] };
+            return {
+                elementType: "shape",
+                contours: [
+                    { interior: false },
+                    ...(symbol.innerGradientFill
+                        ? [{ interior: true, fill: { style: "linearGradient", color: "#00000000" } }]
+                        : []),
+                    contour,
+                ],
+            };
         }),
     }));
     if (symbol.innerSpan) {

@@ -65,7 +65,10 @@ type TweenSpanFixture = {
  * @param options.edgeOverrides Per-edge Animate Edge values.
  * @param options.throwAtFrame Optional frame index whose elements getter throws.
  * @param options.fillColor Optional solid fill color.
- * @param options.interiorNoFill Whether to add an interior noFill contour.
+ * @param options.interiorNoFill Whether to add an interior noFill contour with real half-edges and no stroke.
+ * @param options.interiorGradientFill Whether to add an interior gradient-filled contour.
+ * @param options.interiorBitmapFill Whether to add an interior bitmap-filled contour.
+ * @param options.gradientFill Whether the main contour uses an unsupported gradient fill.
  * @param options.duplicateSolid Whether to duplicate the solid contour.
  * @param options.multipleShapes Whether to add a second overlapping raw shape.
  * @param options.symbols Symbol instance fixtures with local timelines and transforms.
@@ -198,6 +201,9 @@ export async function runExportLottieJsfl(options: {
     throwAtFrame?: number;
     fillColor?: string;
     interiorNoFill?: boolean;
+    interiorGradientFill?: boolean;
+    interiorBitmapFill?: boolean;
+    gradientFill?: boolean;
     duplicateSolid?: boolean;
     multipleShapes?: boolean;
     mainScripts?: Record<number, string>;
@@ -374,6 +380,17 @@ export async function runExportLottieJsfl(options: {
             };
         },
     }));
+    // A hole/noFill region is a real contour with half-edges but no stroke, like Animate's readback.
+    type StageHalfEdge = (typeof halfEdges)[number];
+    const noFillHalfEdges: StageHalfEdge[] = halfEdges.map((edge, index) => ({
+        id: halfEdges.length + index + 1,
+        getVertex: () => edge.getVertex(),
+        getNext: () => noFillHalfEdges[(index + 1) % noFillHalfEdges.length],
+        getEdge: () => {
+            const info = edge.getEdge();
+            return { id: info.id, isLine: info.isLine, stroke: null, getControl: info.getControl };
+        },
+    }));
     const openContours = options.openPaths?.map((path, pathIndex) => {
         const segments = options.reverseOpenWalk ? [...path].reverse() : path;
         const directed = [
@@ -417,15 +434,34 @@ export async function runExportLottieJsfl(options: {
             getHalfEdge: () => contourEdges[0],
         };
     });
+    let contourFill: { style: string; color?: string } = { style: "solid", color: options.fillColor ?? "#123456" };
+    if (options.noFill) {
+        contourFill = { style: "noFill" };
+    } else if (options.gradientFill) {
+        contourFill = { style: "linearGradient", color: "#0000CC" };
+    }
     const solidContour = {
         interior: !options.contourOpen,
         orientation: options.contourOpen ? 0 : 1,
-        fill: options.noFill ? { style: "noFill" } : { style: "solid", color: options.fillColor ?? "#123456" },
+        fill: contourFill,
         getHalfEdge: () => halfEdges[0],
     };
     let contours = [
         { interior: false, fill: { style: "noFill" } },
-        ...(options.interiorNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
+        ...(options.interiorNoFill
+            ? [
+                  {
+                      interior: true,
+                      orientation: -1,
+                      fill: { style: "noFill" },
+                      getHalfEdge: () => noFillHalfEdges[0],
+                  },
+              ]
+            : []),
+        ...(options.interiorGradientFill
+            ? [{ interior: true, fill: { style: "linearGradient", color: "#00000000" } }]
+            : []),
+        ...(options.interiorBitmapFill ? [{ interior: true, fill: { style: "bitmapFill", color: "#00000000" } }] : []),
         solidContour,
         ...(options.duplicateSolid ? [solidContour] : []),
     ];

@@ -101,6 +101,9 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                     }
                 } else if (isRawShape(child)) {
                     var rectangle = readRectangle(child.contours ? child : child.shape);
+                    if (rectangle.diagnostic) {
+                        diag(state, parentFrame, layerName, rectangle.diagnostic);
+                    }
                     if (rectangle.kind) {
                         diag(state, parentFrame, layerName, rectangle.kind);
                     } else if (rectangle.skip) {
@@ -288,6 +291,10 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                         var entry = shapes[shapeIndex];
                         if (entry.skip || entry.instance) continue;
                         var rectangle = entry.rectangle || readRectangle(entry.shape);
+                        // A symbol descendant was already reported when its definition was read.
+                        if (!entry.rectangle && rectangle.diagnostic) {
+                            diag(state, frameIndex, entry.layerName, rectangle.diagnostic);
+                        }
                         if (rectangle.kind) {
                             diag(state, frameIndex, entry.layerName, rectangle.kind);
                         } else if (rectangle.skip) {

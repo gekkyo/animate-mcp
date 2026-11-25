@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { runExportLottieJsfl } from "./harness.js";
-import { firstXs } from "./payload.js";
+import { callExportLottie, firstXs, stageLayerNames } from "./payload.js";
 
 test("production export_lottie JSFL uses instance symbolType for playback and unsupported types", async () => {
     const contents = [["shape"], ["shape"], ["shape"]];
@@ -282,4 +285,68 @@ test("production export_lottie JSFL reverses back-to-front elements within stage
         rows.map((row) => Number(row.split("|")[2])),
         [0, 1, 2],
     );
+});
+
+test("production export_lottie JSFL keeps a symbol definition's solid path and diagnoses its gradient fill", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "Mixed", contents: [["shape"], ["shape"]], innerGradientFill: true }],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.match(String(result), /^I\|0\|Mixed\|Mixed\|/m);
+    assert.match(String(result), /^D\|0\|Inner\|non-solid-fill\|$/m);
+    const definitionShape = rows.find((row) => row.startsWith("S|"));
+    assert.ok(definitionShape, rows.join(";"));
+    assert.match(definitionShape, /\|#123456\|1\|/);
+    // stageLayerNames runs convert, so a slot or kind collision would throw here.
+    assert.deepEqual(stageLayerNames(result), ["Mixed"]);
+
+    // A flattened (ineligible) instance reads inner shapes through readSymbol; same rule applies.
+    const flattened = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "Mixed",
+                contents: [["shape"]],
+                innerGradientFill: true,
+                matrix: { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 },
+            },
+        ],
+    });
+    assert.equal(flattened.error, undefined);
+    assert.match(String(flattened.result), /^D\|0\|Mixed\|non-solid-fill\|$/m);
+    assert.match(String(flattened.result), /^S\|0\|0\|Mixed\|#123456\|1\|/m);
+    assert.doesNotMatch(String(flattened.result), /^I\|/m);
+    // readSymbol already reported it; the stage pass must not add a second wire row.
+    assert.equal(
+        String(flattened.result)
+            .split("\n")
+            .filter((row) => row === "D|0|Mixed|non-solid-fill|").length,
+        1,
+    );
+
+    // A one-frame symbol is compact-eligible, but its definition still reports the dropped fill.
+    const oneFrame = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [{ name: "Mixed", contents: [["shape"]], innerGradientFill: true }],
+    });
+    assert.equal(oneFrame.error, undefined);
+    assert.match(String(oneFrame.result), /^D\|0\|Inner\|non-solid-fill\|$/m);
+    assert.match(String(oneFrame.result), /^S\|0\|0\|Inner\|#123456\|1\|/m);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-nested-gradient-"));
+    const outputDir = join(root, "out");
+    const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(result));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, [
+            { frame: 1, layer: "Inner", kind: "non-solid-fill" },
+            { frame: 2, layer: "Inner", kind: "non-solid-fill" },
+        ]);
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.ok(animation.assets[0].layers[0].shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
 });
