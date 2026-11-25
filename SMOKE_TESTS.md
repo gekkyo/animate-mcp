@@ -6,6 +6,8 @@ Start Animate on a Mac. **Manually save and close open documents**, then run fro
 
 Before each real-Animate run, pass `npm run lint` and the focused VM test of the JSFL you changed (e.g. `npx tsx --test server/test/lottie/*.test.ts`). Fix causes found offline instead of spending a run, and stop at the approved run count. After a failed run, state a cause hypothesis from the evidence before rerunning. Before changing a smoke assertion or tolerance, run `npm run smoke:replay` against the latest green run in `verification-runs/`.
 
+Node 25.2.1 can intermittently fail a strict Lottie replay with an incorrect `measureInk` result. On `verification-runs/lottie-render-2026-11-25T00-34-11-706Z-64696`, the default runtime failed 7 of 35 runs, while `--no-maglev` passed 25 of 25. Maglev is strongly implicated, but the underlying V8 defect is not confirmed. For a diagnostic workaround, run `node --no-maglev server/verification/smoke/replay-lottie-render.mjs --strict verification-runs/<run-ID>`; report the normal-runtime failure separately rather than treating the workaround as a fix.
+
 | Scope | Command | Model billing |
 | --- | --- | --- |
 | Smoke | `npm run build && npm run smoke` | No |
