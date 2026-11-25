@@ -15,12 +15,12 @@ All items in this backlog are intended for completion before release. Conditiona
 - [ ] Preserve independent playback, stacking order, and alpha for nested MovieClips.
 - [ ] Export nested color effects, including tint and brightness, correctly.
 - [ ] Preserve effects that cannot be represented directly, such as blur, with a bitmap fallback where appropriate; evaluate visual quality, file size, and player compatibility.
-- [ ] Make partial exports and unsupported elements hard to miss; investigate outlines that may be omitted without a diagnostic.
+- [ ] Make partial exports and unsupported elements hard to miss. Before the diagnostic fix, a merged shape with solid and linear-gradient interiors silently lost the visible gradient: `verification-runs/probe-gradient-20261125T013605Z-64051` observed this in one AS3 fixture. After the fix, `verification-runs/probe-gradient-fix-20261125T031305Z-52722` confirms that the solid portion remains and `non-solid-fill` reports the missing gradient in an AS3 stage shape. `verification-runs/probe-gradient-expanded-rerun-20261125T042208Z-74560` also checks an AS3 Graphic symbol structurally, Canvas stage linear-gradient/solid, radial-only and bitmap-only shapes, and AS3 stage radial/solid and bitmap-only shapes. Symbol pixels, nested or Canvas symbols, radial or bitmap fills with strokes, and other fill combinations remain unverified in Animate.
 - [ ] Expand support for masks, text, and bitmaps, using direct representation or a bitmap fallback as appropriate. Outline fonts for text and embed image assets in the Lottie output.
 - [ ] Consider how to report incomplete exports with their location, reason, and possible alternatives.
 - [ ] Support Animate fill types and strokes in Lottie export, preserving their appearance through direct representation or a bitmap fallback where appropriate; verify flattened and nested content as well.
 - [ ] Preserve appearance and timing for multi-frame MovieClip Classic alpha tweens, unsupported Motion channels, and frame scripts.
-- [ ] Investigate why Lottie export marks the source FLA dirty and resolve the discrepancy with the documented source-document invariant.
+- [ ] Verify remaining real-Animate edge cases for the source-FLA dirty-state fix. The core fix is in `93508f3`, with VM regression coverage and a passing live smoke (`verification-runs/smoke-2026-11-25T00-33-18-324Z-44747`). Live verification remains open for exception-path preservation of other open documents, slot-retry-only cases, and hoist-phase edge cases.
 - [ ] Measure JSON and embedded-image sizes on representative projects and optimize them without sacrificing visual quality.
 - [ ] Reduce custom-eased tween output size by representing it with a cubic Bézier curve when the approximation stays within an acceptable error tolerance; retain a faithful fallback otherwise.
 
