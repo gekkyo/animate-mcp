@@ -68,4 +68,10 @@
 
 `verification-runs/gradient-extra-20261125-213952-2253/summary.json`、`json-assertions.json`、`probe-final.log` は、実 exporter → lottie-web 5.13.0 の静止矩形5ケース（線形・放射状の回転／非一様 scale と線形 stop alpha）について、`gf` 構造・stop・matrix の検査と Animate 原画との画素比較が通ったと記録している。白背景、矩形端から3pxを除く内部を対象とし、平均 ≤4、p99 ≤16、最大 ≤64、差32超 ≤0.5% の閾値を使用。元文書の `isModified`、currentFrame、currentLayer、selection 属性およびファイル hash は前後一致した。
 
-`unverified:` この probe は strict smoke replay の対象形式でなく、18の無関係な tween グループが skipped となるため品質ゲートを通過していない。keyframe 境界、重なり順、輪郭頂点・エッジ、放射 alpha、別 player、Tween 時のコピー cleanup は対象外。
+`unverified:` この probe は strict smoke replay の対象形式でなく、18の無関係な tween グループが skipped となるため品質ゲートを通過していない。
+
+追加の実機 probe `verification-runs/gradient-boundaries-20261125T135700Z/summary.json` は、静的1フレームの gradient について、キーフレーム境界（保持される gradient と後続キーフレームから出現する gradient、部分範囲 3–7 を含む）、同一レイヤーで gradient 図形の上に solid Graphic インスタンスを重ねた描画順、中心 stop が 50% 透明の放射状 gradient を、Animate の PNG と lottie-web 5.13.0 の画素比較で確認した。これは各ケースの個別チェックであり、strict smoke replay や全体の品質ゲート通過を意味しない。同 probe で、同一レイヤーの重複図形は 1 要素に融合し、4 点矩形でない多角形は `curve` として全体が欠落する（`non-solid-fill` は報告されない）ことを確認した。
+
+`verification-runs/gradient-keyframe-change-20261125T141519Z/summary.json` は、frame 5 で stop 色が変わるケースと stop 位置が変わるケースを blank keyframe からの描き直しで作成し、全範囲 1–8 と部分範囲 3–7 を確認した。どちらも全フレームで `non-solid-fill`（全範囲 16 件、部分範囲 10 件）が返り、出力 JSON に layer も `gf` もなく、lottie-web の描画は空白だった。これは ad-hoc probe で strict smoke replay の証拠ではない。
+
+`unverified:` gradient がインスタンスより上になる逆順（試した JSFL 操作では作成できなかった）、コピーしたキーフレームの fill を直接編集する経路、stop のアニメーションや Tween の stop 値、1スロット3種類以上の gradient 変化、stop 数・linearRGB・overflow・焦点の変更、輪郭頂点・エッジ、別 player、Tween 時のコピー cleanup、Canvas は引き続き未検証。
