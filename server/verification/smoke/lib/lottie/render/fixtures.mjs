@@ -26,8 +26,9 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
     const code = `(function () {
         var doc = fl.getDocumentDOM();
         if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Lottie smoke document");
-        var timeline = doc.getTimeline(), fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar");
-        if (!fill || !stroke) throw new Error("Could not record toolbar styles");
+        var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
+        if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null, result = null;
         /** Creates a symbol with filled rectangle frames.
          * @param name Library item name.
          * @param count Number of frames.
@@ -45,10 +46,25 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
                 inner.currentFrame = frame;
                 fill.style = "solid"; fill.color = color; doc.setCustomFill(fill);
                 stroke.style = stroked ? "solid" : "noStroke";
-                if (stroked) { stroke.color = "#FF0000"; stroke.thickness = 3; }
+                if (stroked) {
+                    // stroke.style and color alone do not replace a toolbar gradient paint.
+                    var strokeFill = doc.getCustomFill("toolbar");
+                    strokeFill.style = "solid"; strokeFill.color = "#FF0000";
+                    stroke.shapeFill = strokeFill;
+                    stroke.color = "#FF0000"; stroke.thickness = 3;
+                }
                 doc.setCustomStroke(stroke);
                 var left = stroked ? 0 : 10 + frame * 3;
                 doc.addNewRectangle({left: left, top: 0, right: left + 22, bottom: 25}, 0, false, !stroked);
+                if (stroked) {
+                    var shape = inner.layers[0].frames[frame].elements[0];
+                    var rawShape = shape.contours ? shape : shape.shape;
+                    var edgeStroke = rawShape.contours[0].getHalfEdge().getEdge().stroke;
+                    if (String(edgeStroke.style) !== "solid" || String(edgeStroke.color).toUpperCase() !== "#FF0000" ||
+                        !edgeStroke.shapeFill || String(edgeStroke.shapeFill.style) !== "solid") {
+                        throw new Error("Stroked symbol paint readback mismatch");
+                    }
+                }
             }
             doc.exitEditMode();
         }
@@ -129,6 +145,15 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
             timeline.currentFrame = 0;
             return instance;
         }
+        /** Runs one restore step and keeps every failure so later steps still run.
+         * @param restore Restore step.
+         * @returns Nothing.
+         */
+        function restoreStep(restore) {
+            try { restore(); }
+            catch (error) { restoreError = restoreError ? restoreError + "; " + String(error) : String(error); }
+        }
+        try {
         fill.style = "solid"; stroke.style = "noStroke"; doc.setCustomStroke(stroke);
         makeGraphic("lottie_loop", 3, "#008000", false);
         makeGraphic("lottie_once", 15, "#0000FF", false);
@@ -197,8 +222,17 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
                 ? "instance:" + mixedElement.libraryItem.name
                 : String(mixedElement.elementType));
         }
-        doc.setCustomFill(fill); doc.setCustomStroke(stroke);
-        return mixedOrder.join("\\t");
+        result = mixedOrder.join("\\t");
+        } catch (error) {
+            operationError = String(error);
+        } finally {
+            restoreStep(function () { doc.selectNone(); });
+            restoreStep(function () { doc.setCustomFill(originalFill); });
+            restoreStep(function () { doc.setCustomStroke(originalStroke); });
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        return result;
     })()`;
     return String(await runValue(code, "add transformed Graphic fixture"));
 }
