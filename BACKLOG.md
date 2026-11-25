@@ -1,0 +1,41 @@
+# Backlog
+
+All items in this backlog are intended for completion before release. Conditional platform checks apply when the platform is included in the supported release scope.
+
+## Suggested order
+
+1. Define supported release environments; investigate export completeness, diagnostics, and the source-document dirty state.
+2. Implement nested MovieClip playback and stacking, then nested alpha and color effects and related tween/script behavior.
+3. Expand fills and strokes, masks, outlined text, and embedded images; add bitmap fallback for effects that need it.
+4. Complete tween fidelity and cubic Bézier optimization, then measure and optimize representative output.
+5. Verify remaining edge cases and supported environments, then run the release gates on the release commit.
+
+## Lottie export
+
+- [ ] Preserve independent playback, stacking order, and alpha for nested MovieClips.
+- [ ] Export nested color effects, including tint and brightness, correctly.
+- [ ] Preserve effects that cannot be represented directly, such as blur, with a bitmap fallback where appropriate; evaluate visual quality, file size, and player compatibility.
+- [ ] Make partial exports and unsupported elements hard to miss; investigate outlines that may be omitted without a diagnostic.
+- [ ] Expand support for masks, text, and bitmaps, using direct representation or a bitmap fallback as appropriate. Outline fonts for text and embed image assets in the Lottie output.
+- [ ] Consider how to report incomplete exports with their location, reason, and possible alternatives.
+- [ ] Support Animate fill types and strokes in Lottie export, preserving their appearance through direct representation or a bitmap fallback where appropriate; verify flattened and nested content as well.
+- [ ] Preserve appearance and timing for multi-frame MovieClip Classic alpha tweens, unsupported Motion channels, and frame scripts.
+- [ ] Investigate why Lottie export marks the source FLA dirty and resolve the discrepancy with the documented source-document invariant.
+- [ ] Measure JSON and embedded-image sizes on representative projects and optimize them without sacrificing visual quality.
+- [ ] Reduce custom-eased tween output size by representing it with a cubic Bézier curve when the approximation stays within an acceptable error tolerance; retain a faithful fallback otherwise.
+
+## Verification backlog
+
+- [ ] Verify flattened, partially exposed Graphics with other stroke styles, different fill types, nested content, other ineligible-instance conditions, and exposures at range boundaries or lasting one frame. The fill-only 241-frame and shear cases passed in `verification-runs/lottie-flatten-oversized-2026-11-24T06-06-38-178Z-16125`; a non-sheared 241-frame case with a 2 px solid stroke passed in `verification-runs/lottie-flatten-stroke-2026-11-24T06-19-52-841Z-35325`.
+- [ ] Verify Shape tweens with interior export ranges, empty endpoints, multiple elements or layers, symbol timelines, locked layers, mixed topology, non-default easing or blend, and interpolated fill and stroke colors or alpha. Manually authored shape hints are currently out of scope.
+- [ ] Verify Classic compact output with curved contours and other Lottie players, nested rotating group transforms, and a real numeric-ease span exceeding the fitting tolerance (the fallback has VM coverage).
+- [ ] Extend Motion color-effect verification beyond the tested channels and AS3 fixture, including Canvas documents.
+- [ ] Verify frame-script readback on non-keyframes, Canvas script syntax and out-of-range numeric `goto` behavior, and MovieClip-to-Graphic behavior changes combined with holds and tweens.
+- [ ] Investigate whether non-finite or unreadable matrices can be reproduced in Animate; current coverage is VM-only.
+- [ ] Verify supported Animate versions and deployment environments, including Animate 2024 and AIR signing/iOS assets, when these are included in the release scope.
+
+## Release verification
+
+- [ ] Run the full test suite and real Animate smoke tests against the release commit; CI does not currently run the real Animate smoke tests.
+- [ ] Verify on Windows with a real Animate installation if Windows is included in the supported platforms.
+- [ ] Verify Canvas Publish output and browser behavior separately; a successful response alone does not guarantee compilation without errors.
