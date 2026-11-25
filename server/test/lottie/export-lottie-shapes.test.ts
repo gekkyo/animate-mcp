@@ -569,6 +569,7 @@ test("Lottie export reports a falsy copy-open exception instead of returning nul
 
 test("Lottie export reports a failed copy removal with the remaining path", async () => {
     const run = await runExportLottieJsfl({ tweenFrames: [0], removeThrowsOnce: true });
+    assert.equal(run.removeAttemptCount(), 1, "the copy removal is attempted exactly once");
     assert.match(String(run.error), /copy cleanup failed: first remove broke/);
     assert.match(
         String(run.error),
@@ -647,6 +648,7 @@ test("Lottie export keeps a falsy first copy-removal failure and reports the rem
 
 test("Lottie export reports the remaining copy path when removal returns false", async () => {
     const run = await runExportLottieJsfl({ tweenFrames: [0], removeReturnsFalse: true });
+    assert.equal(run.removeAttemptCount(), 1, "the copy removal is attempted exactly once");
     assert.match(String(run.error), /Could not delete the disposable Lottie copy/);
     assert.match(
         String(run.error),

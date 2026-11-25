@@ -91,9 +91,9 @@ type TweenSpanFixture = {
  * @param options.openThrowsWithPreexistingActiveAtCopyPath Whether a pre-existing document reports the copy path and is active.
  * @param options.openReturnsPreexistingDocument Whether opening returns a pre-existing document instead of a copy.
  * @param options.removeThrowsOnce Whether the first copy removal throws while the file still exists.
- * @param options.removeThrowsOnceValue Value thrown by the first copy removal, followed by a successful retry.
+ * @param options.removeThrowsOnceValue Value thrown by the first copy removal, which leaves the file in place.
  * @param options.removeDeletesThenThrowsOnce Whether the first copy removal deletes the file and then throws.
- * @param options.removeDeletesThenThrowsOnceValue Value thrown by a first copy removal that deletes the file.
+ * @param options.removeDeletesThenThrowsOnceValue Value thrown by the first copy removal that deletes the file.
  * @param options.removeAlwaysThrows Whether every copy removal throws, leaving the file on disk.
  * @param options.removeReturnsFalse Whether the copy removal returns false and leaves the file on disk.
  * @param options.existsThrowsAfterRemove Whether an existence check after a removal attempt throws.
@@ -1349,6 +1349,7 @@ export async function runExportLottieJsfl(options: {
         candidateCollisionPath,
         existingCandidateFilePath,
         modifiedCallCount: () => modifiedCallCount,
+        removeAttemptCount: () => removeAttempts,
         originalItemSelection: (name: string) => symbolTimelines.get(name)?.timeline.getSelectedFrames() ?? [],
         copyItemSelection: (name: string) => copySymbolTimelines.get(name)?.timeline.getSelectedFrames() ?? [],
         stageItemBindings: () => ({
