@@ -1,4 +1,4 @@
-// @requires lottie/contours, lottie/tween-group, lottie/movie-script
+// @requires lottie/contours, lottie/tween-group, lottie/movie-script, lottie/motion-scan
 var SYMBOL_GRAPHIC = "graphic", SYMBOL_MOVIE_CLIP = "movie clip";
 
 /**
@@ -381,18 +381,89 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
 }
 
 /**
- * Reads the local content bounds of a symbol definition, including nested placements.
+ * Tells whether a Motion span in an item's subtree still waits for sampling.
+ * A scope's span starts are recorded once the sampler read that scope, so a span-start frame
+ * without a record means its live poses are not in state.motionMatrices yet. A shared definition
+ * is resolved once per scan: the walk would otherwise repeat its whole subtree for every frame and
+ * placement that references it.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param item Animate Library item.
  * @param ancestors Active item names for cycle protection.
- * @returns Bounds in symbol-local coordinates, or null when the item is unusable.
+ * @param visited Results of the definitions this scan already resolved. It is created per scan, so
+ *     a pre-sampling answer never survives into a later pass.
+ * @returns True while any reachable item has an unsampled Motion span.
  */
-function symbolBounds(state, item, ancestors) {
-    var symbolBoundsCache = state.symbolBoundsCache;
+function motionBoundsPending(state, item, ancestors, visited) {
+    if (!item) return false;
+    var key = "$" + item.name;
+    if (visited[key] !== undefined) return visited[key];
+    // A definition on the current walk is a cycle; only its outer visit may report it.
+    if (ancestors[key]) return false;
+    var symbolTimeline = item.timeline;
+    if (!symbolTimeline) {
+        visited[key] = false;
+        return false;
+    }
+    var nextAncestors = {}, ancestorName;
+    for (ancestorName in ancestors) nextAncestors[ancestorName] = true;
+    nextAncestors[key] = true;
+    var motionSpanStarts = state.motionSpanStarts, bakeResults = state.bakeResults, layers = symbolTimeline.layers;
+    var pending = false;
+    for (var layerIndex = 0; layerIndex < layers.length && !pending; layerIndex++) {
+        var layer = layers[layerIndex];
+        if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+        var frames = layer.frames || [];
+        for (var frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+            var frame = frames[frameIndex];
+            if (!frame || frame.tweenType !== "motion object" || frame.startFrame !== frameIndex) continue;
+            // The sampler records a start only for a span it can read; an unusable duration or a
+            // failed XML read never fills motionMatrices, so those frames keep the static bounds.
+            var spanLength = Number(frame.duration);
+            if (!isFinite(spanLength) || spanLength <= 0 || Math.floor(spanLength) !== spanLength) continue;
+            if (bakeResults[bakeKey(item.name, layerIndex, frameIndex)] === "motion-read-failed") continue;
+            if (motionSpanStarts["$" + item.name + "|" + layerIndex] === undefined) pending = true;
+            break;
+        }
+        for (var childIndex = 0; childIndex < frames.length && !pending; childIndex++) {
+            var childElements = frames[childIndex] && frames[childIndex].elements ? frames[childIndex].elements : [];
+            for (var elementIndex = 0; elementIndex < childElements.length && !pending; elementIndex++) {
+                var childElement = childElements[elementIndex];
+                if (symbolElement(childElement) && childElement.libraryItem &&
+                    motionBoundsPending(state, childElement.libraryItem, nextAncestors, visited)) pending = true;
+            }
+        }
+    }
+    visited[key] = pending;
+    return pending;
+}
+
+/**
+ * Reads the local content bounds of a symbol definition, including nested placements.
+ * A Motion frame's element matrix stays at the span start, so its sampled pose is read instead;
+ * the animated content must fit the precomp viewport on every frame, not only the start.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param item Animate Library item.
+ * @param ancestors Active item names for cycle protection.
+ * @param finalViewport Whether the result must cover only the content the exporter writes (the
+ *     precomp viewport) instead of every pose (the Motion pivot estimate).
+ * @returns Bounds in symbol-local coordinates, or null when the item is unusable or, for a pivot
+ *     estimate, its Motion spans are not sampled yet.
+ */
+function symbolBounds(state, item, ancestors, finalViewport) {
+    var symbolBoundsCache = state.symbolBoundsCache, motionMatrices = state.motionMatrices;
     var symbolTimeline = item && item.timeline;
     if (!symbolTimeline) return null;
     var key = "$" + item.name;
-    if (symbolBoundsCache[key] !== undefined) return symbolBoundsCache[key];
+    // The two questions share one cache object (resetExtractionState replaces it whole) but not
+    // one answer: a pivot sees every pose while a viewport covers only the written content.
+    var cacheKey = (finalViewport ? "viewport" : "") + key;
+    if (symbolBoundsCache[cacheKey] !== undefined) return symbolBoundsCache[cacheKey];
+    // A provisional pivot hull would be cached here and later shift the precomp viewport, so a
+    // scope whose Motion poses are still unsampled refuses instead (its callers then bake the
+    // span). The final viewport has to cover what this pass writes, including the static frames
+    // a source-linked document keeps when a Motion frame is omitted.
+    var pending = motionBoundsPending(state, item, {}, {});
+    if (pending && !finalViewport) return null;
     if (ancestors[key]) return null;
     var nextAncestors = {}, ancestorName;
     for (ancestorName in ancestors) nextAncestors[ancestorName] = true;
@@ -419,13 +490,19 @@ function symbolBounds(state, item, ancestors) {
         if (layer.layerType === "mask" || layer.layerType === "masked") continue;
         for (var frameIndex = 0; frameIndex < frameCount; frameIndex++) {
             var frame = layer.frames[frameIndex];
+            var sampledMatrix = motionMatrices[bakeKey(item.name, layerIndex, frameIndex)];
+            // Extraction omits a Motion frame it has no sampled pose for, so its stale content
+            // cannot bound the written output; the pivot path above refuses those items instead.
+            if (finalViewport && !sampledMatrix && frame && frame.tweenType === "motion object") continue;
             var elements = frame && frame.elements ? frame.elements : [];
             for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                 var element = elements[elementIndex];
                 if (symbolElement(element)) {
-                    var matrix = element.matrix;
+                    // A Motion span keeps the element matrix at its start pose while the live pose
+                    // moves; the sampler recorded that pose per frame (alpha-only spans included).
+                    var matrix = sampledMatrix || element.matrix;
                     var childItem = element.libraryItem;
-                    var childBounds = childItem ? symbolBounds(state, childItem, nextAncestors) : null;
+                    var childBounds = childItem ? symbolBounds(state, childItem, nextAncestors, finalViewport) : null;
                     if (!childBounds || !matrix) continue;
                     // Transform the four child corners: an affine placement can rotate the bounds.
                     var corners = [
@@ -461,7 +538,7 @@ function symbolBounds(state, item, ancestors) {
             }
         }
     }
-    symbolBoundsCache[key] = bounds;
+    symbolBoundsCache[cacheKey] = bounds;
     return bounds;
 }
 
@@ -472,7 +549,7 @@ function symbolBounds(state, item, ancestors) {
  * @returns Viewport offset in symbol-local coordinates.
  */
 function symbolViewportOffset(state, item) {
-    var bounds = symbolBounds(state, item, {});
+    var bounds = symbolBounds(state, item, {}, true);
     if (!bounds) return { x: 0, y: 0 };
     // Keep one pixel of margin so anti-aliased edges at zero are not clipped.
     return { x: bounds.minX < 0 ? -bounds.minX + 1 : 0, y: bounds.minY < 0 ? -bounds.minY + 1 : 0 };
@@ -585,6 +662,41 @@ function planSymbol(state, item, ancestors) {
 }
 
 /**
+ * Collects every reachable Library item that reads a Motion span, including items that are
+ * flattened instead of exported as a precomp, so their spans are sampled on the copy or diagnosed.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param item Library item to scan.
+ * @param ancestors Active item names for cycle protection.
+ * @returns Nothing.
+ */
+function collectMotionItems(state, item, ancestors) {
+    if (!item || !item.timeline) return;
+    var key = "$" + item.name;
+    if (ancestors[key] || state.motionScanned[key]) return;
+    state.motionScanned[key] = true;
+    if (timelineHasMotionSpan(item.timeline)) state.motionItems.push(item.name);
+    var childAncestors = {}, ancestorName;
+    for (ancestorName in ancestors) childAncestors[ancestorName] = true;
+    childAncestors[key] = true;
+    var timeline = item.timeline;
+    for (var layerIndex = 0; layerIndex < timeline.layers.length; layerIndex++) {
+        var layer = timeline.layers[layerIndex];
+        if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+        var frames = layer.frames || [];
+        for (var frameIndex = 0; frameIndex < frames.length; frameIndex++) {
+            var frame = frames[frameIndex];
+            var elements = frame && frame.elements ? frame.elements : [];
+            for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
+                var element = elements[elementIndex];
+                if (symbolElement(element) && element.libraryItem) {
+                    collectMotionItems(state, element.libraryItem, childAncestors);
+                }
+            }
+        }
+    }
+}
+
+/**
  * Plans the stage's Graphic and MovieClip symbols exposed anywhere in the exported range.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param sourceTimeline Main Animate timeline.
@@ -603,6 +715,8 @@ function planStageSymbols(state, sourceTimeline, from, to) {
                 if (!symbolElement(element) || !element.libraryItem) continue;
                 var symbolType = instanceBehavior(element);
                 if (symbolType !== SYMBOL_GRAPHIC && symbolType !== SYMBOL_MOVIE_CLIP) continue;
+                // Motion spans read through a flattened symbol still need sampling on the copy.
+                collectMotionItems(state, element.libraryItem, {});
                 planSymbol(state, element.libraryItem, {});
             }
         }
@@ -634,9 +748,10 @@ function isRawShape(element) {
  * @returns Nothing.
  */
 function refreshItem(state, item) {
-    var doc = state.doc, enteredSymbolItems = state.enteredSymbolItems,
-        skipCopyForSourceLinks = state.skipCopyForSourceLinks;
-    if (skipCopyForSourceLinks) return;
+    var doc = state.doc, enteredSymbolItems = state.enteredSymbolItems;
+    // Only the disposable copy needs its item timelines refreshed after baking; entering an item
+    // in the original document marks it modified.
+    if (!state.needsCopy) return;
     var itemKey = "$" + item.name;
     if (enteredSymbolItems[itemKey]) return;
     doc.library.editItem(item.name);

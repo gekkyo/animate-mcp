@@ -175,6 +175,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var retries = 0;
     var extracted = false;
     var previousTimeline = null;
+    // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
+    var motionOmittedBaseline = state.motionOmittedCount;
     scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;
     if (!isStage) {
         previousTimeline = scopeTimeline.currentFrame;
@@ -182,6 +184,7 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     try {
         while (!extracted) {
             output.length = resetTo;
+            state.motionOmittedCount = motionOmittedBaseline;
             state.emittedInstances = {};
             state.instanceOrigins = {};
             var usedCount = usedOrder.length;

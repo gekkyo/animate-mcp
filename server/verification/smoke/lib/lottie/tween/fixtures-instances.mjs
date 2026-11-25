@@ -1,5 +1,5 @@
 // One group of tween smoke fixtures; fixtures.mjs merges them in authoring order.
-import { TWEEN_FRAME_COUNT } from "./fixtures-shared.mjs";
+import { expectedBaked, expectedColorEffect, TWEEN_FRAME_COUNT } from "./fixtures-shared.mjs";
 export const INSTANCE_FIXTURES = {
     // One constant off-pose hold (groups) against the same span whose lead moves by 2 px (bakes):
     // the live run records both layers' JSON bytes as the measured size gate.
@@ -497,6 +497,117 @@ export const INSTANCE_FIXTURES = {
             },
         ],
         motionEdges: true,
+        groupRotations: [],
+    },
+    // Motion color effects, one band per effect. Readback (probe, OS temp motion-color-probe): a color
+    // effect on the span-start element holds through every span frame, the terminal keyframe keeps its
+    // own effect (or "none"), and the Motion XML owns the channel. The real export splits by effect:
+    // tint and advanced spans carry a color channel that motionChannelsSupported rejects, so they stay
+    // `tween/motion-not-supported`; a brightness span's channel passes that allowlist, so sampling runs
+    // and extraction rejects the sampled pose to `color-effect`. A hold brightness span leaves its
+    // terminal keyframe plain, and that one frame is exported (the single exported layer) while its
+    // other frames are omitted. The split is pinned as observed; why tint and advanced channels are
+    // rejected while brightness is not was not isolated in real Animate.
+    "motion-colors": {
+        stageHeight: 470,
+        specs: [],
+        regions: [
+            // A hold effect: the terminal keyframe is plain, so the span is omitted whole.
+            {
+                layer: "smoke_motion_tint_hold",
+                top: 0,
+                bottom: 70,
+                type: "motion object",
+                reason: "motion-not-supported",
+            },
+            // A hold brightness span passes the channel allowlist, so its sampled pose reports the
+            // bake and its non-terminal frames are omitted as a color effect; the terminal frame's
+            // plain keyframe still exports content.
+            {
+                layer: "smoke_motion_brightness_hold",
+                top: 70,
+                bottom: 140,
+                type: "motion object",
+                reason: "color-effect",
+                omittedFrames: Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => frame),
+                expectedDiagnostics: [
+                    ...expectedBaked(
+                        Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => frame),
+                        "motion",
+                    ),
+                    ...expectedColorEffect(Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => frame)),
+                ],
+            },
+            {
+                layer: "smoke_motion_advanced_hold",
+                top: 140,
+                bottom: 210,
+                type: "motion object",
+                reason: "motion-not-supported",
+            },
+            // A changed tint effect is still rejected by the channel allowlist before the element's
+            // color mode is read, so the whole span keeps the Motion omission.
+            {
+                layer: "smoke_motion_tint_change",
+                top: 210,
+                bottom: 280,
+                type: "motion object",
+                reason: "motion-not-supported",
+            },
+            {
+                layer: "smoke_motion_brightness_change",
+                top: 280,
+                bottom: 350,
+                type: "motion object",
+                reason: "color-effect",
+                omittedFrames: Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => frame),
+                expectedDiagnostics: [
+                    ...expectedBaked(
+                        Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => frame),
+                        "motion",
+                    ),
+                    ...expectedColorEffect(Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => frame)),
+                ],
+            },
+            // Advanced channels are unsupported in every authoring shape probed.
+            {
+                layer: "smoke_motion_advanced_change",
+                top: 350,
+                bottom: 420,
+                type: "motion object",
+                reason: "motion-not-supported",
+            },
+        ],
+        motionColorEffects: true,
+        expectLayers: 1,
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // A Motion inside a Graphic symbol moves its nested box across the symbol origin: the sampled
+    // frames reach local x = -30 while the span-start element matrix stays at +40. The precomp
+    // viewport must cover the sampled hull, or the frames drawn left of local zero are clipped away.
+    "motion-bounds": {
+        stageHeight: 160,
+        specs: [],
+        regions: [
+            {
+                layer: "smoke_motion_bounds",
+                top: 0,
+                bottom: 160,
+                type: "motion object",
+                reason: "motion",
+                // The sampled span lives in the host definition and reports that inner layer name.
+                diagnosticLayer: "BoundsInner",
+                readback: {
+                    startType: "motion object",
+                    duration: 10,
+                    middleType: "motion object",
+                    middleStart: 0,
+                    endType: "motion object",
+                },
+            },
+        ],
+        motionBounds: { asset: "comp_motion_bounds_host" },
         groupRotations: [],
     },
 };

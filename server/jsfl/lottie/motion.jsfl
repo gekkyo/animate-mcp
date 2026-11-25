@@ -452,30 +452,15 @@ function restoreTimelineProbe(probeTimeline, savedState) {
 }
 
 /**
- * Tells whether a timeline holds a Motion span, so only those items are entered.
- * @param candidateTimeline Timeline to scan.
- * @returns True for at least one motion object layer frame.
- */
-function timelineHasMotionSpan(candidateTimeline) {
-    if (!candidateTimeline || !candidateTimeline.layers) return false;
-    for (var layerIndex = 0; layerIndex < candidateTimeline.layers.length; layerIndex++) {
-        var frames = candidateTimeline.layers[layerIndex].frames || [];
-        for (var frameIndex = 0; frameIndex < frames.length; frameIndex++) {
-            if (frames[frameIndex] && frames[frameIndex].tweenType === "motion object") return true;
-        }
-    }
-    return false;
-}
-
-/**
  * Samples supported Motion spans into per-frame matrices for the baked path.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param spanTimeline Timeline of the scope being sampled (main or a Library item).
  * @param scope Library item name, or an empty string for the main timeline.
- * @param from First scope frame.
- * @param to Last scope frame.
+ * @param from First frame to sample; hoist origins may need frames before the exported range.
+ * @param to Last frame to sample.
+ * @param rangeFrom First exported frame of this scope, used for curve and transform ranges.
  */
-function sampleMotionSpans(state, spanTimeline, scope, from, to) {
+function sampleMotionSpans(state, spanTimeline, scope, from, to, rangeFrom) {
     var bakeResults = state.bakeResults, doc = state.doc, motionAlphaCurveFrames = state.motionAlphaCurveFrames,
         motionAlphaCurves = state.motionAlphaCurves, motionAlphas = state.motionAlphas,
         motionCurveFrameKeys = state.motionCurveFrameKeys, motionMatrices = state.motionMatrices,
@@ -535,7 +520,15 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to) {
                 var startElement = spanFrame.elements && spanFrame.elements.length === 1 &&
                     symbolElement(spanFrame.elements[0]) ? spanFrame.elements[0] : null;
                 var alphaSupported = !!startElement && startElement.colorMode === "alpha";
-                if (!motionChannelsSupported(xml, alphaSupported)) continue;
+                if (!motionChannelsSupported(xml, alphaSupported)) {
+                    // The read confirmed unsupported channels. Mark only this span's own frames so a
+                    // hoisted-origin range row can report motion-not-supported instead of
+                    // phase-uncertain; another Motion span's frames keep their own reason.
+                    for (var unsupportedFrame = frameIndex; unsupportedFrame < endFrame; unsupportedFrame++) {
+                        bakeResults[bakeKey(scope, layerIndex, unsupportedFrame)] = "motion-not-supported";
+                    }
+                    continue;
+                }
                 // The DOM alpha reads do not interpolate on a Motion frame, so evaluate the
                 // Alpha_Amount curve from the XML at each sampled frame.
                 var alphaKeys = alphaSupported ? motionChannelKeyframes(xml, "Alpha_Amount") : null;
@@ -569,7 +562,7 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to) {
                 }
                 if (!sampled) continue;
                 var alphaCurve = alphaSupported && alphaKeys ?
-                    motionAlphaCurveFromKeys(alphaKeys, frameIndex, alphaUnits, from, to) : null;
+                    motionAlphaCurveFromKeys(alphaKeys, frameIndex, alphaUnits, rangeFrom, to) : null;
                 for (var sampledIndex = 0; sampledIndex < matrices.length; sampledIndex++) {
                     var key = bakeKey(scope, layerIndex, frameIndex + sampledIndex);
                     motionMatrices[key] = matrices[sampledIndex];
@@ -589,7 +582,7 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to) {
                 // row with p/r/s curves.
                 if (transformAllowed && startElement && !(alphaKeys && motionChannelAnimates(alphaKeys))) {
                     var transform = motionTransformFromSpan(state, xml, startElement, poses, frameIndex,
-                        frameIndex + length, motionUnits, from, to);
+                        frameIndex + length, motionUnits, rangeFrom, to);
                     if (transform) {
                         // Only an alpha-supported span may turn the instance row's color mode into
                         // "alpha"; a tint/advanced/brightness element must keep its own mode so the

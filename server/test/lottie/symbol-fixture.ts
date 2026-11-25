@@ -1,0 +1,349 @@
+/** Fixture spec and per-document Library item builder for the Lottie JSFL harness. */
+
+/** One Animate tween matrix. */
+type Matrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
+
+/**
+ * Fixture spec for one Library symbol. The stage fields describe how the symbol is placed; the
+ * inner fields describe its own timeline.
+ */
+export type SymbolFixture = {
+    name: string;
+    itemType?: string;
+    symbolType?: string;
+    firstFrame?: number;
+    loop?: string;
+    colorMode?: string;
+    colorAlphaPercent?: number;
+    childColorMode?: string;
+    childColorAlphaPercent?: number;
+    matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
+    onStage?: boolean;
+    childMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+    childStartFrame?: number;
+    childFirstFrame?: number;
+    childLoop?: string;
+    childSymbolType?: string;
+    /** Per inner frame instance behavior (`symbolType`) override, keyed by inner frame. */
+    childSymbolTypes?: Record<number, string>;
+    /** Per stage frame instance behavior (`symbolType`) override, keyed by stage frame. */
+    symbolTypes?: Record<number, string>;
+    contents?: string[][];
+    /** Overrides the Library item's frameCount; `null` models an unreadable readback. */
+    frameCount?: number | null;
+    scripts?: Record<number, string>;
+    labels?: Record<number, string>;
+    labelTypes?: Record<number, string>;
+    innerLayerType?: string;
+    innerTween?: boolean;
+    innerSpan?: boolean | "shape";
+    innerSpanStart?: number;
+    /** Instance color mode on the inner span's start keyframe (Classic alpha fixture). */
+    innerStartColorMode?: string;
+    /** Instance alpha percent on the inner span's start keyframe. */
+    innerStartColorAlphaPercent?: number;
+    /** Instance color mode on the inner span's end keyframe (Classic alpha fixture). */
+    innerEndColorMode?: string;
+    /** Instance alpha percent on the inner span's end keyframe. */
+    innerEndColorAlphaPercent?: number;
+    /** Converted inner alpha frames read "advanced" like real Animate, or "alpha" for the VM default. */
+    innerConvertAlpha?: "advanced" | "alpha";
+    /** Per inner-frame alpha the converted copy writes (start..end inclusive). */
+    innerAlphaPercents?: number[];
+    innerEase?: number;
+    innerCustomEase?: boolean;
+    /** Models one Motion span over every inner frame (terminal frame included). */
+    innerMotion?: boolean;
+    /** Inner frames carrying the Motion span; defaults to every frame when `innerMotion` is set. */
+    motionFrames?: number[];
+    /** Per inner-frame matrices for an inner Motion span. */
+    innerMatrices?: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
+    /** Motion XML returned by an inner Motion span. */
+    motionXML?: string;
+    /** Whether reading the inner Motion XML throws, like a broken Animate readback. */
+    motionXMLFailure?: boolean;
+    stageStartFrame?: number;
+    stageEndFrame?: number;
+    stageLayer?: number;
+    /** Frames where this symbol's stage slot holds a raw shape instead of the instance. */
+    shapeFrames?: number[];
+    /** Zero-based frames that start a new keyframe on this symbol's stage layer. */
+    keyframes?: number[];
+    /** Matrix each stage keyframe's exposure holds, keyed by its zero-based start frame. */
+    keyframeMatrices?: Record<number, { a: number; b: number; c: number; d: number; tx: number; ty: number }>;
+    edgeOverrides?: {
+        isLine?: number;
+        stroke?: unknown;
+        control?: [number, number];
+        controlFailure?: "throw" | "non-finite";
+    }[];
+};
+
+/** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
+export const DEFAULT_MOTION_XML =
+    '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer></AnimationCore>';
+
+/**
+ * Models the pose Animate reads from a live Motion frame.
+ * A mirrored pose (negative determinant) reads rotation NaN with the two axis angles carrying the
+ * flip (a -1 Scale_X reads skewX 0 / skewY 180, a -1 Scale_Y reads skewX 180 / skewY 0, and a
+ * rotated mirror reads e.g. 29.86 / -150.14), while the scale magnitudes stay positive.
+ * @param matrix Frame matrix.
+ * @returns Pose values as the live element properties read.
+ */
+export function motionPose(matrix: Matrix) {
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const scaleY = Math.hypot(matrix.c, matrix.d);
+    if (determinant < 0) {
+        const skewY = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+        const skewX = (Math.atan2(-matrix.c, matrix.d) * 180) / Math.PI;
+        return { rotation: Number.NaN, skewX, skewY, scaleX, scaleY };
+    }
+    const rotation = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+    return { rotation, skewX: rotation, skewY: rotation, scaleX, scaleY };
+}
+
+/**
+ * Defines the live Motion property reads on a stubbed instance element.
+ * @param element Element stub that receives the getters.
+ * @param matrixFor Reads the matrix of the frame being displayed.
+ * @returns Nothing.
+ */
+export function defineMotionPose(element: Record<string, unknown>, matrixFor: () => Matrix) {
+    Object.defineProperties(element, {
+        x: { enumerable: true, get: () => matrixFor().tx },
+        y: { enumerable: true, get: () => matrixFor().ty },
+        rotation: { enumerable: true, get: () => motionPose(matrixFor()).rotation },
+        scaleX: { enumerable: true, get: () => motionPose(matrixFor()).scaleX },
+        scaleY: { enumerable: true, get: () => motionPose(matrixFor()).scaleY },
+        skewX: { enumerable: true, get: () => motionPose(matrixFor()).skewX },
+        skewY: { enumerable: true, get: () => motionPose(matrixFor()).skewY },
+    });
+}
+
+/** Fixture pieces the item builder reads, injected by the harness that owns the stage fixture. */
+export type SymbolBuildDeps = {
+    points: [number, number][];
+    solidContour: Record<string, unknown>;
+    convertCalls: number[][];
+};
+
+export type SymbolItem = ReturnType<typeof buildSymbolItem>;
+
+/**
+ * Resolves nested instance elements against one document's Library items.
+ * @param items Items of the document that owns the timelines.
+ * @returns Nothing.
+ */
+export function bindNestedItems(items: Map<string, SymbolItem>) {
+    for (const item of items.values()) {
+        for (const [frameIndex, frame] of item.timeline.layers[0].frames.entries()) {
+            for (const element of frame.elements) {
+                if ("nestedName" in element) {
+                    element.libraryItem = items.get(String(element.nestedName));
+                    // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
+                    // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
+                    const symbolType = String(element.symbolType || element.libraryItem?.itemType);
+                    if (symbolType === "movie clip") {
+                        element.firstFrame = frameIndex - Number(frame.startFrame || 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Builds one document's Library item from the fixture spec. Each document owns its frames,
+ * playhead and selection, like the independent Library timelines an opened copy has.
+ * @param symbol Fixture spec for the item.
+ * @param markDirty Marks the owning document modified when its selection is written.
+ * @param deps Fixture pieces the item builder reads from the stage fixture.
+ * @returns The item with its own timeline.
+ */
+export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, deps: SymbolBuildDeps) {
+    const { points, solidContour, convertCalls } = deps;
+    const contents = symbol.contents ?? [["shape"]];
+    let symbolCurrentFrame = 0;
+    const frames = contents.map((frameContents, frameIndex) => ({
+        startFrame:
+            symbol.scripts?.[frameIndex] !== undefined || symbol.labels?.[frameIndex] !== undefined
+                ? frameIndex
+                : Math.min(frameIndex, symbol.childStartFrame ?? 0),
+        actionScript: symbol.scripts?.[frameIndex] ?? "",
+        name: symbol.labels?.[frameIndex] ?? "",
+        labelType: symbol.labelTypes?.[frameIndex] ?? (symbol.labels?.[frameIndex] ? "name" : "none"),
+        tweenType: symbol.innerTween ? "motion" : "none",
+        elements: frameContents.map((kind, childIndex) => {
+            if (kind.startsWith("nested:")) {
+                return {
+                    elementType: "instance",
+                    instanceType: "symbol",
+                    nestedName: kind.slice(7),
+                    symbolType: symbol.childSymbolTypes?.[frameIndex] ?? symbol.childSymbolType,
+                    firstFrame: symbol.childFirstFrame ?? 0,
+                    loop: symbol.childLoop ?? "loop",
+                    colorMode: symbol.childColorMode,
+                    colorAlphaPercent: symbol.childColorAlphaPercent,
+                    matrix: symbol.childMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+                };
+            }
+            if (kind === "button") {
+                return { elementType: "instance", instanceType: "symbol", libraryItem: { itemType: "button" } };
+            }
+            if (kind === "text") {
+                return { elementType: "text" };
+            }
+            if (kind === "bitmap") {
+                return {
+                    elementType: "instance",
+                    instanceType: "bitmap",
+                    libraryItem: { itemType: "bitmap" },
+                };
+            }
+            const symbolPoints = points.map(([x, y]) => [x + frameIndex * 10, y] as [number, number]);
+            const symbolHalfEdges = symbolPoints.map((point, index) => ({
+                id: index + 1,
+                getVertex: () => ({ x: point[0], y: point[1] }),
+                getNext: () => symbolHalfEdges[(index + 1) % symbolHalfEdges.length],
+                getEdge: () => ({
+                    isLine: 1,
+                    stroke: null,
+                    ...symbol.edgeOverrides?.[index],
+                    getControl: (point: number) => {
+                        const edgeOverride = symbol.edgeOverrides?.[index];
+                        if (point === 1 && edgeOverride?.controlFailure === "throw") {
+                            throw new Error("fixture control read failed");
+                        }
+                        if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
+                            return { x: Number.NaN, y: Number.NaN };
+                        }
+                        if (point === 0) {
+                            return { x: symbolPoints[index][0], y: symbolPoints[index][1] };
+                        }
+                        if (point === 1) {
+                            return {
+                                x: symbol.edgeOverrides?.[index]?.control?.[0] ?? symbolPoints[index][0],
+                                y: symbol.edgeOverrides?.[index]?.control?.[1] ?? symbolPoints[index][1],
+                            };
+                        }
+                        const previous = symbolPoints[(index + symbolPoints.length - 1) % symbolPoints.length];
+                        return { x: previous[0], y: previous[1] };
+                    },
+                }),
+            }));
+            const contour = {
+                ...solidContour,
+                fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
+                getHalfEdge: () => symbolHalfEdges[0],
+            };
+            return { elementType: "shape", contours: [{ interior: false }, contour] };
+        }),
+    }));
+    if (symbol.innerSpan) {
+        const tweenType = symbol.innerSpan === "shape" ? "shape" : "motion";
+        const spanStart = symbol.innerSpanStart ?? 0;
+        const spanEnd = frames.length - 1;
+        frames.forEach((frame, frameIndex) => {
+            const inSpan = frameIndex >= spanStart && frameIndex < frames.length - 1;
+            Object.assign(frame, {
+                startFrame: inSpan ? spanStart : frameIndex,
+                duration: inSpan ? frames.length - 1 - spanStart : 1,
+                tweenType: inSpan ? tweenType : "none",
+                tweenEasing: inSpan ? symbol.innerEase : undefined,
+                hasCustomEase: inSpan && symbol.innerCustomEase,
+            });
+            const element = frame.elements[0] as Record<string, unknown> | undefined;
+            if (element && frameIndex === spanStart && symbol.innerStartColorMode !== undefined) {
+                element.colorMode = symbol.innerStartColorMode;
+                element.colorAlphaPercent = symbol.innerStartColorAlphaPercent;
+            } else if (element && frameIndex === spanEnd && symbol.innerEndColorMode !== undefined) {
+                element.colorMode = symbol.innerEndColorMode;
+                element.colorAlphaPercent = symbol.innerEndColorAlphaPercent;
+            }
+        });
+    }
+    if (symbol.innerMotion) {
+        // A Motion span covers every inner frame by default, including its terminal keyframe.
+        const motionFrames = symbol.motionFrames ?? frames.map((_, frameIndex) => frameIndex);
+        const matrices =
+            symbol.innerMatrices ??
+            frames.map((_, frameIndex) => ({ a: 1, b: 0, c: 0, d: 1, tx: frameIndex * 20, ty: 0 }));
+        /** Reads one inner Motion frame's matrix, clamped to the span.
+         * @param index Inner frame offset from 0.
+         * @returns Matrix at that offset.
+         */
+        const matrixAt = (index: number) => matrices[Math.max(0, Math.min(matrices.length - 1, index))];
+        frames.forEach((frame, frameIndex) => {
+            if (motionFrames.indexOf(frameIndex) < 0) {
+                return;
+            }
+            Object.assign(frame, {
+                startFrame: 0,
+                duration: frames.length - 1,
+                tweenType: "motion object",
+                getMotionObjectXML: () => {
+                    if (symbol.motionXMLFailure) {
+                        throw new Error("fixture inner motion XML read failed");
+                    }
+                    return symbol.motionXML ?? DEFAULT_MOTION_XML;
+                },
+            });
+            for (const element of frame.elements as Record<string, unknown>[]) {
+                if ("nestedName" in element) {
+                    defineMotionPose(element, () => matrixAt(symbolCurrentFrame));
+                }
+            }
+        });
+    }
+    const item = {
+        name: symbol.name,
+        itemType: symbol.itemType ?? "graphic",
+        timeline: {
+            frameCount: symbol.frameCount === null ? undefined : (symbol.frameCount ?? frames.length),
+            currentLayer: 0,
+            // Animate reports the Library item for a timeline opened with editItem; the
+            // exporter's edit-context check distinguishes it from a scene timeline.
+            libraryItem: { name: symbol.name, itemType: symbol.itemType ?? "graphic" },
+            layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
+            /** Inner-timeline selection used by the Motion XML probe. */
+            selectedFrames: null as number[] | null,
+            /** Records an inner-timeline frame selection; Animate marks the document modified. */
+            setSelectedFrames(start: number, end: number) {
+                this.selectedFrames = [this.currentLayer, start, end];
+                markDirty();
+            },
+            /** Reads the inner-timeline frame selection. */
+            getSelectedFrames() {
+                return this.selectedFrames ?? [];
+            },
+            get currentFrame() {
+                return symbolCurrentFrame;
+            },
+            set currentFrame(value: number) {
+                symbolCurrentFrame = value;
+            },
+            // Like real Animate (probe): converted frames become keyframes that still read "motion".
+            convertToKeyframes: (from: number, to: number) => {
+                convertCalls.push([-1, from, to]);
+                for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                    Object.assign(frames[frameIndex], { startFrame: frameIndex, duration: 1 });
+                    if (symbol.innerSpan && symbol.innerStartColorMode === "alpha") {
+                        const element = frames[frameIndex].elements[0] as Record<string, unknown> | undefined;
+                        if (element) {
+                            const startAlpha = Number(symbol.innerStartColorAlphaPercent ?? 100);
+                            const endAlpha = Number(symbol.innerEndColorAlphaPercent ?? 25);
+                            const alpha =
+                                symbol.innerAlphaPercents?.[frameIndex] ??
+                                startAlpha + ((endAlpha - startAlpha) * (frameIndex - from)) / (to - from);
+                            element.colorMode = symbol.innerConvertAlpha === "alpha" ? "alpha" : "advanced";
+                            element.colorAlphaPercent = alpha;
+                        }
+                    }
+                }
+            },
+        },
+    };
+    return item;
+}

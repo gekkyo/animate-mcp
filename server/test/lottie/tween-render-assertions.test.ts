@@ -659,14 +659,26 @@ test("generated fixture JSFL parses for every tween fixture", () => {
  * @returns Protocol-shaped diagnostics (one-based frames, omitted color-effect reason).
  */
 function synthesizedDiagnostics(fixture: TweenFixture) {
-    return fixture.regions.flatMap((region) =>
-        (region.expectedDiagnostics ?? []).map(({ frame, kind = "tween-baked", reason, detail }) => ({
+    return fixture.regions.flatMap((region) => {
+        // A motion-not-supported region derives its omission from the reason (assertTweenDiagnostics
+        // does the same) unless it states an explicit per-frame list.
+        const entries =
+            region.expectedDiagnostics ??
+            (region.reason === "motion-not-supported"
+                ? Array.from({ length: TWEEN_FRAME_COUNT }, (_, frame) => ({
+                      frame,
+                      kind: "tween",
+                      reason: "motion-not-supported",
+                      detail: undefined,
+                  }))
+                : []);
+        return entries.map(({ frame, kind = "tween-baked", reason, detail }) => ({
             frame: frame + 1,
             layer: region.layer,
             kind,
             ...(reason ? { reason: detail === undefined ? reason : `${reason};${detail}` } : {}),
-        })),
-    );
+        }));
+    });
 }
 
 test("group fallback fixtures assert exact reasons, content and readback", () => {
@@ -742,6 +754,70 @@ test("group fallback fixtures assert exact reasons, content and readback", () =>
         () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: missingItem }, fixture.regions),
         /missing smoke_tween_item:5:tween-baked:classic;group=item/,
     );
+});
+
+test("motion color fixture pins each effect's export outcome and emits no row", () => {
+    const fixture = TWEEN_FIXTURES["motion-colors"];
+    assert.equal(fixture.motionColorEffects, true);
+    assert.equal(fixture.expectLayers, 1, "only the hold brightness terminal frame exports content");
+    assert.equal(
+        authorsTween(fixture),
+        false,
+        "the fixture authors no baked span; its Motion-only export still takes the copy",
+    );
+    assert.equal(fixture.regions.length, 6, "one band per effect and authoring shape");
+    assert.deepEqual(
+        fixture.regions.map(({ layer, reason }) => [layer, reason]),
+        [
+            ["smoke_motion_tint_hold", "motion-not-supported"],
+            ["smoke_motion_brightness_hold", "color-effect"],
+            ["smoke_motion_advanced_hold", "motion-not-supported"],
+            ["smoke_motion_tint_change", "motion-not-supported"],
+            ["smoke_motion_brightness_change", "color-effect"],
+            ["smoke_motion_advanced_change", "motion-not-supported"],
+        ],
+    );
+    const diagnostics = synthesizedDiagnostics(fixture);
+    assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics }, fixture.regions);
+    // A brightness span reports its sampled pose and the color-effect omission; the hold band omits
+    // every frame but its terminal frame, which exports content.
+    const brightnessHold = fixture.regions.find((entry) => entry.layer === "smoke_motion_brightness_hold");
+    const holdKinds = (brightnessHold?.expectedDiagnostics ?? []).map(({ kind }) => kind ?? "tween-baked");
+    assert.equal(holdKinds.filter((kind) => kind === "color-effect").length, TWEEN_FRAME_COUNT - 1);
+    assert.deepEqual(
+        brightnessHold?.omittedFrames,
+        Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => frame),
+    );
+    for (const layer of ["smoke_motion_brightness_hold", "smoke_motion_brightness_change"]) {
+        const region = fixture.regions.find((entry) => entry.layer === layer);
+        const kinds = new Set((region?.expectedDiagnostics ?? []).map(({ kind }) => kind ?? "tween-baked"));
+        assert.deepEqual([...kinds].sort(), ["color-effect", "tween-baked"], layer);
+    }
+    for (const layer of [
+        "smoke_motion_tint_hold",
+        "smoke_motion_tint_change",
+        "smoke_motion_advanced_hold",
+        "smoke_motion_advanced_change",
+    ]) {
+        const region = fixture.regions.find((entry) => entry.layer === layer);
+        assert.equal(region?.expectedDiagnostics, undefined, `${layer} derives its Motion omission`);
+    }
+    // Dropping the color-effect entry from a change band is a failure, not a normalized match.
+    const missingColor = diagnostics.filter(
+        (entry) => !(entry.layer === "smoke_motion_brightness_change" && entry.kind === "color-effect"),
+    );
+    assert.throws(
+        () => assertTweenDiagnostics({ frameCount: TWEEN_FRAME_COUNT, diagnostics: missingColor }, fixture.regions),
+        /missing smoke_motion_brightness_change:1:color-effect:/,
+    );
+    const code = buildTweenFixtureCode(
+        "file:///fixture.fla",
+        { width: 550, height: fixture.stageHeight, frameRate: 24 },
+        fixture,
+    );
+    for (const layer of fixture.regions.map(({ layer }) => layer)) {
+        assert.ok(code.includes(layer), `${layer} is authored by the color builder`);
+    }
 });
 
 test("group hold fixtures keep content while color effects omit only their exposure", () => {
@@ -917,11 +993,13 @@ type OverlaySpec = { overlayOnly?: boolean; overlayOf?: string; overlayInFront?:
 test("every fixture keeps its authored poses on-stage and its readback expectations in its own span", () => {
     for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         // One region per recorded readback row: specs minus `noReadback` and overlay-only layers,
-        // plus the Shape and two Motion rows; the Motion edge builder writes one row per region.
-        const readbackRows = fixture.motionEdges
-            ? fixture.regions.length
-            : fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
-              (fixture.includeShapeMotion ? 3 : 0);
+        // plus the Shape and two Motion rows; the Motion edge, color and bounds builders write one
+        // row per region.
+        const readbackRows =
+            fixture.motionEdges || fixture.motionColorEffects || fixture.motionBounds
+                ? fixture.regions.length
+                : fixture.specs.filter((spec) => !spec.noReadback && !(spec as OverlaySpec).overlayOnly).length +
+                  (fixture.includeShapeMotion ? 3 : 0);
         assert.equal(fixture.regions.length, readbackRows, `${name} states one region per readback row`);
         for (const spec of fixture.specs) {
             if ((spec as OverlaySpec).overlayOnly) {

@@ -26,13 +26,47 @@ async function createTweenFixture(runValue, pathURI, stage, fixture) {
 /** Reads document state that a tween export must leave unchanged.
  * @param runValue Executes fixture JSFL and returns its result.
  * @param pathURI Exact disposable document URI.
- * @returns Tab-delimited path, modified flag, open document count, and current frame.
+ * @returns Tab-delimited path, modified flag, open document count, current frame, path match,
+ *     current layer, one lock digit per stage layer and a stage selection signature.
  */
 async function readTweenDocumentState(runValue, pathURI) {
     const code = `(function () {
         var doc = fl.getDocumentDOM();
         if (!doc) throw new Error("No active document");
-        return [doc.pathURI, doc.isModified(), fl.documents.length, doc.getTimeline().currentFrame, doc.pathURI === ${JSON.stringify(pathURI)}].join("\\t");
+        var stateTimeline = doc.getTimeline(), locks = [];
+        for (var layerIndex = 0; layerIndex < stateTimeline.layers.length; layerIndex++) {
+            var layerLocked = stateTimeline.layers[layerIndex].locked;
+            // An unreadable lock must not read as "unlocked": the invariant would then compare 0 to 0.
+            if (typeof layerLocked !== "boolean") throw new Error("Animate did not report layer " + layerIndex + " locked");
+            locks.push(layerLocked ? "1" : "0");
+        }
+        // Identify each selected stage element by its slot and readable properties, so two Runs can
+        // compare the selection without sharing object references; an element outside the stage
+        // timeline keeps only its properties (prefix "P") instead of claiming a slot it does not have.
+        var selected = doc.selection ? doc.selection : [], selectionParts = [], selectionLocated = true;
+        for (var selectionIndex = 0; selectionIndex < selected.length; selectionIndex++) {
+            var selectedElement = selected[selectionIndex], selectedSlot = "";
+            for (var scanLayer = 0; scanLayer < stateTimeline.layers.length && !selectedSlot; scanLayer++) {
+                var scanFrames = stateTimeline.layers[scanLayer].frames || [];
+                for (var scanFrame = 0; scanFrame < scanFrames.length && !selectedSlot; scanFrame++) {
+                    var scanElements = scanFrames[scanFrame].elements || [];
+                    for (var scanElement = 0; scanElement < scanElements.length; scanElement++) {
+                        if (scanElements[scanElement] === selectedElement) {
+                            selectedSlot = scanLayer + ":" + scanFrame + ":" + scanElement;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!selectedSlot) { selectionLocated = false; selectedSlot = "U"; }
+            var selectedType = String(selectedElement.elementType || selectedElement.instanceType || "");
+            var selectedItem = selectedElement.libraryItem && selectedElement.libraryItem.name ? String(selectedElement.libraryItem.name) : "";
+            var selectedName = selectedElement.name ? String(selectedElement.name) : "";
+            selectionParts.push(selectedSlot + ":" + encodeURIComponent(selectedType) + ":" +
+                encodeURIComponent(selectedItem) + ":" + encodeURIComponent(selectedName));
+        }
+        var selectionSignature = (selectionLocated ? "L" : "P") + selectionParts.length + "|" + selectionParts.join(";");
+        return [doc.pathURI, doc.isModified(), fl.documents.length, stateTimeline.currentFrame, doc.pathURI === ${JSON.stringify(pathURI)}, stateTimeline.currentLayer, locks.join(""), selectionSignature].join("\\t");
     })()`;
     return String(await runValue(code, "read tween document state"));
 }
@@ -45,6 +79,49 @@ async function readTweenDocumentState(runValue, pathURI) {
 async function saveTweenDocument(runValue, pathURI) {
     const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active tween smoke document"); if (fl.saveDocument(doc) !== true) throw new Error("fl.saveDocument returned false"); return doc.isModified(); })()`;
     assert.equal(await runValue(code, "save tween fixture"), false, "saved tween fixture is no longer modified");
+}
+
+/**
+ * Asserts the export left the original tween document untouched: same path, still unmodified,
+ * same open-document count, current frame, current layer, stage layer locks and stage element
+ * selection, and still the active document. The export must not need a follow-up save to look
+ * clean. A selected element that cannot be located on the stage timeline fails the check instead
+ * of comparing a weaker property-only signature.
+ * @param runValue Fixture JSFL runner.
+ * @param pathURI Exact disposable document URI.
+ * @param stateBefore State captured before the export.
+ * @returns Resolves when the invariant holds.
+ */
+export async function assertTweenDocumentUnchanged(runValue, pathURI, stateBefore) {
+    const before = stateBefore.split("\t");
+    const after = (await readTweenDocumentState(runValue, pathURI)).split("\t");
+    assert.equal(after[1], "false", "export left the original document unmodified (isModified)");
+    assert.equal(after[0], before[0], "export left the original document path unchanged");
+    assert.equal(after[2], before[2], "export left the open document count unchanged");
+    assert.equal(after[3], before[3], "export left the original current frame unchanged");
+    assert.equal(after[5], before[5], "export left the original current layer unchanged");
+    assert.equal(after[4], "true", "the original document is still the active one");
+    assert.equal(after[6], before[6], "export left the original stage layer locks unchanged");
+    // "P" marks a selection element the stage timeline scan could not locate; comparing its
+    // properties would not prove the same element is selected, so the check stops instead.
+    assert.ok(
+        !before[7].startsWith("P") && !after[7].startsWith("P"),
+        "could not locate the selected stage element on the stage timeline; the selection invariant is unverified",
+    );
+    assert.equal(after[7], before[7], "export left the original stage element selection unchanged");
+}
+
+/**
+ * Asserts the Motion bounds fixture really starts with a selected stage element and a locked stage
+ * layer, so its export-state checks compare a non-empty selection and a true lock instead of two
+ * empty signatures.
+ * @param stateBefore State captured before the export.
+ * @returns Nothing.
+ */
+export function assertMotionBoundsFixtureState(stateBefore) {
+    const fields = stateBefore.split("\t");
+    assert.match(fields[7] ?? "", /^L[1-9]\d*\|/, "the bounds fixture leaves a stage element selected");
+    assert.match(fields[6] ?? "", /1/, "the bounds fixture leaves a stage layer locked");
 }
 
 /** Measures dark-ink coverage area and centroid inside a horizontal band of a PNG composited over white.
@@ -213,8 +290,9 @@ export function assertTweenComparison(records, regions, clippedRotation) {
 }
 
 /**
- * Tells whether a fixture authors a tween span, so the export needs the disposable copy and must
- * refuse an unsaved document.
+ * Tells whether a fixture authors a baked (Classic/Shape) span, so the export converts on the
+ * disposable copy and refuses an unsaved document. A Motion-only fixture also takes the copy but
+ * authors no baking span here.
  * @param fixture Layer layout, specs and expectations for this document.
  * @returns True when at least one spec authors a span.
  */
@@ -674,26 +752,29 @@ export async function runTweenComparison({
     }
     await saveTweenDocument(runValue, pathURI);
     const stateBefore = await readTweenDocumentState(runValue, pathURI);
+    // A fixture that claims to exercise locks and a selection must prove it in the state the
+    // comparison reads, or both sides would agree on an empty signature.
+    if (fixture.motionBounds) {
+        assertMotionBoundsFixtureState(stateBefore);
+    }
     const tweenExport = requireToolSuccess(
         await runExportLottie(exportArgs),
         "export_lottie tween fixtures via execute_write",
     );
     assertTweenDiagnostics(tweenExport, fixture.regions);
-    // Symbol extraction enters Library timelines in place, so a document without a tween (and thus
-    // without the disposable copy) comes back modified; save it and compare the rest of the state.
-    if (!authorsSpan) {
-        await saveTweenDocument(runValue, pathURI);
-    }
-    assert.equal(
-        await readTweenDocumentState(runValue, pathURI),
-        stateBefore,
-        "export left the original document path, saved state, open document count and frame unchanged",
-    );
+    // The export must leave the original untouched, including its isModified flag. Do not save it
+    // here: a save would hide a broken invariant (and returns false on an already clean document).
+    await assertTweenDocumentUnchanged(runValue, pathURI, stateBefore);
     const leftovers = (await readdir(await realpath(tmpdir()))).filter(
         (name) => name.startsWith("lottie-export-") && !tempBefore.has(name),
     );
     assert.deepEqual(leftovers, [], "the disposable copy is deleted from the OS temp folder");
     const tweenAnimation = JSON.parse(await readFile(tweenExport.path, "utf8"));
+    if (fixture.expectLayers !== undefined) {
+        // Color-effect bands are omitted; a band whose terminal keyframe is plain still exports that frame.
+        assert.equal(tweenAnimation.layers.length, fixture.expectLayers, "exported root layer count");
+        assert.deepEqual(tweenAnimation.assets ?? [], [], "color-effect bands export no precomp asset");
+    }
     if (fixture.sharedPrecomp) {
         const { asset, instances } = fixture.sharedPrecomp;
         assert.equal(
@@ -706,6 +787,16 @@ export async function runTweenComparison({
             instances,
             `${instances} instances reference ${asset}`,
         );
+    }
+    if (fixture.motionBounds) {
+        const { asset } = fixture.motionBounds;
+        const precomp = tweenAnimation.assets.find(({ id }) => id === asset);
+        assert.ok(precomp, `precomp asset ${asset} covers the nested Motion`);
+        // The sampled Motion ends about 50 px left of the symbol origin while the span-start element
+        // matrix stays positive, so a viewport built from that matrix keeps the stage width and clips
+        // the late frames; the sampled hull widens it and the instance anchor takes the same shift.
+        assert.ok(precomp.w > stage.width + 40, `${asset} viewport widened by the sampled negative extent`);
+        assert.ok(tweenAnimation.layers[0].ks.a.k[0] > 40, "the instance anchor compensates the viewport widening");
     }
     // A multi-frame Graphic tween emits one clipped row per authoring keyframe in the same slot.
     for (const { asset, runs } of fixture.instanceRuns ?? []) {

@@ -221,6 +221,355 @@ function buildMotionEdgesFixtureCode(pathURI, stage) {
 }
 
 /**
+ * Builds the Motion bounds fixture document JSFL: a Graphic whose inner Motion moves its nested box
+ * from local x = 40 to -30. The stage holds it statically and plays its eleven local frames, so the
+ * authoring preview and the export must both show the frames left of the symbol origin.
+ * @param pathURI Exact disposable document URI.
+ * @param stage Stage dimensions and frame rate.
+ * @returns JSFL source that creates the fixture and returns its readback rows.
+ */
+function buildMotionBoundsFixtureCode(pathURI, stage) {
+    return `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Motion bounds smoke document");
+        /**
+         * Tells whether the library already holds an item.
+         * @param name Library item name.
+         * @returns True when the item exists.
+         */
+        function hasLibraryItem(name) {
+            var items = doc.library.items || [];
+            for (var scanIndex = 0; scanIndex < items.length; scanIndex++) {
+                if (items[scanIndex] && String(items[scanIndex].name) === String(name)) return true;
+            }
+            return false;
+        }
+        doc.backgroundColor = "#FFFFFF"; doc.width = ${stage.width}; doc.height = ${stage.height}; doc.frameRate = ${stage.frameRate};
+        var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
+        if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null, rows = [];
+        fill.style = "solid"; fill.color = "#000000"; stroke.style = "noStroke";
+        try {
+            doc.setCustomFill(fill); doc.setCustomStroke(stroke);
+            /**
+             * Creates a Library item when it is missing.
+             * @param type Item type.
+             * @param name Item name.
+             * @returns Nothing.
+             */
+            function newItem(type, name) {
+                if (!hasLibraryItem(name) && !doc.library.addNewItem(type, name)) throw new Error("Could not create " + name);
+            }
+            /**
+             * Draws one filled, unstroked rectangle on the active timeline.
+             * @param left Left edge.
+             * @param top Top edge.
+             * @param right Right edge.
+             * @param bottom Bottom edge.
+             * @returns Nothing.
+             */
+            function drawRect(left, top, right, bottom) {
+                doc.addNewRectangle({left: left, top: top, right: right, bottom: bottom}, 0, false, true);
+            }
+            /**
+             * Replaces one Motion property's keyframes with a linear two-key segment.
+             * @param source Motion object XML.
+             * @param id Property id.
+             * @param startAnchor Start anchor.
+             * @param endAnchor End anchor.
+             * @param spanStart First span frame.
+             * @param spanEnd Last span frame.
+             * @returns Updated XML.
+             */
+            function putChannel(source, id, startAnchor, endAnchor, spanStart, spanEnd) {
+                var expression = new RegExp('(<Property[^>]*id="' + id + '"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+                var match = expression.exec(source);
+                if (!match) throw new Error("Motion property missing: " + id);
+                var timeScale = Number((source.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
+                var dt = (spanEnd - spanStart) * (timeScale / (doc.frameRate || 24)), delta = endAnchor - startAnchor;
+                var kf0 = '<Keyframe anchor="0,' + startAnchor + '" next="' + dt * 0.25 + "," + (startAnchor + delta * 0.25) + '" previous="0,' + startAnchor + '" roving="0" timevalue="0"/>';
+                var kf1 = '<Keyframe anchor="0,' + endAnchor + '" next="0,' + endAnchor + '" previous="' + -dt * 0.25 + "," + (startAnchor + delta * 0.75) + '" roving="0" timevalue="' + dt + '"/>';
+                return source.slice(0, match.index) + match[1] + kf0 + kf1 + match[3] + source.slice(match.index + match[0].length);
+            }
+            /**
+             * Writes channels into one Motion span; the span frame must be selected to read its XML.
+             * @param targetTimeline Timeline holding the span.
+             * @param layerIndex Zero-based layer.
+             * @param channels Map of Motion property id to [startAnchor, endAnchor].
+             * @param spanStart First span frame.
+             * @param spanEnd Last span frame.
+             * @returns Nothing.
+             */
+            function authorMotion(targetTimeline, layerIndex, channels, spanStart, spanEnd) {
+                targetTimeline.currentLayer = layerIndex;
+                targetTimeline.currentFrame = spanStart;
+                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+                var spanFrame = targetTimeline.layers[layerIndex].frames[spanStart];
+                if (!spanFrame || spanFrame.tweenType !== "motion object") throw new Error("Layer " + layerIndex + " has no Motion span at frame " + spanStart);
+                var xml = String(spanFrame.getMotionObjectXML());
+                for (var id in channels) xml = putChannel(xml, id, channels[id][0], channels[id][1], spanStart, spanEnd);
+                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+                spanFrame.setMotionObjectXML(xml);
+            }
+
+            // The nested box and the host Graphic whose own Motion span moves it left.
+            newItem("graphic", "motion_bounds_box"); doc.library.editItem("motion_bounds_box"); drawRect(0, 0, 40, 40); doc.exitEditMode();
+            newItem("graphic", "motion_bounds_host");
+            doc.library.editItem("motion_bounds_host");
+            var hostTimeline = doc.getTimeline();
+            hostTimeline.currentLayer = 0;
+            hostTimeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 40, y: 10}, "motion_bounds_box")) throw new Error("Could not place the bounds target");
+            hostTimeline.layers[0].name = "BoundsInner";
+            var boundsStart = hostTimeline.layers[0].frames[0].elements[0];
+            hostTimeline.insertKeyframe(10);
+            hostTimeline.createMotionObject(0, 11);
+            hostTimeline.currentFrame = 10;
+            hostTimeline.layers[0].frames[10].elements[0].x = Number(boundsStart.x) - 70;
+            authorMotion(hostTimeline, 0, {Motion_X: [0, -70]}, 0, 10);
+            var boundsSpan = hostTimeline.layers[0].frames[0], boundsMiddle = hostTimeline.layers[0].frames[5];
+            if (boundsSpan.tweenType !== "motion object" || Number(boundsSpan.duration) !== 10 ||
+                boundsMiddle.tweenType !== "motion object" || Number(boundsMiddle.startFrame) !== 0 ||
+                boundsMiddle.elements[0].libraryItem.name !== "motion_bounds_box") {
+                throw new Error("Bounds Motion span readback differs");
+            }
+            // The sampled frames must cross the symbol origin; the span-start element matrix stays at 40.
+            hostTimeline.currentFrame = 7;
+            var boundsCross = hostTimeline.layers[0].frames[7].elements[0];
+            if (!(Number(boundsCross.x) < 0)) throw new Error("Bounds Motion does not cross the symbol origin at frame 7");
+            rows.push(["tween", "smoke_motion_bounds", boundsSpan.tweenType, boundsSpan.duration,
+                boundsMiddle.tweenType, boundsMiddle.startFrame, boundsCross.x, "",
+                hostTimeline.layers[0].frames[10].tweenType, boundsSpan.motionTweenRotate,
+                boundsSpan.motionTweenRotateTimes, ""].join("\\t"));
+            doc.exitEditMode();
+            timeline = doc.getTimeline();
+            // A static stage placement; the Graphic plays the host's eleven local frames.
+            timeline.layers[0].name = "smoke_motion_bounds";
+            timeline.currentLayer = 0;
+            timeline.currentFrame = 0;
+            if (!doc.library.addItemToDocument({x: 150, y: 40}, "motion_bounds_host")) throw new Error("Could not place the bounds host");
+            timeline.insertFrames(10, false, 0);
+            // An empty locked layer proves the lock invariant compares a true lock, not two zeroes.
+            timeline.addNewLayer("BoundsLocked", "normal", true);
+            var lockedLayer = null, boundsStageIndex = -1;
+            for (var layerScan = 0; layerScan < timeline.layers.length; layerScan++) {
+                if (String(timeline.layers[layerScan].name) === "BoundsLocked") lockedLayer = timeline.layers[layerScan];
+                if (String(timeline.layers[layerScan].name) === "smoke_motion_bounds") boundsStageIndex = layerScan;
+            }
+            if (!lockedLayer) throw new Error("Bounds fixture locked layer is missing");
+            lockedLayer.locked = true;
+            if (lockedLayer.locked !== true) throw new Error("Bounds fixture lock readback differs");
+            if (boundsStageIndex < 0) throw new Error("Bounds fixture stage layer is missing");
+            timeline.currentFrame = 0;
+            timeline.currentLayer = 0;
+        } catch (error) { operationError = String(error); }
+        finally {
+            try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); }
+            catch (error) { restoreError = String(error); }
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        fl.setActiveWindow(doc);
+        // Leave one stage element selected so the export-state assertion compares a non-empty
+        // selection through the disposable copy; an empty selection would not exercise it.
+        timeline.currentLayer = boundsStageIndex;
+        timeline.currentFrame = 0;
+        doc.selection = [timeline.layers[boundsStageIndex].frames[0].elements[0]];
+        if (!doc.selection || doc.selection.length !== 1) throw new Error("Bounds fixture selection readback differs");
+        if (String(doc.selection[0].elementType) !== "instance" || !doc.selection[0].libraryItem ||
+            String(doc.selection[0].libraryItem.name) !== "motion_bounds_host") {
+            throw new Error("Bounds fixture selection readback differs");
+        }
+        return rows.join("\\n");
+    })()`;
+}
+
+/**
+ * Builds the Motion color-effect fixture: three constant effects (start keyframe only) and three
+ * effects that differ on the span's terminal keyframe, one layer each for tint, brightness and
+ * advanced. Every authored color state the export branches on is read back and asserted here.
+ * @param pathURI Exact disposable document URI.
+ * @param stage Stage dimensions and frame rate.
+ * @returns JSFL source that creates the fixture and returns its readback rows.
+ */
+function buildMotionColorFixtureCode(pathURI, stage) {
+    return `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected active Motion color smoke document");
+        /**
+         * Tells whether the library already holds an item.
+         * @param name Library item name.
+         * @returns True when the item exists.
+         */
+        function hasLibraryItem(name) {
+            var items = doc.library.items || [];
+            for (var scanIndex = 0; scanIndex < items.length; scanIndex++) {
+                if (items[scanIndex] && String(items[scanIndex].name) === String(name)) return true;
+            }
+            return false;
+        }
+        /**
+         * Applies a tint through the inspector path (direct writes do not take).
+         * @param element Instance element.
+         * @param percent Tint percent.
+         * @returns Nothing.
+         */
+        function applyTint(element, percent) {
+            doc.selectNone(); element.selected = true; doc.setInstanceTint("#FF0000", percent); doc.selectNone();
+        }
+        /**
+         * Applies brightness through the inspector path.
+         * @param element Instance element.
+         * @param percent Brightness percent.
+         * @returns Nothing.
+         */
+        function applyBrightness(element, percent) {
+            doc.selectNone(); element.selected = true; doc.setInstanceBrightness(percent); doc.selectNone();
+        }
+        /**
+         * Applies an advanced effect by direct field writes; the red offset keeps it visible on the
+         * black box.
+         * @param element Instance element.
+         * @param redPercent Red channel percent.
+         * @param redAmount Red channel offset.
+         * @returns Nothing.
+         */
+        function applyAdvanced(element, redPercent, redAmount) {
+            element.colorMode = "advanced";
+            element.colorRedPercent = redPercent;
+            element.colorGreenPercent = 20;
+            element.colorBluePercent = 20;
+            element.colorRedAmount = redAmount;
+        }
+        /**
+         * Reads one frame element's color mode (inapplicable color fields throw if read).
+         * @param targetTimeline Timeline holding the span.
+         * @param layerIndex Zero-based layer.
+         * @param frameIndex Zero-based frame.
+         * @returns Color mode string.
+         */
+        function colorModeAt(targetTimeline, layerIndex, frameIndex) {
+            targetTimeline.currentFrame = frameIndex;
+            var frameData = targetTimeline.layers[layerIndex].frames[frameIndex];
+            var element = frameData && frameData.elements && frameData.elements[0];
+            return element ? String(element.colorMode || "none") : "none";
+        }
+        doc.backgroundColor = "#FFFFFF"; doc.width = ${stage.width}; doc.height = ${stage.height}; doc.frameRate = ${stage.frameRate};
+        var timeline = doc.getTimeline(), originalFill = doc.getCustomFill("toolbar"), originalStroke = doc.getCustomStroke("toolbar");
+        if (!originalFill || !originalStroke) throw new Error("Could not record toolbar fill/stroke");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar"), operationError = null, restoreError = null, rows = [];
+        fill.style = "solid"; fill.color = "#000000"; stroke.style = "noStroke";
+        try {
+            doc.setCustomFill(fill); doc.setCustomStroke(stroke);
+            if (!hasLibraryItem("motion_color_box") && !doc.library.addNewItem("graphic", "motion_color_box")) throw new Error("Could not create motion_color_box");
+            doc.library.editItem("motion_color_box");
+            doc.addNewRectangle({left: 0, top: 0, right: 40, bottom: 20}, 0, false, true);
+            // Read the drawing state back: the toolbar stroke style does not read back as set.
+            var box = doc.getTimeline().layers[0].frames[0].elements[0];
+            var rawBox = box.contours ? box : box.shape, boxFills = [];
+            for (var boxContour = 0; boxContour < rawBox.contours.length; boxContour++) {
+                var contour = rawBox.contours[boxContour], firstEdge = contour.getHalfEdge(), edge = firstEdge, guard = 0;
+                if (contour.interior && contour.fill && contour.fill.style === "solid") boxFills.push(String(contour.fill.color));
+                while (edge) {
+                    var edgeStroke = edge.getEdge().stroke;
+                    if (edgeStroke && edgeStroke.style !== "noStroke") throw new Error("Motion color box still has a stroke: " + edgeStroke.style);
+                    edge = edge.getNext();
+                    if (!edge || String(edge.id) === String(firstEdge.id) || guard++ > 128) break;
+                }
+            }
+            if (boxFills.join(",") !== "#000000") throw new Error("Motion color box fill readback differs: " + boxFills.join(","));
+            doc.exitEditMode();
+            timeline = doc.getTimeline();
+            // A "change" layer sets a different effect on the terminal keyframe; the span XML carries
+            // only the start value (readback), and a hold layer leaves the terminal keyframe at "none".
+            var definitions = [
+                { layer: "smoke_motion_tint_hold", y: 35, mode: "tint", change: false },
+                { layer: "smoke_motion_brightness_hold", y: 105, mode: "brightness", change: false },
+                { layer: "smoke_motion_advanced_hold", y: 175, mode: "advanced", change: false },
+                { layer: "smoke_motion_tint_change", y: 245, mode: "tint", change: true },
+                { layer: "smoke_motion_brightness_change", y: 315, mode: "brightness", change: true },
+                { layer: "smoke_motion_advanced_change", y: 385, mode: "advanced", change: true }
+            ];
+            for (var definitionIndex = 0; definitionIndex < definitions.length; definitionIndex++) {
+                var definition = definitions[definitionIndex];
+                if (definitionIndex === 0) timeline.layers[0].name = definition.layer;
+                else timeline.addNewLayer(definition.layer, "normal", true);
+                var layerIndex = -1;
+                for (var layerScan = 0; layerScan < timeline.layers.length; layerScan++) {
+                    if (timeline.layers[layerScan].name === definition.layer) layerIndex = layerScan;
+                }
+                if (layerIndex < 0) throw new Error("Missing Motion color layer " + definition.layer);
+                timeline.currentLayer = layerIndex;
+                timeline.currentFrame = 0;
+                if (!doc.library.addItemToDocument({x: 60, y: definition.y}, "motion_color_box")) throw new Error("Could not place " + definition.layer);
+                timeline.insertKeyframe(10);
+                timeline.createMotionObject(0, 11);
+                timeline.currentFrame = 0;
+                var startElement = timeline.layers[layerIndex].frames[0].elements[0];
+                if (definition.mode === "tint") applyTint(startElement, 60);
+                else if (definition.mode === "brightness") applyBrightness(startElement, 40);
+                else applyAdvanced(startElement, 80, 100);
+                if (definition.change) {
+                    timeline.currentFrame = 10;
+                    var endElement = timeline.layers[layerIndex].frames[10].elements[0];
+                    if (definition.mode === "tint") applyTint(endElement, 20);
+                    else if (definition.mode === "brightness") applyBrightness(endElement, -40);
+                    else applyAdvanced(endElement, 20, 40);
+                }
+                var layer = timeline.layers[layerIndex], span = layer.frames[0], middle = layer.frames[5], terminal = layer.frames[10];
+                if (span.tweenType !== "motion object" || Number(span.duration) !== 10 || terminal.tweenType !== "motion object") {
+                    throw new Error("Motion color span readback differs on " + definition.layer);
+                }
+                // A color effect on the span start holds through every span frame (no DOM interpolation).
+                for (var frameIndex = 0; frameIndex < 10; frameIndex++) {
+                    if (colorModeAt(timeline, layerIndex, frameIndex) !== definition.mode) {
+                        throw new Error(definition.layer + " lost its color effect at frame " + frameIndex);
+                    }
+                }
+                // A hold span leaves its terminal keyframe plain; a change span keeps its own effect.
+                var terminalMode = colorModeAt(timeline, layerIndex, 10), expectedMode = definition.change ? definition.mode : "none";
+                if (terminalMode !== expectedMode) throw new Error(definition.layer + " terminal color mode " + terminalMode + " differs from " + expectedMode);
+                timeline.currentFrame = 0;
+                startElement = timeline.layers[layerIndex].frames[0].elements[0];
+                if (definition.mode === "tint" &&
+                    (Math.abs(Number(startElement.tintPercent) - 60) > 0.001 || String(startElement.tintColor).toUpperCase() !== "#FF0000")) {
+                    throw new Error(definition.layer + " tint readback differs: " + startElement.tintColor + " " + startElement.tintPercent);
+                }
+                if (definition.mode === "brightness" && Math.abs(Number(startElement.brightness) - 40) > 0.001) {
+                    throw new Error(definition.layer + " brightness readback differs: " + startElement.brightness);
+                }
+                if (definition.mode === "advanced" &&
+                    (Math.abs(Number(startElement.colorRedPercent) - 80) > 0.001 || Math.abs(Number(startElement.colorRedAmount) - 100) > 0.001)) {
+                    throw new Error(definition.layer + " advanced readback differs: " + startElement.colorRedPercent + " " + startElement.colorRedAmount);
+                }
+                // The Motion XML owns the color channel; its id differs per effect.
+                var channelId = definition.mode === "tint" ? "Tint_Amount" : definition.mode === "brightness" ? "Brightness_Amount" : "AdvClr_R_Pct";
+                timeline.currentLayer = layerIndex;
+                timeline.currentFrame = 0;
+                timeline.setSelectedFrames(0, 1);
+                var xml = String(timeline.layers[layerIndex].frames[0].getMotionObjectXML());
+                if (xml.indexOf('id="' + channelId + '"') < 0) throw new Error(definition.layer + " Motion XML has no " + channelId);
+                timeline.currentFrame = 5;
+                var middleElement = timeline.layers[layerIndex].frames[5].elements[0];
+                rows.push(["tween", definition.layer, span.tweenType, span.duration, middle.tweenType, middle.startFrame,
+                    middleElement.rotation, middleElement.scaleX, terminal.tweenType, span.motionTweenRotate,
+                    span.motionTweenRotateTimes, "", "", "", "", "", "", ""].join("\\t"));
+            }
+            timeline.currentFrame = 0;
+            timeline.currentLayer = 0;
+        } catch (error) { operationError = String(error); }
+        finally {
+            try { doc.selectNone(); doc.setCustomFill(originalFill); doc.setCustomStroke(originalStroke); }
+            catch (error) { restoreError = String(error); }
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        fl.setActiveWindow(doc);
+        return rows.join("\\n");
+    })()`;
+}
+
+/**
  * Builds the tween fixture document JSFL: classic tween layers, plus the Shape and Motion spans
  * when the fixture asks for them.
  * @param pathURI Exact disposable document URI.
@@ -229,8 +578,14 @@ function buildMotionEdgesFixtureCode(pathURI, stage) {
  * @returns JSFL source that creates the fixture and returns the readback rows.
  */
 export function buildTweenFixtureCode(pathURI, stage, fixture) {
+    if (fixture.motionBounds) {
+        return buildMotionBoundsFixtureCode(pathURI, stage);
+    }
     if (fixture.motionEdges) {
         return buildMotionEdgesFixtureCode(pathURI, stage);
+    }
+    if (fixture.motionColorEffects) {
+        return buildMotionColorFixtureCode(pathURI, stage);
     }
     const [baseLayer, ...extraLayers] = fixture.specs.map(({ layer }) => layer);
     const specs = fixture.specs.map((spec) => ({ ...spec, keys: tweenKeysForExport(spec) }));

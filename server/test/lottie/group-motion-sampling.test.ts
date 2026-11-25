@@ -277,24 +277,7 @@ test("Lottie export samples a symbol Motion span on the copy and leaves the orig
     );
 });
 
-test("Lottie export samples a Motion tween in an unsaved document", async () => {
-    const run = await runGroupExport({
-        isModified: true,
-        symbols: [{ name: "Move" }],
-        parentFrameCount: 3,
-        tweenSpan: {
-            start: 0,
-            end: 2,
-            motionObject: true,
-            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
-        },
-    });
-    assert.equal(run.error, undefined);
-    assert.equal(run.modifiedCallCount(), 0);
-    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween-baked|motion"));
-});
-
-test("Lottie export reports a Motion span with an unsupported instance color as color-effect", async () => {
+test("Lottie export reports a Motion span with an unsupported instance color as color-effect when its channels pass the allowlist", async () => {
     for (const startColorMode of ["tint", "advanced", "brightness"]) {
         const run = await runGroupExport({
             symbols: [{ name: "Move" }],
@@ -317,7 +300,7 @@ test("Lottie export reports a Motion span with an unsupported instance color as 
     }
 });
 
-test("Lottie export reports an inner Motion span with an unsupported color as color-effect", async () => {
+test("Lottie export reports an inner Motion span with an unsupported color as color-effect when its channels pass the allowlist", async () => {
     const run = await runGroupExport({
         symbols: [
             {
@@ -339,7 +322,7 @@ test("Lottie export reports an inner Motion span with an unsupported color as co
     assert.ok(!rows.some((row) => row.startsWith("S|")), rows.join(";"));
 });
 
-test("Lottie export rejects a Motion instance row whose element carries an unsupported color", async () => {
+test("Lottie export rejects a Motion instance row whose element carries an unsupported color after the channel allowlist", async () => {
     for (const startColorMode of ["tint", "advanced", "brightness"]) {
         const run = await runGroupExport({
             symbols: [{ name: "Move" }],
@@ -363,7 +346,7 @@ test("Lottie export rejects a Motion instance row whose element carries an unsup
     }
 });
 
-test("Lottie export rejects an inner Motion instance row whose element carries an unsupported color", async () => {
+test("Lottie export rejects an inner Motion instance row whose element carries an unsupported color after the channel allowlist", async () => {
     for (const childColorMode of ["tint", "advanced", "brightness"]) {
         const run = await runGroupExport({
             symbols: [

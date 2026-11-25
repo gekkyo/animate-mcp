@@ -68,8 +68,12 @@ function skipTweenFrame(state, frame, key, frameIndex, layerName, allowCurveSupp
         return false;
     }
     if (outcome !== "omitted") return false;
+    noteMotionOmission(state, frame);
     // Motion conversion left property keys and a stale matrix in the Animate probe.
-    diag(state, frameIndex, layerName, "tween", result || (frame.tweenType === "motion object" ? "motion-not-supported" : ""));
+    diag(state, frameIndex, layerName, "tween", result ||
+        (frame.tweenType === "motion object"
+            ? (state.motionCopyRequired ? "copy-required" : "motion-not-supported")
+            : ""));
     return true;
 }
 
@@ -104,4 +108,15 @@ function tweenFrameOutcome(state, frame, key, allowCurveSuppression) {
  */
 function tweenFrameOmitted(state, frame, key) {
     return tweenFrameOutcome(state, frame, key) === "omitted";
+}
+
+/**
+ * Records that extraction actually read and omitted one Motion frame, so the first pass can
+ * decide whether the disposable copy is needed. Non-tween and baked frames are ignored.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param frame Frame record that was skipped.
+ * @returns Nothing.
+ */
+function noteMotionOmission(state, frame) {
+    if (frame && frame.tweenType === "motion object") state.motionOmittedCount++;
 }

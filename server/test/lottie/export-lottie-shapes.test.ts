@@ -429,14 +429,312 @@ test("Lottie export rejects tween copies when Animate cannot report dirty state"
     assert.equal(copyEvents.length, 0);
 });
 
-test("Lottie export preserves the copy-setup error when cleanup also fails", async () => {
-    const { error } = await runExportLottieJsfl({
+test("Lottie export refuses a saved document with unsaved edits and a Motion span", async () => {
+    const run = await runExportLottieJsfl({
+        isModified: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 })),
+        },
+    });
+    assert.match(String(run.error), /Motion span and unsaved edits.*save and run again/i);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export keeps the never-saved Motion diagnostic even with unsaved edits", async () => {
+    const run = await runExportLottieJsfl({
+        allowUnsaved: true,
+        pathURI: "",
+        isModified: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 })),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween|copy-required"), String(run.result));
+    assert.deepEqual(run.copyEvents, []);
+});
+
+test("Lottie export refuses a Motion span for unsaved edits only inside the exported range", async () => {
+    const run = await runExportLottieJsfl({
+        isModified: true,
+        startFrame: 4,
+        endFrame: 6,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 6,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 })),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.deepEqual(run.copyEvents, []);
+    assert.ok(!String(run.result).includes("copy-required"), String(run.result));
+});
+
+test("Lottie export refuses unsaved Motion edits on a source-linked document and names the partial result", async () => {
+    const run = await runExportLottieJsfl({
+        docClass: "Main",
+        isModified: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 })),
+        },
+    });
+    assert.match(String(run.error), /save and run again/i);
+    assert.match(String(run.error), /source-linked document still exports without that span/);
+    assert.deepEqual(run.copyEvents, []);
+});
+
+test("Lottie export keeps the Motion diagnostic when Animate cannot report dirty state", async () => {
+    // Without the dirty-state API the copy cannot be judged, so the Motion frames stay on the
+    // per-frame copy-required diagnostic instead of refusing or sampling the original.
+    const run = await runExportLottieJsfl({
+        noIsModified: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 })),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(String(run.result).split("\n").includes("D|0|Move|tween|copy-required"), String(run.result));
+    assert.deepEqual(run.copyEvents, []);
+});
+
+test("Lottie export refuses unsaved Motion edits when a Classic span also bypasses the copy", async () => {
+    const matrices = [10, 50, 100].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 }));
+    const run = await runExportLottieJsfl({
+        docClass: "Main",
+        isModified: true,
+        symbols: [{ name: "Move" }, { name: "Classic" }],
+        parentFrameCount: 3,
+        tweenSpans: [
+            { start: 0, end: 2, motionObject: true, matrices },
+            { start: 0, end: 2, layer: 1, matrices },
+        ],
+    });
+    assert.match(String(run.error), /Motion span and unsaved edits.*save and run again/i);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+});
+
+test("Lottie export reports a copy-open failure without cleaning up", async () => {
+    const run = await runExportLottieJsfl({
         tweenFrames: [0],
         openDocumentError: "copy open failed",
         cleanupError: true,
     });
-    assert.match(String(error), /copy open failed/);
-    assert.doesNotMatch(String(error), /cleanup failure/);
+    assert.match(String(run.error), /copy open failed/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("close:")), run.copyEvents.join(","));
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export refuses a copy that is a document open before the copy", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], openReturnsPreexistingDocument: true });
+    assert.match(String(run.error), /already open as the disposable Lottie copy/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("close:")), run.copyEvents.join(","));
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.equal(run.preexistingCloseCount(), 0, "the pre-existing document was never closed");
+});
+
+test("Lottie export reports a falsy copy-open exception instead of returning null", async () => {
+    for (const thrown of [null, false, ""]) {
+        const run = await runExportLottieJsfl({ tweenFrames: [0], openDocumentThrowsValue: thrown });
+        assert.ok(run.error, `thrown ${String(thrown)}: expected an error`);
+        assert.match(String(run.error), /Lottie export failed\./);
+        assert.equal(run.result, undefined);
+    }
+});
+
+test("Lottie export reports a failed copy removal with the remaining path", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], removeThrowsOnce: true });
+    assert.match(String(run.error), /copy cleanup failed: first remove broke/);
+    assert.match(
+        String(run.error),
+        /Could not remove the disposable Lottie copy at file:\/\/\/[^)]*lottie-export-\d+\.fla \(first remove broke\)/,
+        String(run.error),
+    );
+});
+
+test("Lottie export treats a copy removed by a throwing attempt as gone", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], removeDeletesThenThrowsOnce: true });
+    assert.match(String(run.error), /copy cleanup failed: first remove broke/);
+    assert.match(String(run.error), /copy removal failed: first remove broke; the copy is gone now/);
+    assert.ok(!String(run.error).includes("lottie-export-"), "the removed path is not reported as left behind");
+});
+
+test("Lottie export treats a copy deleted by a falsy throwing attempt as gone", async () => {
+    for (const thrown of [null, false, ""]) {
+        const run = await runExportLottieJsfl({ tweenFrames: [0], removeDeletesThenThrowsOnceValue: thrown });
+        assert.match(
+            String(run.error),
+            /copy removal failed: Lottie export failed\.; the copy is gone now/,
+            `thrown ${String(thrown)}: ${String(run.error)}`,
+        );
+        assert.doesNotMatch(String(run.error), /Could not remove the disposable Lottie copy at/, String(thrown));
+        assert.ok(!String(run.error).includes("lottie-export-"), `thrown ${String(thrown)}: removed path reported`);
+    }
+});
+
+test("Lottie export keeps the copy path when a post-removal check is not boolean", async () => {
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        removeThrowsOnce: true,
+        existsUndefinedAfterRemove: true,
+    });
+    assert.match(String(run.error), /lottie-export-\d+\.fla/);
+    assert.doesNotMatch(String(run.error), /the copy is gone now/);
+});
+
+test("Lottie export keeps the copy path when the removal check is not boolean", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], existsUndefinedAfterRemove: true });
+    assert.match(String(run.error), /lottie-export-\d+\.fla/);
+    assert.doesNotMatch(String(run.error), /the copy is gone now/);
+});
+
+test("Lottie export keeps the copy path when a removal success cannot be verified", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], existsUndefinedAfterSuccessfulRemove: true });
+    assert.match(String(run.error), /lottie-export-\d+\.fla/);
+    assert.doesNotMatch(String(run.error), /the copy is gone now/);
+});
+
+test("Lottie export treats an unreadable copy state after a failed removal as unknown", async () => {
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        removeThrowsOnce: true,
+        existsThrowsAfterRemove: true,
+    });
+    assert.match(String(run.error), /copy cleanup failed: first remove broke/);
+    assert.match(
+        String(run.error),
+        /Could not verify the disposable Lottie copy at file:\/\/\/[^)]*lottie-export-\d+\.fla \(first remove broke\); left it in place/,
+        String(run.error),
+    );
+});
+
+test("Lottie export keeps a falsy first copy-removal failure and reports the remaining path", async () => {
+    for (const thrown of [null, false, ""]) {
+        const run = await runExportLottieJsfl({ tweenFrames: [0], removeThrowsOnceValue: thrown });
+        assert.match(
+            String(run.error),
+            /Could not remove the disposable Lottie copy at file:\/\/\/[^)]*lottie-export-\d+\.fla \(Lottie export failed\.\)/,
+            `thrown ${String(thrown)}: ${String(run.error)}`,
+        );
+        assert.doesNotMatch(String(run.error), /the copy is gone now/, String(thrown));
+    }
+});
+
+test("Lottie export reports the remaining copy path when removal returns false", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], removeReturnsFalse: true });
+    assert.match(String(run.error), /Could not delete the disposable Lottie copy/);
+    assert.match(
+        String(run.error),
+        /Could not remove the disposable Lottie copy at file:\/\/\/[^)]*lottie-export-\d+\.fla/,
+        String(run.error),
+    );
+});
+
+test("Lottie export reports the remaining copy path when removal keeps failing", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], removeAlwaysThrows: true });
+    assert.match(
+        String(run.error),
+        /Could not remove the disposable Lottie copy at file:\/\/\/[^)]*lottie-export-\d+\.fla \(first remove broke\)/,
+        String(run.error),
+    );
+    assert.ok(!String(run.error).includes("copy removal failed once"), "the failure is not reported as resolved");
+});
+
+test("Lottie export keeps the copy file when close leaves the document open", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], closeKeepsDocument: true });
+    assert.match(String(run.error), /still open/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.notEqual(run.activeDoc(), run.originalDoc, "the copy that stayed open is still active");
+});
+
+test("Lottie export keeps the copy file when the closed document list is unreadable", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], documentsUnavailableAfterClose: true });
+    assert.match(String(run.error), /cannot confirm the disposable Lottie copy closed/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export keeps the copy file when a pathless entry has no readable name", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], closeLeavesPathlessUnnamedEntry: true });
+    assert.match(String(run.error), /cannot confirm the disposable Lottie copy closed/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export does not re-read the copy name after closing it", async () => {
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        unrelatedUnsavedDocument: true,
+        copyNameThrowsAfterClose: true,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(
+        run.copyEvents.some((event) => event.startsWith("remove:")),
+        run.copyEvents.join(","),
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export keeps the copy file when its closed entry only has a pathless stand-in", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], closeReplacesCopyWithUnsavedEntry: true });
+    assert.match(String(run.error), /cannot confirm the disposable Lottie copy closed/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export keeps the copy file when the copy stays active but unlisted", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], closeKeepsActiveWithoutListing: true });
+    assert.match(String(run.error), /still open/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.notEqual(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export still removes the copy with an unrelated unsaved document open", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], unrelatedUnsavedDocument: true });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export reports the copy path when closing the copy fails", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], closeError: true });
+    assert.match(String(run.error), /copy cleanup failed: copy close failed/);
+    assert.match(String(run.error), /copy may remain: file:\/\/\/.*lottie-export-\d+\.fla/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close"],
+    );
+    assert.notEqual(run.activeDoc(), run.originalDoc, "the copy that could not be closed stays active");
 });
 
 test("Lottie export keeps no-path and alpha tween spans on the existing diagnostic path", async () => {
@@ -472,4 +770,412 @@ test("Lottie tween export reads from a disposable saved copy and restores the or
     assert.equal(originalDoc.pathURI, "file:///movie.fla");
     assert.ok(originalDoc.isModified);
     assert.equal(originalDoc.isModified(), false);
+});
+
+test("Lottie export never writes the original playhead while the copy is active", async () => {
+    const { result, error, copyEvents, activeDoc, originalDoc, timeline } = await runExportLottieJsfl({
+        tweenFrames: [0],
+        // The original rejects any playhead write; the copy path must not attempt one.
+        restoreFrameError: true,
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^META\|%2Ftmp%2Fmovie\.fla\|/);
+    assert.equal(timeline.currentFrame, 7, "the original playhead stayed unchanged");
+    assert.deepEqual(
+        copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(copyEvents[2], "close:false");
+    assert.equal(activeDoc(), originalDoc);
+    const isModified = originalDoc.isModified;
+    assert.ok(isModified, "the fixture document reports its dirty state");
+    assert.equal(isModified(), false);
+});
+
+test("Lottie export reports a cleanup failure after closing the copy", async () => {
+    const { error, copyEvents, activeDoc, originalDoc } = await runExportLottieJsfl({
+        tweenFrames: [0],
+        cleanupError: true,
+    });
+    assert.match(String(error), /cleanup failure/);
+    // The copy is closed first; the removal failure is the one reported.
+    assert.deepEqual(
+        copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close"],
+    );
+    assert.equal(copyEvents[2], "close:false");
+    assert.equal(activeDoc(), originalDoc);
+});
+
+test("Lottie export refuses to restore the original frame when another document is active", async () => {
+    const run = await runExportLottieJsfl({ foreignActiveAfterExtraction: true });
+    assert.ok(run.error);
+    assert.match(String(run.error), /changed the original document state/);
+    assert.match(String(run.error), /cannot restore the original frame/);
+    assert.deepEqual(run.copyEvents, []);
+    assert.equal(run.activeDoc(), run.foreignDoc);
+    assert.equal(run.foreignCloseCount(), 0, "the unrelated document is never closed");
+    assert.notEqual(run.timeline.currentFrame, 7, "the original playhead was not written");
+});
+
+test("Lottie export refuses the pre-copy restore when another document is active", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        foreignActiveWhenDecidingCopy: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /another document is active/);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.foreignDoc);
+    assert.equal(run.foreignCloseCount(), 0, "the unrelated document is never closed");
+    assert.notEqual(run.timeline.currentFrame, 7, "the original playhead was not written");
+});
+
+test("Lottie export keeps the copy file when a failed open leaves a name-only copy entry", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], openThrowsCopyWithNameOnly: true });
+    assert.match(String(run.error), /copy open broke/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export keeps the copy file when a failed open leaves the copy active only", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], openThrowsCopyWithActiveOnly: true });
+    assert.match(String(run.error), /copy open broke/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+});
+
+test("Lottie export keeps the copy file when a failed open leaves a name-only copy listed only", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], openThrowsCopyWithListedOnly: true });
+    assert.match(String(run.error), /copy open broke/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export never closes a pre-existing document that reports the copy path", async () => {
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        openThrowsWithPreexistingActiveAtCopyPath: true,
+    });
+    assert.match(String(run.error), /copy open broke/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.equal(run.preexistingCloseCount(), 0, "the document open before the copy was never closed");
+});
+
+test("Lottie export leaves a copy open when openDocument threw after activating it", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], openDocumentActivateError: true });
+    assert.match(String(run.error), /copy open failed after activate/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open"],
+    );
+    assert.notEqual(run.activeDoc(), run.originalDoc, "the unconfirmed copy stays open");
+});
+
+test("Lottie export leaves a copy file when the document list fails after the copy opened", async () => {
+    // openDocument activates the copy and then throws; with the document list also failing, this
+    // run cannot show whether the copy is still open, so the file must stay and be reported.
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        openDocumentActivateError: true,
+        documentsThrowAfterOpen: true,
+    });
+    assert.match(String(run.error), /copy open failed after activate/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.match(String(run.error), /lottie-export-\d+\.fla/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open"],
+    );
+});
+
+test("Lottie export leaves a copy file when the document list reads as an object after open", async () => {
+    // openDocument activates the copy and then throws; a list-shaped object without a length is
+    // not an empty list, so ownership stays unknown and the file must stay in place.
+    const run = await runExportLottieJsfl({
+        tweenFrames: [0],
+        openDocumentActivateError: true,
+        documentsInvalidAfterOpen: true,
+    });
+    assert.match(String(run.error), /copy open failed after activate/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.match(String(run.error), /lottie-export-\d+\.fla/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open"],
+    );
+});
+
+test("Lottie export refuses a copy that opened outside the original Library item context", async () => {
+    const run = await runExportLottieJsfl({
+        editItemContext: "Symbol",
+        symbols: [{ name: "Symbol", innerTween: true, contents: [["shape"], ["shape"]] }],
+    });
+    assert.match(String(run.error), /outside the original edit context/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses a copy when the edit context is unreadable", async () => {
+    // Both timelines report libraryItem only through a throwing getter, so neither context can be
+    // compared and the safe side is to refuse instead of exporting the scene.
+    const run = await runExportLottieJsfl({ tweenFrames: [0], libraryItemError: "both" });
+    assert.match(String(run.error), /outside the original edit context/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses a copy that opened on another scene", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], copySceneIndex: 1 });
+    assert.match(String(run.error), /another scene/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.copyEvents[2], "close:false");
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses a copy when the original scene cannot be read", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], sceneIndex: -1, copySceneIndex: 0 });
+    assert.match(String(run.error), /cannot confirm .*original scene/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses a copy whose scene it cannot confirm", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], copySceneIndex: -1 });
+    assert.match(String(run.error), /cannot confirm .*original scene/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export exports a copy that opened on the original scene", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], sceneIndex: 2, copySceneIndex: 2 });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.match(String(run.result), /^META\|%2Ftmp%2Fmovie\.fla\|/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
+});
+
+test("Lottie export never overwrites an existing file at the first copy path", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], existingFileAtCandidate: true });
+    assert.equal(run.error, undefined, String(run.error));
+    const existing = run.existingCandidateFilePath;
+    assert.ok(existing, "the fixture placed a file at the first candidate");
+    const save = run.copyEvents.find((event) => event.startsWith("saveAsCopy:"));
+    assert.ok(save, run.copyEvents.join(","));
+    assert.notEqual(save, `saveAsCopy:${existing}`, "the existing file's path was not written");
+    assert.match(save, /-1\.fla$/);
+    assert.ok(
+        !run.copyEvents.some((event) => event.endsWith(existing)),
+        "the existing file was neither written nor removed",
+    );
+});
+
+test("Lottie export stops when a copy candidate's existence cannot be verified", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], candidateExistsUndefined: true });
+    assert.match(String(run.error), /cannot verify the disposable Lottie copy path/);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export stops when the saved copy's existence cannot be verified", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], existsUndefinedAfterSave: true });
+    assert.match(String(run.error), /cannot verify the disposable Lottie copy/);
+    assert.ok(!run.copyEvents.some((event) => event.startsWith("remove:")), run.copyEvents.join(","));
+    assert.ok(String(run.error).includes("lottie-export-"), "the unverified copy path is reported");
+});
+
+test("Lottie export never touches a path when the candidate existence check throws", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        candidateExistsError: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /candidate exists failed/);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export leaves an unowned copy file when saveAsCopy fails", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        saveAsCopyError: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /copy save failed/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export keeps the copy's stage instances bound to its own Library items", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        symbols: [{ name: "Placed" }, { name: "Host", contents: [["nested:Placed"], ["nested:Placed"]] }],
+        parentFrameCount: 2,
+        tweenSpan: { start: 0, end: 1, matrices: [matrix, matrix] },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(
+        run.copyEvents.some((event) => event.startsWith("saveAsCopy:")),
+        run.copyEvents.join(","),
+    );
+    assert.deepEqual(run.stageItemBindings(), { copyRebound: true, originalIntact: true });
+});
+
+test("Lottie export keeps the copy's Library timeline selection off the original", async () => {
+    // The copy must own its Library timelines: the sampler selects frames while entering an item,
+    // and that selection must not reach the original document's item timeline.
+    const run = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Inner",
+                contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
+                innerMotion: true,
+                innerMatrices: [0, 1, 2].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx: tx * 20, ty: 0 })),
+            },
+            { name: "InnerBox", onStage: false, contents: [["shape"]] },
+        ],
+        parentFrameCount: 3,
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(run.editedItems.includes("Inner"), run.editedItems.join(","));
+    assert.deepEqual(run.originalItemSelection("Inner"), [], "the original item selection was not touched");
+    assert.ok(run.copyItemSelection("Inner").length > 0, "the copy selected frames on its own timeline");
+    const isModified = run.originalDoc.isModified;
+    assert.ok(isModified, "the fixture document reports its dirty state");
+    assert.equal(isModified(), false);
+});
+
+test("Lottie export picks another copy name instead of an open document's path", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        existingDocumentAtCandidate: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const save = run.copyEvents.find((event) => event.startsWith("saveAsCopy:"));
+    assert.ok(save, run.copyEvents.join(","));
+    assert.notEqual(save, `saveAsCopy:${run.candidateCollisionPath}`, "the open document's path was not written");
+    assert.match(save, /-1\.fla$/);
+    assert.equal(run.existingCloseCount(), 0, "the existing document is never closed");
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses to pick a copy path when the document list is not a list", async () => {
+    const run = await runExportLottieJsfl({ tweenFrames: [0], documentsInvalidFromStart: true });
+    assert.match(String(run.error), /cannot verify open documents/);
+    assert.deepEqual(run.copyEvents, []);
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export fails safely when open documents cannot be checked", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        documentsUnavailable: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /cannot verify open documents/);
+    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export never adopts a document when the pre-open snapshot throws", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        snapshotPathGetterError: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /snapshot path failed/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.equal(run.snapshotDocCloseCount(), 0, "the unrelated document is never closed");
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export refuses a copy path found in the pre-open snapshot", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        snapshotConflictDocument: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /already open/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy"],
+    );
+    assert.equal(run.existingCloseCount(), 0, "the existing document is never closed");
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export fails before open when the document list becomes unavailable after save", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        documentsUnavailableAfterSave: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.match(String(run.error), /cannot list open documents/);
+    assert.match(String(run.error), /ownership is unconfirmed/);
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy"],
+    );
+    assert.equal(run.activeDoc(), run.originalDoc);
+});
+
+test("Lottie export treats an empty document list after save as a completed snapshot", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const run = await runExportLottieJsfl({
+        documentsEmptyAfterSave: true,
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: { start: 0, end: 2, motionObject: true, matrices: [matrix, matrix, matrix] },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.deepEqual(
+        run.copyEvents.map((event) => event.split(":")[0]),
+        ["saveAsCopy", "open", "close", "remove"],
+    );
 });

@@ -117,6 +117,12 @@ export type TweenFixture = {
     includeShapeMotion: boolean;
     /** Builds the Motion mirror/hoist document instead of the layer specs (see its builder). */
     motionEdges?: boolean;
+    /** Builds the nested Motion-bounds document and asserts the precomp viewport covers its hull. */
+    motionBounds?: { asset: string };
+    /** Builds the Motion tint/brightness/advanced color-effect document instead of the layer specs. */
+    motionColorEffects?: boolean;
+    /** Asserts the export emitted this many root layers and no precomp asset. */
+    expectLayers?: number;
     /** Asserts one shared precomp asset referenced by this many root layers. */
     sharedPrecomp?: { asset: string; instances: number };
     /**

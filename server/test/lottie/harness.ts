@@ -1,9 +1,12 @@
 import { createContext, runInContext } from "node:vm";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
-
-/** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
-const DEFAULT_MOTION_XML =
-    '<AnimationCore TimeScale="24000" Version="1" duration="10000"><Settings orientToPath="0" xformPtXOffsetPct="0.5" xformPtYOffsetPct="0.5"/><PropertyContainer id="Basic_Motion"><Property id="Motion_X"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Motion_Y"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property><Property id="Rotation_Z"><Keyframe anchor="0,0" next="0,0" previous="0,0" roving="0" timevalue="0"/></Property></PropertyContainer><PropertyContainer id="Transformation"><Property id="Scale_X"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property><Property id="Scale_Y"><Keyframe anchor="0,100" next="0,100" previous="0,100" roving="0" timevalue="0"/></Property></PropertyContainer></AnimationCore>';
+import {
+    bindNestedItems,
+    buildSymbolItem,
+    DEFAULT_MOTION_XML,
+    defineMotionPose,
+    type SymbolFixture,
+} from "./symbol-fixture.js";
 
 /**
  * Reads the inner frame a Graphic shows after the given elapsed frames.
@@ -25,45 +28,6 @@ function displayedInnerFrame(first: number, loop: string, elapsed: number, count
 
 /** One Animate tween matrix. */
 export type StageMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
-
-/**
- * Models the pose Animate reads from a live Motion frame.
- * A mirrored pose (negative determinant) reads rotation NaN with the two axis angles carrying the
- * flip (a -1 Scale_X reads skewX 0 / skewY 180, a -1 Scale_Y reads skewX 180 / skewY 0, and a
- * rotated mirror reads e.g. 29.86 / -150.14), while the scale magnitudes stay positive.
- * @param matrix Frame matrix.
- * @returns Pose values as the live element properties read.
- */
-function motionPose(matrix: StageMatrix) {
-    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
-    const scaleX = Math.hypot(matrix.a, matrix.b);
-    const scaleY = Math.hypot(matrix.c, matrix.d);
-    if (determinant < 0) {
-        const skewY = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
-        const skewX = (Math.atan2(-matrix.c, matrix.d) * 180) / Math.PI;
-        return { rotation: Number.NaN, skewX, skewY, scaleX, scaleY };
-    }
-    const rotation = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
-    return { rotation, skewX: rotation, skewY: rotation, scaleX, scaleY };
-}
-
-/**
- * Defines the live Motion property reads on a stubbed instance element.
- * @param element Element stub that receives the getters.
- * @param matrixFor Reads the matrix of the frame being displayed.
- * @returns Nothing.
- */
-function defineMotionPose(element: Record<string, unknown>, matrixFor: () => StageMatrix) {
-    Object.defineProperties(element, {
-        x: { enumerable: true, get: () => matrixFor().tx },
-        y: { enumerable: true, get: () => matrixFor().ty },
-        rotation: { enumerable: true, get: () => motionPose(matrixFor()).rotation },
-        scaleX: { enumerable: true, get: () => motionPose(matrixFor()).scaleX },
-        scaleY: { enumerable: true, get: () => motionPose(matrixFor()).scaleY },
-        skewX: { enumerable: true, get: () => motionPose(matrixFor()).skewX },
-        skewY: { enumerable: true, get: () => motionPose(matrixFor()).skewY },
-    });
-}
 
 type TweenSpanFixture = {
     layer?: number;
@@ -120,7 +84,59 @@ type TweenSpanFixture = {
  * @param options.isModified Whether the document has unsaved edits.
  * @param options.noIsModified Whether the document lacks the dirty-state API.
  * @param options.openDocumentError Error raised while opening the disposable copy.
+ * @param options.openDocumentThrowsValue Value thrown instead of an Error when opening the copy.
+ * @param options.openThrowsCopyWithNameOnly Whether a failed open leaves a name-only copy entry listed.
+ * @param options.openThrowsCopyWithActiveOnly Whether a failed open leaves a name-only copy active only.
+ * @param options.openThrowsCopyWithListedOnly Whether a failed open leaves a name-only copy listed but not active.
+ * @param options.openThrowsWithPreexistingActiveAtCopyPath Whether a pre-existing document reports the copy path and is active.
+ * @param options.openReturnsPreexistingDocument Whether opening returns a pre-existing document instead of a copy.
+ * @param options.removeThrowsOnce Whether the first copy removal throws while the file still exists.
+ * @param options.removeThrowsOnceValue Value thrown by the first copy removal, followed by a successful retry.
+ * @param options.removeDeletesThenThrowsOnce Whether the first copy removal deletes the file and then throws.
+ * @param options.removeDeletesThenThrowsOnceValue Value thrown by a first copy removal that deletes the file.
+ * @param options.removeAlwaysThrows Whether every copy removal throws, leaving the file on disk.
+ * @param options.removeReturnsFalse Whether the copy removal returns false and leaves the file on disk.
+ * @param options.existsThrowsAfterRemove Whether an existence check after a removal attempt throws.
+ * @param options.existsUndefinedAfterRemove Whether an existence check after a removal attempt returns undefined.
+ * @param options.existsUndefinedAfterSuccessfulRemove Whether an existence check after a successful removal returns undefined.
+ * @param options.documentsThrowAfterOpen Whether `fl.documents` throws once the copy is opened.
+ * @param options.documentsInvalidAfterOpen Whether `fl.documents` reads as `{}` once the copy is opened.
+ * @param options.documentsInvalidFromStart Whether `fl.documents` reads as `{}` from the start, so the
+ *   candidate-path check must refuse before writing.
+ * @param options.libraryItemError Which timeline reports `libraryItem` with a throwing getter, so the
+ *   export cannot confirm the edit context.
+ * @param options.editItemContext Library item the original document initially edits, so its first
+ *   `getTimeline` reads that item while the copy opens on the scene.
+ * @param options.sceneIndex Original document's active scene index (default 0).
+ * @param options.copySceneIndex Copy document's active scene index (defaults to `sceneIndex`).
  * @param options.cleanupError Whether copy cleanup raises an error.
+ * @param options.closeError Whether closing the disposable copy throws.
+ * @param options.closeKeepsDocument Whether closing returns without closing the document.
+ * @param options.closeReplacesCopyWithUnsavedEntry Whether closing leaves a pathless entry with the copy's name.
+ * @param options.closeKeepsActiveWithoutListing Whether closing removes the copy from the list but leaves it active.
+ * @param options.closeLeavesPathlessUnnamedEntry Whether closing leaves a pathless, nameless entry listed.
+ * @param options.copyNameThrowsAfterClose Whether the copy's name getter throws after it closes.
+ * @param options.unrelatedUnsavedDocument Whether an unrelated unsaved document is open.
+ * @param options.documentsUnavailableAfterClose Whether the document list is unavailable after a close.
+ * @param options.restoreFrameError Whether restoring the original current frame throws.
+ * @param options.openDocumentActivateError Whether opening the copy activates it and then throws.
+ * @param options.candidateExistsError Whether the candidate-path existence check throws.
+ * @param options.saveAsCopyError Whether saveAsCopy writes the file and then throws.
+ * @param options.existingDocumentAtCandidate Whether an open document already has the first
+ *   candidate path, so the exporter must pick another name without writing there.
+ * @param options.existingFileAtCandidate Whether a real FLA already exists on disk at the first candidate path.
+ * @param options.candidateExistsUndefined Whether the candidate existence check returns undefined before saving.
+ * @param options.existsUndefinedAfterSave Whether the saved copy's existence check returns undefined.
+ * @param options.documentsUnavailable Whether Animate cannot list open documents.
+ * @param options.snapshotPathGetterError Whether a pre-open document's pathURI getter throws.
+ * @param options.snapshotConflictDocument Whether a pre-open document already has the copy path.
+ * @param options.documentsUnavailableAfterSave Whether the document list becomes unavailable after
+ *   saveAsCopy, so the pre-open snapshot must fail instead of treating it as empty.
+ * @param options.documentsEmptyAfterSave Whether the document list reads as empty after saveAsCopy.
+ * @param options.foreignActiveAfterExtraction Whether another document becomes active on the last
+ *   extracted frame, so the original frame restore must refuse to write.
+ * @param options.foreignActiveWhenDecidingCopy Whether another document becomes active when the
+ *   oracle checks whether a copy is possible, before the pre-copy original frame restore.
  * @param options.pathURI Document path override.
  * @param options.allowUnsaved Whether a no-path document is permitted.
  * @param options.startFrame First exported frame, 1-based.
@@ -204,7 +220,77 @@ export async function runExportLottieJsfl(options: {
     isModified?: boolean;
     noIsModified?: boolean;
     openDocumentError?: string;
+    /** Value thrown instead of an Error when opening the copy, to model a falsy throw. */
+    openDocumentThrowsValue?: unknown;
+    /** Whether a failed open leaves a name-only copy entry in the document list. */
+    openThrowsCopyWithNameOnly?: boolean;
+    /** Whether a failed open leaves a name-only copy as the active document only. */
+    openThrowsCopyWithActiveOnly?: boolean;
+    /** Whether a failed open leaves a name-only copy entry listed but not active. */
+    openThrowsCopyWithListedOnly?: boolean;
+    /** Whether a pre-existing document reports the copy path and becomes active before the open throws. */
+    openThrowsWithPreexistingActiveAtCopyPath?: boolean;
+    /** Whether opening returns a document that was already open before the copy. */
+    openReturnsPreexistingDocument?: boolean;
+    /** Whether the first copy removal throws while the file still exists. */
+    removeThrowsOnce?: boolean;
+    /** Value thrown by the first copy removal, which is followed by a successful retry. */
+    removeThrowsOnceValue?: unknown;
+    /** Whether the first copy removal deletes the file and then throws. */
+    removeDeletesThenThrowsOnce?: boolean;
+    /** Value thrown by a first copy removal that deletes the file. */
+    removeDeletesThenThrowsOnceValue?: unknown;
+    /** Whether every copy removal throws, so the file stays on disk. */
+    removeAlwaysThrows?: boolean;
+    /** Whether the copy removal returns false without deleting the file. */
+    removeReturnsFalse?: boolean;
+    /** Whether an existence check after a removal attempt throws. */
+    existsThrowsAfterRemove?: boolean;
+    /** Whether an existence check after a removal attempt returns undefined instead of a boolean. */
+    existsUndefinedAfterRemove?: boolean;
+    /** Whether an existence check after a successful removal returns undefined instead of a boolean. */
+    existsUndefinedAfterSuccessfulRemove?: boolean;
+    documentsThrowAfterOpen?: boolean;
+    documentsInvalidAfterOpen?: boolean;
+    documentsInvalidFromStart?: boolean;
+    libraryItemError?: "original" | "copy" | "both";
+    editItemContext?: string;
+    sceneIndex?: number;
+    copySceneIndex?: number;
     cleanupError?: boolean;
+    closeError?: boolean;
+    /** Whether closing the copy returns without closing the document. */
+    closeKeepsDocument?: boolean;
+    /** Whether closing replaces the copy with a pathless list entry carrying the copy's name. */
+    closeReplacesCopyWithUnsavedEntry?: boolean;
+    /** Whether closing removes the copy from the list but leaves it active. */
+    closeKeepsActiveWithoutListing?: boolean;
+    /** Whether closing leaves a pathless, nameless entry in the document list. */
+    closeLeavesPathlessUnnamedEntry?: boolean;
+    /** Whether the copy's name getter throws after it closes. */
+    copyNameThrowsAfterClose?: boolean;
+    /** Whether an unrelated unsaved document is open for the whole run. */
+    unrelatedUnsavedDocument?: boolean;
+    /** Whether the document list is unavailable after a close attempt. */
+    documentsUnavailableAfterClose?: boolean;
+    restoreFrameError?: boolean;
+    openDocumentActivateError?: boolean;
+    candidateExistsError?: boolean;
+    saveAsCopyError?: boolean;
+    existingDocumentAtCandidate?: boolean;
+    /** Whether a real FLA already exists on disk at the first candidate path. */
+    existingFileAtCandidate?: boolean;
+    /** Whether the candidate existence check returns undefined before the copy is saved. */
+    candidateExistsUndefined?: boolean;
+    /** Whether the saved copy's existence check returns undefined. */
+    existsUndefinedAfterSave?: boolean;
+    documentsUnavailable?: boolean;
+    snapshotPathGetterError?: boolean;
+    snapshotConflictDocument?: boolean;
+    documentsUnavailableAfterSave?: boolean;
+    documentsEmptyAfterSave?: boolean;
+    foreignActiveAfterExtraction?: boolean;
+    foreignActiveWhenDecidingCopy?: boolean;
     pathURI?: string;
     allowUnsaved?: boolean;
     startFrame?: number;
@@ -221,73 +307,7 @@ export async function runExportLottieJsfl(options: {
     as3SourcePath?: string;
     documentType?: string;
     bakedFirstFrames?: number[];
-    symbols?: {
-        name: string;
-        itemType?: string;
-        symbolType?: string;
-        firstFrame?: number;
-        loop?: string;
-        colorMode?: string;
-        colorAlphaPercent?: number;
-        childColorMode?: string;
-        childColorAlphaPercent?: number;
-        matrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number } | null;
-        onStage?: boolean;
-        childMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
-        childStartFrame?: number;
-        childFirstFrame?: number;
-        childLoop?: string;
-        childSymbolType?: string;
-        /** Per inner frame instance behavior (`symbolType`) override, keyed by inner frame. */
-        childSymbolTypes?: Record<number, string>;
-        /** Per stage frame instance behavior (`symbolType`) override, keyed by stage frame. */
-        symbolTypes?: Record<number, string>;
-        contents?: string[][];
-        /** Overrides the Library item's frameCount; `null` models an unreadable readback. */
-        frameCount?: number | null;
-        scripts?: Record<number, string>;
-        labels?: Record<number, string>;
-        labelTypes?: Record<number, string>;
-        innerLayerType?: string;
-        innerTween?: boolean;
-        innerSpan?: boolean | "shape";
-        innerSpanStart?: number;
-        /** Instance color mode on the inner span's start keyframe (Classic alpha fixture). */
-        innerStartColorMode?: string;
-        /** Instance alpha percent on the inner span's start keyframe. */
-        innerStartColorAlphaPercent?: number;
-        /** Instance color mode on the inner span's end keyframe (Classic alpha fixture). */
-        innerEndColorMode?: string;
-        /** Instance alpha percent on the inner span's end keyframe. */
-        innerEndColorAlphaPercent?: number;
-        /** Converted inner alpha frames read "advanced" like real Animate, or "alpha" for the VM default. */
-        innerConvertAlpha?: "advanced" | "alpha";
-        /** Per inner-frame alpha the converted copy writes (start..end inclusive). */
-        innerAlphaPercents?: number[];
-        innerEase?: number;
-        innerCustomEase?: boolean;
-        /** Models one Motion span over every inner frame (terminal frame included). */
-        innerMotion?: boolean;
-        /** Per inner-frame matrices for an inner Motion span. */
-        innerMatrices?: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
-        /** Motion XML returned by an inner Motion span. */
-        motionXML?: string;
-        stageStartFrame?: number;
-        stageEndFrame?: number;
-        stageLayer?: number;
-        /** Frames where this symbol's stage slot holds a raw shape instead of the instance. */
-        shapeFrames?: number[];
-        /** Zero-based frames that start a new keyframe on this symbol's stage layer. */
-        keyframes?: number[];
-        /** Matrix each stage keyframe's exposure holds, keyed by its zero-based start frame. */
-        keyframeMatrices?: Record<number, { a: number; b: number; c: number; d: number; tx: number; ty: number }>;
-        edgeOverrides?: {
-            isLine?: number;
-            stroke?: unknown;
-            control?: [number, number];
-            controlFailure?: "throw" | "non-finite";
-        }[];
-    }[];
+    symbols?: SymbolFixture[];
 }) {
     const source = bundle("lottie/export-lottie");
     // [layer index (-1 for a symbol timeline), from, to] for every convertToKeyframes call.
@@ -440,195 +460,74 @@ export async function runExportLottieJsfl(options: {
         });
     }
     let currentFrame = 7;
+    // Motion poses are read live from whichever timeline is active; keep it separate from the
+    // original playhead so a copy can move without touching the original.
+    let poseFrame = currentFrame;
+    const symbolSpecs = options.symbols ?? [];
     const symbolTimelines = new Map(
-        (options.symbols ?? []).map((symbol) => {
-            const contents = symbol.contents ?? [["shape"]];
-            let symbolCurrentFrame = 0;
-            const frames = contents.map((frameContents, frameIndex) => ({
-                startFrame:
-                    symbol.scripts?.[frameIndex] !== undefined || symbol.labels?.[frameIndex] !== undefined
-                        ? frameIndex
-                        : Math.min(frameIndex, symbol.childStartFrame ?? 0),
-                actionScript: symbol.scripts?.[frameIndex] ?? "",
-                name: symbol.labels?.[frameIndex] ?? "",
-                labelType: symbol.labelTypes?.[frameIndex] ?? (symbol.labels?.[frameIndex] ? "name" : "none"),
-                tweenType: symbol.innerTween ? "motion" : "none",
-                elements: frameContents.map((kind, childIndex) => {
-                    if (kind.startsWith("nested:")) {
-                        return {
-                            elementType: "instance",
-                            instanceType: "symbol",
-                            nestedName: kind.slice(7),
-                            symbolType: symbol.childSymbolTypes?.[frameIndex] ?? symbol.childSymbolType,
-                            firstFrame: symbol.childFirstFrame ?? 0,
-                            loop: symbol.childLoop ?? "loop",
-                            colorMode: symbol.childColorMode,
-                            colorAlphaPercent: symbol.childColorAlphaPercent,
-                            matrix: symbol.childMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
-                        };
-                    }
-                    if (kind === "button") {
-                        return { elementType: "instance", instanceType: "symbol", libraryItem: { itemType: "button" } };
-                    }
-                    if (kind === "text") {
-                        return { elementType: "text" };
-                    }
-                    if (kind === "bitmap") {
-                        return {
-                            elementType: "instance",
-                            instanceType: "bitmap",
-                            libraryItem: { itemType: "bitmap" },
-                        };
-                    }
-                    const symbolPoints = points.map(([x, y]) => [x + frameIndex * 10, y] as [number, number]);
-                    const symbolHalfEdges = symbolPoints.map((point, index) => ({
-                        id: index + 1,
-                        getVertex: () => ({ x: point[0], y: point[1] }),
-                        getNext: () => symbolHalfEdges[(index + 1) % symbolHalfEdges.length],
-                        getEdge: () => ({
-                            isLine: 1,
-                            stroke: null,
-                            ...symbol.edgeOverrides?.[index],
-                            getControl: (point: number) => {
-                                const edgeOverride = symbol.edgeOverrides?.[index];
-                                if (point === 1 && edgeOverride?.controlFailure === "throw") {
-                                    throw new Error("fixture control read failed");
-                                }
-                                if (point === 1 && edgeOverride?.controlFailure === "non-finite") {
-                                    return { x: Number.NaN, y: Number.NaN };
-                                }
-                                if (point === 0) {
-                                    return { x: symbolPoints[index][0], y: symbolPoints[index][1] };
-                                }
-                                if (point === 1) {
-                                    return {
-                                        x: symbol.edgeOverrides?.[index]?.control?.[0] ?? symbolPoints[index][0],
-                                        y: symbol.edgeOverrides?.[index]?.control?.[1] ?? symbolPoints[index][1],
-                                    };
-                                }
-                                const previous = symbolPoints[(index + symbolPoints.length - 1) % symbolPoints.length];
-                                return { x: previous[0], y: previous[1] };
-                            },
-                        }),
-                    }));
-                    const contour = {
-                        ...solidContour,
-                        fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
-                        getHalfEdge: () => symbolHalfEdges[0],
-                    };
-                    return { elementType: "shape", contours: [{ interior: false }, contour] };
-                }),
-            }));
-            if (symbol.innerSpan) {
-                const tweenType = symbol.innerSpan === "shape" ? "shape" : "motion";
-                const spanStart = symbol.innerSpanStart ?? 0;
-                const spanEnd = frames.length - 1;
-                frames.forEach((frame, frameIndex) => {
-                    const inSpan = frameIndex >= spanStart && frameIndex < frames.length - 1;
-                    Object.assign(frame, {
-                        startFrame: inSpan ? spanStart : frameIndex,
-                        duration: inSpan ? frames.length - 1 - spanStart : 1,
-                        tweenType: inSpan ? tweenType : "none",
-                        tweenEasing: inSpan ? symbol.innerEase : undefined,
-                        hasCustomEase: inSpan && symbol.innerCustomEase,
-                    });
-                    const element = frame.elements[0] as Record<string, unknown> | undefined;
-                    if (element && frameIndex === spanStart && symbol.innerStartColorMode !== undefined) {
-                        element.colorMode = symbol.innerStartColorMode;
-                        element.colorAlphaPercent = symbol.innerStartColorAlphaPercent;
-                    } else if (element && frameIndex === spanEnd && symbol.innerEndColorMode !== undefined) {
-                        element.colorMode = symbol.innerEndColorMode;
-                        element.colorAlphaPercent = symbol.innerEndColorAlphaPercent;
-                    }
-                });
-            }
-            if (symbol.innerMotion) {
-                // A Motion span covers every inner frame, including its terminal keyframe.
-                const matrices =
-                    symbol.innerMatrices ??
-                    frames.map((_, frameIndex) => ({ a: 1, b: 0, c: 0, d: 1, tx: frameIndex * 20, ty: 0 }));
-                /** Reads one inner Motion frame's matrix, clamped to the span.
-                 * @param index Inner frame offset from 0.
-                 * @returns Matrix at that offset.
-                 */
-                const matrixAt = (index: number) => matrices[Math.max(0, Math.min(matrices.length - 1, index))];
-                frames.forEach((frame) => {
-                    Object.assign(frame, {
-                        startFrame: 0,
-                        duration: frames.length - 1,
-                        tweenType: "motion object",
-                        getMotionObjectXML: () => symbol.motionXML ?? DEFAULT_MOTION_XML,
-                    });
-                    for (const element of frame.elements as Record<string, unknown>[]) {
-                        if ("nestedName" in element) {
-                            defineMotionPose(element, () => matrixAt(symbolCurrentFrame));
-                        }
-                    }
-                });
-            }
-            const item = {
-                name: symbol.name,
-                itemType: symbol.itemType ?? "graphic",
-                timeline: {
-                    frameCount: symbol.frameCount === null ? undefined : (symbol.frameCount ?? frames.length),
-                    currentLayer: 0,
-                    layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
-                    /** Inner-timeline selection used by the Motion XML probe. */
-                    selectedFrames: null as number[] | null,
-                    /** Records an inner-timeline frame selection. */
-                    setSelectedFrames(start: number, end: number) {
-                        this.selectedFrames = [this.currentLayer, start, end];
-                    },
-                    /** Reads the inner-timeline frame selection. */
-                    getSelectedFrames() {
-                        return this.selectedFrames ?? [];
-                    },
-                    get currentFrame() {
-                        return symbolCurrentFrame;
-                    },
-                    set currentFrame(value: number) {
-                        symbolCurrentFrame = value;
-                    },
-                    // Like real Animate (probe): converted frames become keyframes that still read "motion".
-                    convertToKeyframes: (from: number, to: number) => {
-                        convertCalls.push([-1, from, to]);
-                        for (let frameIndex = from; frameIndex < to; frameIndex++) {
-                            Object.assign(frames[frameIndex], { startFrame: frameIndex, duration: 1 });
-                            if (symbol.innerSpan && symbol.innerStartColorMode === "alpha") {
-                                const element = frames[frameIndex].elements[0] as Record<string, unknown> | undefined;
-                                if (element) {
-                                    const startAlpha = Number(symbol.innerStartColorAlphaPercent ?? 100);
-                                    const endAlpha = Number(symbol.innerEndColorAlphaPercent ?? 25);
-                                    const alpha =
-                                        symbol.innerAlphaPercents?.[frameIndex] ??
-                                        startAlpha + ((endAlpha - startAlpha) * (frameIndex - from)) / (to - from);
-                                    element.colorMode = symbol.innerConvertAlpha === "alpha" ? "alpha" : "advanced";
-                                    element.colorAlphaPercent = alpha;
-                                }
-                            }
-                        }
-                    },
-                },
-            };
-            return [symbol.name, item] as const;
-        }),
+        symbolSpecs.map(
+            (symbol) =>
+                [
+                    symbol.name,
+                    buildSymbolItem(
+                        symbol,
+                        () => {
+                            originalDirty = true;
+                        },
+                        { points, solidContour, convertCalls },
+                    ),
+                ] as const,
+        ),
     );
-    for (const item of symbolTimelines.values()) {
-        for (const [frameIndex, frame] of item.timeline.layers[0].frames.entries()) {
-            for (const element of frame.elements) {
-                if ("nestedName" in element) {
-                    element.libraryItem = symbolTimelines.get(String(element.nestedName));
-                    // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
-                    // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
-                    const symbolType = String(element.symbolType || element.libraryItem?.itemType);
-                    if (symbolType === "movie clip") {
-                        element.firstFrame = frameIndex - Number(frame.startFrame || 0);
+    bindNestedItems(symbolTimelines);
+    // Each opened copy builds its own Library timelines; empty until a copy is made.
+    let copySymbolTimelines = new Map<string, ReturnType<typeof buildSymbolItem>>();
+    // Stage timeline of the last opened copy, for binding assertions.
+    let copyStageTimeline: { layers: { frames: { elements?: unknown[] }[] }[] } | null = null;
+    /**
+     * Tells whether every placed stage instance points at the supplied document's Library items.
+     * @param layers Stage layers to check.
+     * @param items Library items of the same document.
+     * @returns True when every placed instance is bound to its own document's item.
+     */
+    function stageItemsBoundTo<Item>(
+        layers: readonly { frames: readonly { elements?: readonly unknown[] }[] }[],
+        items: Map<string, Item>,
+    ): boolean {
+        for (const layer of layers) {
+            for (const frame of layer.frames) {
+                for (const element of frame.elements ?? []) {
+                    const item = (element as { libraryItem?: { name?: string } }).libraryItem;
+                    if (!item?.name) {
+                        continue;
+                    }
+                    if (!Object.is(item, items.get(String(item.name)))) {
+                        return false;
                     }
                 }
             }
         }
+        return true;
     }
-    let editingSymbol = false;
+
+    let editingSymbolName: string | null = null;
+    let copyEditingSymbolName: string | null = null;
+    let editItemContextActive = Boolean(options.editItemContext);
+    /** Reads the timeline of the Library item last entered.
+     * @returns The entered item's timeline, or undefined outside edit mode.
+     */
+    const editedTimeline = () =>
+        editingSymbolName === null ? undefined : symbolTimelines.get(editingSymbolName)?.timeline;
+    /** Reads the original document's timeline: an entered Library item, else the fixture's initial
+     * context, else the scene.
+     * @returns Timeline the original document currently shows.
+     */
+    const originalGetTimeline = () =>
+        editedTimeline() ??
+        (editItemContextActive && options.editItemContext
+            ? symbolTimelines.get(options.editItemContext)?.timeline
+            : undefined) ??
+        timeline;
     const stageSymbols = (options.symbols ?? []).filter((symbol) => symbol.onStage !== false);
     const symbolInstances = stageSymbols.map((symbol) => ({
         elementType: "instance",
@@ -807,7 +706,7 @@ export async function runExportLottieJsfl(options: {
                  */
                 const frameAt = (index: number) =>
                     span.matrices[Math.max(0, Math.min(span.matrices.length - 1, index))];
-                defineMotionPose(element, () => frameAt(currentFrame - span.start));
+                defineMotionPose(element, () => frameAt(poseFrame - span.start));
             }
             layers[spanLayer].frames[frameIndex] = {
                 startFrame: inSpan ? span.start : span.end,
@@ -857,14 +756,20 @@ export async function runExportLottieJsfl(options: {
             elements: [{ ...frame.elements[0], ...patch }],
         };
     }
+    const stageLastFrame = Math.max(...layers.map((layer) => layer.frames.length)) - 1;
     const timeline = {
         currentLayer: 0,
         layers,
         /** Frame selection used by the Motion XML probe; Animate always has one selected frame. */
         selectedFrames: [0, 0, 1] as number[] | null,
-        /** Records the selected frame range for a Motion XML read. */
+        /** Records the selected frame range for a Motion XML read; Animate marks the document modified. */
         setSelectedFrames(start: number, end: number) {
             timeline.selectedFrames = [timeline.currentLayer, start, end];
+            if (activeDoc === copyDoc) {
+                copyDirty = true;
+            } else {
+                originalDirty = true;
+            }
         },
         /** Reads the selected frame range. */
         getSelectedFrames() {
@@ -874,9 +779,29 @@ export async function runExportLottieJsfl(options: {
             return currentFrame;
         },
         set currentFrame(value: number) {
+            // Injected failure: the original rejects any playhead write.
+            if (options.restoreFrameError) {
+                throw new Error("fixture original frame restore failed");
+            }
             currentFrame = value;
+            poseFrame = value;
+            // Switch away only after the last extracted frame, so the restore must refuse.
+            if (options.foreignActiveAfterExtraction && value === stageLastFrame) {
+                if (openDocuments.indexOf(foreignDoc) < 0) {
+                    openDocuments.push(foreignDoc);
+                }
+                activeDoc = foreignDoc;
+            }
         },
     };
+    // Injected failure: the export cannot read the original timeline's edit context.
+    if (options.libraryItemError === "original" || options.libraryItemError === "both") {
+        Object.defineProperty(timeline, "libraryItem", {
+            get() {
+                throw new Error("original library item context failed");
+            },
+        });
+    }
     const editedItems: string[] = [];
     let modifiedCallCount = 0;
     let originalDirty = options.isModified ?? false;
@@ -891,17 +816,24 @@ export async function runExportLottieJsfl(options: {
         frameRate: 24,
         width: 100,
         height: 100,
+        currentTimeline: options.sceneIndex ?? 0,
         isModified: options.noIsModified
             ? undefined
             : () => {
                   modifiedCallCount++;
+                  if (options.foreignActiveWhenDecidingCopy && !openDocuments.includes(foreignDoc)) {
+                      openDocuments.push(foreignDoc);
+                      activeDoc = foreignDoc;
+                  }
                   return originalDirty;
               },
-        getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : timeline),
+        getTimeline: () => originalGetTimeline(),
         exitEditMode: () => {
-            editingSymbol = false;
+            editingSymbolName = null;
+            editItemContextActive = false;
         },
         library: {
+            items: [...symbolTimelines.values()],
             editItem: (name: string) => {
                 editedItems.push(name);
                 // Like real Animate: entering a Library timeline marks the active document modified.
@@ -910,7 +842,7 @@ export async function runExportLottieJsfl(options: {
                 } else {
                     originalDirty = true;
                 }
-                editingSymbol = true;
+                editingSymbolName = name;
             },
         },
     };
@@ -918,7 +850,49 @@ export async function runExportLottieJsfl(options: {
     let copyDoc: Record<string, unknown> = {};
     let copyPathURI = "";
     let copyExists = false;
+    let removeThrewOnce = false;
+    let closeAttempted = false;
+    let removeDeletedThenThrew = false;
+    let removeAttempts = 0;
     const copyEvents: string[] = [];
+    const openDocuments: Record<string, unknown>[] = [doc];
+    let preexistingClosed = 0;
+    const staleDoc = {
+        name: "stale.fla",
+        pathURI: "file:///stale.fla",
+        isModified: () => false,
+        close: () => {
+            preexistingClosed++;
+            const index = openDocuments.indexOf(staleDoc);
+            if (index >= 0) {
+                openDocuments.splice(index, 1);
+            }
+            activeDoc = doc;
+        },
+    };
+    if (options.unrelatedUnsavedDocument) {
+        openDocuments.push({ name: "untitled-1.fla", isModified: () => false, close: () => {} });
+    }
+    if (options.openThrowsWithPreexistingActiveAtCopyPath || options.openReturnsPreexistingDocument) {
+        openDocuments.push(staleDoc);
+    }
+    let foreignClosed = 0;
+    let existingClosed = 0;
+    let snapshotDocClosed = 0;
+    let candidateCollisionPath = "";
+    let existingCandidateFilePath = "";
+    let documentsUnavailableAfterSaveNow = false;
+    let documentsEmptyAfterSaveNow = false;
+    let documentsThrowAfterOpenNow = false;
+    let documentsInvalidAfterOpenNow = false;
+    const foreignDoc = {
+        name: "other.fla",
+        pathURI: "file:///other.fla",
+        isModified: () => false,
+        close: () => {
+            foreignClosed++;
+        },
+    };
     /** Creates the disposable fixture copy.
      * @param pathURI Copy destination.
      * @returns Whether the copy was saved.
@@ -927,19 +901,95 @@ export async function runExportLottieJsfl(options: {
         copyEvents.push(`saveAsCopy:${pathURI}`);
         copyPathURI = pathURI;
         copyExists = true;
+        if (options.saveAsCopyError) {
+            // The file exists but this run cannot confirm ownership of a complete copy.
+            throw new Error("copy save failed");
+        }
+        documentsUnavailableAfterSaveNow = options.documentsUnavailableAfterSave === true;
+        documentsEmptyAfterSaveNow = options.documentsEmptyAfterSave === true;
+        if (options.snapshotConflictDocument) {
+            openDocuments.push({
+                name: "claiming-copy.fla",
+                pathURI,
+                isModified: () => false,
+                close: () => {
+                    existingClosed++;
+                },
+            });
+        }
+        if (options.snapshotPathGetterError) {
+            const throwingDoc: Record<string, unknown> = {
+                name: "throwing-path.fla",
+                isModified: () => false,
+                close: () => {
+                    snapshotDocClosed++;
+                },
+            };
+            Object.defineProperty(throwingDoc, "pathURI", {
+                get() {
+                    throw new Error("snapshot path failed");
+                },
+            });
+            openDocuments.push(throwingDoc);
+        }
+        copySymbolTimelines = new Map(
+            symbolSpecs.map(
+                (symbol) =>
+                    [
+                        symbol.name,
+                        buildSymbolItem(
+                            symbol,
+                            () => {
+                                copyDirty = true;
+                            },
+                            { points, solidContour, convertCalls },
+                        ),
+                    ] as const,
+            ),
+        );
+        bindNestedItems(copySymbolTimelines);
+        // The copy's stage instances are their own element objects and point at the copy's Library
+        // items: the JSFL readSymbol follows instance.libraryItem.timeline.
         const copyLayers = timeline.layers.map((layer) => ({
             ...layer,
-            frames: layer.frames.map((frame) => ({ ...frame })),
+            frames: layer.frames.map((frame) => ({
+                ...frame,
+                elements: (frame.elements as Record<string, unknown>[]).map((element) => {
+                    const copyElement = Object.create(
+                        Object.getPrototypeOf(element),
+                        Object.getOwnPropertyDescriptors(element),
+                    ) as Record<string, unknown>;
+                    const itemRef = element.libraryItem as { name?: string } | undefined;
+                    const copyItem = itemRef?.name ? copySymbolTimelines.get(String(itemRef.name)) : undefined;
+                    if (copyItem) {
+                        copyElement.libraryItem = copyItem;
+                    }
+                    return copyElement;
+                }),
+            })),
         }));
+        // The copy shows the same document at its own playhead, which starts where the original was.
         let copyFrame = timeline.currentFrame;
         const copyTimeline = {
             currentLayer: timeline.currentLayer,
             layers: copyLayers,
+            /** Copy-timeline selection used by the Motion XML probe. */
+            selectedFrames: timeline.selectedFrames ?? null,
+            /** Records a copy-timeline selection; Animate marks the copy modified. */
+            setSelectedFrames(start: number, end: number) {
+                copyTimeline.selectedFrames = [copyTimeline.currentLayer, start, end];
+                copyDirty = true;
+            },
+            /** Reads the copy-timeline selection. */
+            getSelectedFrames() {
+                return copyTimeline.selectedFrames ?? [];
+            },
             get currentFrame() {
                 return copyFrame;
             },
             set currentFrame(value: number) {
                 copyFrame = value;
+                poseFrame = value;
             },
             // Like real Animate (probe): every converted frame becomes a keyframe that still reads "motion".
             convertToKeyframes: (from: number, to: number) => {
@@ -1035,13 +1085,81 @@ export async function runExportLottieJsfl(options: {
                 }
             },
         };
+        if (options.libraryItemError === "copy" || options.libraryItemError === "both") {
+            // Injected failure: the export cannot read the copy timeline's edit context.
+            Object.defineProperty(copyTimeline, "libraryItem", {
+                get() {
+                    throw new Error("copy library item context failed");
+                },
+            });
+        }
+        copyStageTimeline = copyTimeline;
+        copyEditingSymbolName = null;
         copyDoc = {
             ...doc,
             pathURI,
+            currentTimeline: options.copySceneIndex ?? options.sceneIndex ?? 0,
             isModified: () => copyDirty,
-            getTimeline: () => (editingSymbol ? [...symbolTimelines.values()][0]?.timeline : copyTimeline),
+            getTimeline: () =>
+                (copyEditingSymbolName ? copySymbolTimelines.get(copyEditingSymbolName)?.timeline : undefined) ??
+                copyTimeline,
+            exitEditMode: () => {
+                copyEditingSymbolName = null;
+            },
+            library: {
+                items: [...copySymbolTimelines.values()],
+                editItem: (name: string) => {
+                    editedItems.push(name);
+                    copyDirty = true;
+                    copyEditingSymbolName = name;
+                },
+            },
             close: (save: boolean) => {
                 copyEvents.push(`close:${save}`);
+                closeAttempted = true;
+                if (options.closeError) {
+                    throw new Error("copy close failed");
+                }
+                if (options.closeKeepsDocument) {
+                    return;
+                }
+                if (options.closeLeavesPathlessUnnamedEntry) {
+                    const openIndex = openDocuments.indexOf(copyDoc);
+                    if (openIndex >= 0) {
+                        openDocuments.splice(openIndex, 1);
+                    }
+                    openDocuments.push({ isModified: () => false, close: () => {} });
+                    activeDoc = doc;
+                    return;
+                }
+                if (options.closeKeepsActiveWithoutListing) {
+                    const openIndex = openDocuments.indexOf(copyDoc);
+                    if (openIndex >= 0) {
+                        openDocuments.splice(openIndex, 1);
+                    }
+                    // The copy stays active but no longer appears in the document list.
+                    return;
+                }
+                if (options.closeReplacesCopyWithUnsavedEntry) {
+                    const openIndex = openDocuments.indexOf(copyDoc);
+                    if (openIndex >= 0) {
+                        openDocuments.splice(openIndex, 1);
+                    }
+                    openDocuments.push({ name: copyDoc.name, isModified: () => false, close: () => {} });
+                    activeDoc = doc;
+                    return;
+                }
+                const openIndex = openDocuments.indexOf(copyDoc);
+                if (openIndex >= 0) {
+                    openDocuments.splice(openIndex, 1);
+                }
+                if (options.copyNameThrowsAfterClose) {
+                    Object.defineProperty(copyDoc, "name", {
+                        get() {
+                            throw new Error("copy name read failed");
+                        },
+                    });
+                }
                 activeDoc = doc;
             },
         };
@@ -1049,19 +1167,116 @@ export async function runExportLottieJsfl(options: {
     }
     const context = createContext({
         fl: {
+            get documents() {
+                if (options.documentsUnavailableAfterClose && closeAttempted) {
+                    return undefined;
+                }
+                if (options.documentsInvalidFromStart) {
+                    return {};
+                }
+                if (documentsThrowAfterOpenNow) {
+                    throw new Error("open documents unavailable after open");
+                }
+                if (documentsInvalidAfterOpenNow) {
+                    return {};
+                }
+                if (options.documentsUnavailable || documentsUnavailableAfterSaveNow) {
+                    return undefined;
+                }
+                if (documentsEmptyAfterSaveNow) {
+                    return [];
+                }
+                return openDocuments;
+            },
             getDocumentDOM: () => activeDoc,
             openDocument: (pathURI: string) => {
                 copyEvents.push(`open:${pathURI}`);
                 if (options.openDocumentError) {
                     throw new Error(options.openDocumentError);
                 }
+                if (Object.hasOwn(options, "openDocumentThrowsValue")) {
+                    throw options.openDocumentThrowsValue;
+                }
+                if (
+                    options.openThrowsCopyWithNameOnly ||
+                    options.openThrowsCopyWithActiveOnly ||
+                    options.openThrowsCopyWithListedOnly
+                ) {
+                    const standIn = { name: pathURI.split("/").pop() || "", isModified: () => false };
+                    if (options.openThrowsCopyWithNameOnly || options.openThrowsCopyWithListedOnly) {
+                        openDocuments.push(standIn);
+                    }
+                    if (options.openThrowsCopyWithNameOnly || options.openThrowsCopyWithActiveOnly) {
+                        activeDoc = standIn;
+                    }
+                    throw new Error("copy open broke");
+                }
+                if (options.openThrowsWithPreexistingActiveAtCopyPath) {
+                    staleDoc.pathURI = pathURI;
+                    activeDoc = staleDoc;
+                    throw new Error("copy open broke");
+                }
+                if (options.openReturnsPreexistingDocument) {
+                    staleDoc.pathURI = pathURI;
+                    activeDoc = staleDoc;
+                    return;
+                }
+                openDocuments.push(copyDoc);
                 activeDoc = copyDoc;
+                if (options.documentsThrowAfterOpen) {
+                    documentsThrowAfterOpenNow = true;
+                }
+                if (options.documentsInvalidAfterOpen) {
+                    documentsInvalidAfterOpenNow = true;
+                }
+                if (options.openDocumentActivateError) {
+                    throw new Error("copy open failed after activate");
+                }
             },
         },
         FLfile: {
             uriToPlatformPath: (pathURI: string) => (pathURI ? `/tmp/${pathURI.split("/").at(-1)}` : ""),
             platformPathToURI: (platformPath: string) => `file://${platformPath}`,
             exists: (pathURI: string) => {
+                if (options.existsThrowsAfterRemove && removeAttempts > 0) {
+                    throw new Error("exists after remove failed");
+                }
+                if (options.existsUndefinedAfterRemove && removeAttempts > 0) {
+                    return undefined;
+                }
+                if (options.existsUndefinedAfterSuccessfulRemove && copyPathURI && copyExists === false) {
+                    return undefined;
+                }
+                if (options.existingFileAtCandidate && !copyPathURI && !existingCandidateFilePath) {
+                    // The first candidate names a real FLA already on disk; it must not be written or removed.
+                    existingCandidateFilePath = pathURI;
+                }
+                if (existingCandidateFilePath && pathURI === existingCandidateFilePath) {
+                    return true;
+                }
+                if (options.candidateExistsUndefined && !copyPathURI) {
+                    return undefined;
+                }
+                if (options.existsUndefinedAfterSave && copyPathURI && pathURI === copyPathURI) {
+                    return undefined;
+                }
+                if (options.existingDocumentAtCandidate && !copyPathURI && !candidateCollisionPath) {
+                    // The first candidate is free on disk but already open as a document: the
+                    // exporter must see it during candidate selection and choose another name.
+                    candidateCollisionPath = pathURI;
+                    openDocuments.push({
+                        name: "existing-candidate.fla",
+                        pathURI,
+                        isModified: () => false,
+                        close: () => {
+                            existingClosed++;
+                        },
+                    });
+                    return false;
+                }
+                if (options.candidateExistsError && !copyPathURI) {
+                    throw new Error("candidate exists failed");
+                }
                 if (options.cleanupError && copyEvents.includes(`open:${copyPathURI}`)) {
                     throw new Error("cleanup failure");
                 }
@@ -1069,6 +1284,35 @@ export async function runExportLottieJsfl(options: {
             },
             remove: (pathURI: string) => {
                 copyEvents.push(`remove:${pathURI}`);
+                removeAttempts++;
+                if (options.removeAlwaysThrows) {
+                    throw new Error(removeAttempts === 1 ? "first remove broke" : "remove broke again");
+                }
+                if (options.removeReturnsFalse) {
+                    return false;
+                }
+                if (options.removeThrowsOnce && !removeThrewOnce) {
+                    removeThrewOnce = true;
+                    throw new Error("first remove broke");
+                }
+                if (Object.hasOwn(options, "removeThrowsOnceValue") && !removeThrewOnce) {
+                    removeThrewOnce = true;
+                    throw options.removeThrowsOnceValue;
+                }
+                if (options.removeDeletesThenThrowsOnce && !removeDeletedThenThrew) {
+                    removeDeletedThenThrew = true;
+                    if (pathURI === copyPathURI) {
+                        copyExists = false;
+                    }
+                    throw new Error("first remove broke");
+                }
+                if (Object.hasOwn(options, "removeDeletesThenThrowsOnceValue") && !removeDeletedThenThrew) {
+                    removeDeletedThenThrew = true;
+                    if (pathURI === copyPathURI) {
+                        copyExists = false;
+                    }
+                    throw options.removeDeletesThenThrowsOnceValue;
+                }
                 if (pathURI === copyPathURI) {
                     copyExists = false;
                 }
@@ -1097,6 +1341,19 @@ export async function runExportLottieJsfl(options: {
         copyEvents,
         convertCalls,
         activeDoc: () => activeDoc,
+        foreignDoc,
+        foreignCloseCount: () => foreignClosed,
+        preexistingCloseCount: () => preexistingClosed,
+        existingCloseCount: () => existingClosed,
+        snapshotDocCloseCount: () => snapshotDocClosed,
+        candidateCollisionPath,
+        existingCandidateFilePath,
         modifiedCallCount: () => modifiedCallCount,
+        originalItemSelection: (name: string) => symbolTimelines.get(name)?.timeline.getSelectedFrames() ?? [],
+        copyItemSelection: (name: string) => copySymbolTimelines.get(name)?.timeline.getSelectedFrames() ?? [],
+        stageItemBindings: () => ({
+            copyRebound: copyStageTimeline ? stageItemsBoundTo(copyStageTimeline.layers, copySymbolTimelines) : false,
+            originalIntact: stageItemsBoundTo(timeline.layers, symbolTimelines),
+        }),
     };
 }

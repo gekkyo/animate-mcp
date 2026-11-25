@@ -26,7 +26,7 @@ const EXPORT_LOTTIE_INPUT = {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (maximum 240 frames), including instance alpha as layer opacity and Classic tween alpha as baked per-frame opacity; see docs/lottie-diagnostics.md for supported content and diagnostics.",
+        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (maximum 240 frames), including instance alpha as layer opacity and Classic tween alpha as baked per-frame opacity. A saved document is left unmodified. Classic and Shape tween spans export through a disposable copy and are refused when that saved document has unsaved edits; a Motion span takes the copy only when the read-only first pass actually omits a Motion frame, and a saved document's unsaved edits are refused for it too; see docs/lottie-diagnostics.md for supported content, the disposable copy and diagnostics.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",

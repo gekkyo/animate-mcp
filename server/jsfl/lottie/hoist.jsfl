@@ -103,8 +103,21 @@ function collectHoistFrame(state, instance, parentMatrix, elapsed, path, layerIn
         var innerLayer = symbolTimeline.layers[innerLayerIndex];
         if (innerLayer.layerType === "mask" || innerLayer.layerType === "masked") continue;
         var frame = innerLayer.frames[innerFrame];
-        // A frame whose tween extraction omits cannot be hoisted either; its content is not exported.
-        if (frame && tweenFrameOmitted(state, frame, bakeKey(item.name, innerLayerIndex, innerFrame))) continue;
+        // A frame whose tween extraction omits cannot be hoisted either; a Motion frame leaves
+        // the hoist decision (and therefore a clip's playhead origin) uncertain for the range.
+        if (frame && tweenFrameOmitted(state, frame, bakeKey(item.name, innerLayerIndex, innerFrame))) {
+            if (frame.tweenType === "motion object") {
+                state.hoistMotionOmitted = true;
+                var innerReason = state.bakeResults[bakeKey(item.name, innerLayerIndex, innerFrame)];
+                // A confirmed read failure stays the reason even when an unsupported span was met
+                // first; otherwise the first confirmed reason wins.
+                if (typeof innerReason === "string" && innerReason && innerReason !== "motion" &&
+                    (innerReason === "motion-read-failed" || !state.hoistMotionFailure)) {
+                    state.hoistMotionFailure = innerReason;
+                }
+            }
+            continue;
+        }
         var elements = frame && frame.elements ? frame.elements : [];
         var frameStart = Number((frame && frame.startFrame) || 0);
         // A Motion span's target matrix comes from the sampler; its element matrix stays stale.
@@ -154,8 +167,19 @@ function hoistFrameRecords(state, frameIndex) {
         var layer = timeline.layers[layerIndex];
         if (layer.layerType === "mask" || layer.layerType === "masked") continue;
         var frame = layer.frames[frameIndex];
-        // A stage frame whose tween is omitted cannot host a hoisted clip's ancestor content.
-        if (frame && tweenFrameOmitted(state, frame, bakeKey("", layerIndex, frameIndex))) continue;
+        // A frame whose tween is omitted cannot host a hoisted clip's ancestor content.
+        if (frame && tweenFrameOmitted(state, frame, bakeKey("", layerIndex, frameIndex))) {
+            if (frame.tweenType === "motion object") {
+                state.hoistMotionOmitted = true;
+                var stageReason = state.bakeResults[bakeKey("", layerIndex, frameIndex)];
+                // Same precedence as the inner walk: a read failure beats an unsupported channel.
+                if (typeof stageReason === "string" && stageReason && stageReason !== "motion" &&
+                    (stageReason === "motion-read-failed" || !state.hoistMotionFailure)) {
+                    state.hoistMotionFailure = stageReason;
+                }
+            }
+            continue;
+        }
         var elements = frame && frame.elements ? frame.elements : [];
         for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
             var element = elements[elementIndex];

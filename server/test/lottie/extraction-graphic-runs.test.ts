@@ -107,7 +107,9 @@ test("production export_lottie JSFL applies Graphic loop, play-once and single-f
         3,
         "only the symbol definition's local frames are extracted",
     );
-    assert.deepEqual(loop.editedItems, ["Loop"], "a symbol Library item is entered only once during extraction");
+    // A document without a copy reads the definition in place: entering the Library item would
+    // mark the original modified (CODING_STANDARDS §16).
+    assert.deepEqual(loop.editedItems, [], "extraction does not enter a Library item without a copy");
     assert.match(String(reverse.result), /D\|0\|Reverse\|symbol/);
     assert.doesNotMatch(String(reverse.result), /\nS\|/);
 });
