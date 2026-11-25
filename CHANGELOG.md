@@ -4,6 +4,7 @@
 
 ### Added
 
+- `export_lottie` exports static linear and radial gradient fills as Lottie `gf` items when Animate reads sRGB interpolation, `Extend` overflow, zero focus and a positive-determinant shear-free matrix; per-stop alpha becomes opacity stops. Other gradient variants, a gradient beside a solid or unsupported interior fill and a gradient with a stroke stay `non-solid-fill`; holes and multiple gradient contours keep their topology diagnostics.
 - Added `export_lottie`: exports a timeline or frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
 - Classic translate/scale spans export as two Bézier path keys; other supported Classic and Shape spans export as per-frame hold keys (`tween-baked`). A disposable temp copy of the saved FLA is used, so the original is never converted.
 - Motion spans using only position, rotation and scale export as sampled hold keys or Bézier transform keys; spans with other animated channels are omitted (`motion-not-supported`). Mirrored (negative scale) spans are supported.
@@ -14,6 +15,7 @@
 
 ### Fixed
 
+- A gradient stroke no longer exports as its fallback solid `stroke.color`: Animate keeps the real paint in `stroke.shapeFill`, so a non-solid `shapeFill` now reports `non-solid-stroke` and omits the shape. Bitmap stroke readback remains unverified.
 - `export_lottie` no longer leaves a saved document marked modified: frame selections and Library-item entries run on the disposable copy, and a document with no baked span is copied only after a read-only first extraction actually omits a Motion frame (its rows and placement caches are then discarded and the extraction reruns on the copy). The stage is sampled from frame 0 so hoist playhead origins before the exported range use sampled poses, also when a baked span forced the copy; a hoist-walk Motion omission does not trigger a copy on its own (ambiguity or an unrelated placement never copies) and is re-evaluated on a copy made for another definite reason; if the playhead uncertainty remains in the final output it is reported once for the exported range as `tween|<reason>;range=<first>-<last>` with an empty layer, naming no clip (`phase-uncertain` when no cause was read, or the confirmed reason the copy pass read: `motion-read-failed`, or `motion-not-supported` when the span's channels were determined unsupported, with a read failure keeping precedence). Definite Motion omissions on a copy-refused document remain `tween/copy-required` per frame (`motion-read-failed` keeps its own reason), and AS3 source links forbid the copy independently of tween detection. Baked spans keep their existing unsaved-edit refusal, and a saved document with unsaved edits now also refuses an actually omitted Motion span (a dirty source-linked document is refused too), while a never-saved or clean source-linked document keeps the partial `tween/copy-required` output.
 
 - A failed `export_lottie` run keeps the original error and now also reports a frame-restore failure, a copy-cleanup failure and the disposable copy path that may remain, instead of dropping the secondary failure.

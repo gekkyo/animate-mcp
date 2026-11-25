@@ -350,3 +350,124 @@ test("production export_lottie JSFL keeps a symbol definition's solid path and d
         await rm(root, { recursive: true, force: true });
     }
 });
+
+test("production export_lottie JSFL composes a flattened symbol's gradient matrix", async () => {
+    // A 241-frame item cannot become a precomp, so the instance is flattened and readSymbol must
+    // carry the instance matrix into the gradient placement as well as the contour.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "FlatGradient",
+                frameCount: 241,
+                contents: [["shape"]],
+                gradientContent: true,
+                innerGradientMatrix: { a: 2, b: 0, c: 0, d: 3, tx: 10, ty: 20 },
+                matrix: { a: 0, b: 1, c: -1, d: 0, tx: 60, ty: 40 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^S\|0\|0\|FlatGradient\|gf,1,#FF0000FF;#0000FF,0;255,0;2;-3;0;40;50\|/m);
+    // convert reads the same rows: a malformed gradient or group transform would throw here.
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-flat-gradient-"));
+    const outputDir = join(root, "out");
+    const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(result));
+    try {
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const transform = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "tr");
+        assert.deepEqual(transform.p.k, [40, 50]);
+        assert.deepEqual(transform.s.k, [200, 300]);
+        assert.equal(transform.r.k, 90);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(called.directory, { recursive: true, force: true });
+    }
+
+    // A sheared parent cannot be a Lottie group transform; the flattened shape is omitted visibly.
+    const sheared = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "ShearedGradient",
+                frameCount: 241,
+                contents: [["shape"]],
+                gradientContent: true,
+                matrix: { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 },
+            },
+        ],
+    });
+    assert.equal(sheared.error, undefined);
+    assert.match(String(sheared.result), /^D\|0\|ShearedGradient\|matrix\|$/m);
+    assert.doesNotMatch(String(sheared.result), /^S\|/m);
+    const mirrored = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "MirroredGradient",
+                frameCount: 241,
+                contents: [["shape"]],
+                gradientContent: true,
+                matrix: { a: -1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+            },
+        ],
+    });
+    assert.equal(mirrored.error, undefined);
+    assert.match(String(mirrored.result), /^D\|0\|MirroredGradient\|matrix\|$/m);
+    assert.deepEqual(stageLayerNames(mirrored.result), []);
+});
+
+test("production export_lottie JSFL exports a gradient inside a symbol definition", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "Grad",
+                contents: [["shape"]],
+                gradientContent: true,
+                innerGradientMatrix: { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 20 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^I\|0\|Grad\|Grad\|/m);
+    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20\|/m);
+    // convert reads the A section's gradient row through the same symbol scope path.
+    assert.deepEqual(stageLayerNames(result), ["Grad"]);
+});
+
+test("production export_lottie JSFL keeps gradient definition local under a transformed instance", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "Grad",
+                contents: [["shape"]],
+                gradientContent: true,
+                innerGradientMatrix: { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 20 },
+                matrix: { a: 0, b: 2, c: -2, d: 0, tx: 60, ty: 40 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20\|/m);
+    assert.deepEqual(stageLayerNames(result), ["Grad"]);
+});
+
+test("production export_lottie JSFL keeps a tweened gradient symbol as an instance", async () => {
+    const matrices = [0, 10, 20, 30].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 }));
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Move", gradientContent: true, contents: [["shape"]] }],
+        parentFrameCount: 4,
+        tweenSpan: { start: 0, end: 3, ease: 0, matrices },
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^I\|0\|Move\|Move\|/m);
+    assert.match(String(result), /^G\|0\|3\|0\|0\|/m);
+    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,/m);
+    assert.doesNotMatch(String(result), /^E\|/m);
+    assert.deepEqual(stageLayerNames(result), ["Move"]);
+});

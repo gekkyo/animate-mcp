@@ -52,6 +52,19 @@ export type LottieStaticTransform = {
     nm: string;
 };
 export type LottieTransform = LottieAnimatedTransform | LottieStaticTransform;
+/** A gradient fill: color stops plus optional per-stop opacity, in gradient-local coordinates. */
+export type LottieGradientPaint = {
+    ty: "gf";
+    o: { a: 0; k: number } | { a: 1; k: LottieKey<number[]>[] };
+    r: number;
+    s: { a: 0; k: number[] };
+    e: { a: 0; k: number[] };
+    t: 1 | 2;
+    g: { p: number; k: { a: 0; k: number[] } };
+    nm: string;
+    mn: string;
+    hd: boolean;
+};
 export type LottiePaint =
     | {
           ty: "fl";
@@ -73,7 +86,8 @@ export type LottiePaint =
           nm: string;
           mn: string;
           hd: boolean;
-      };
+      }
+    | LottieGradientPaint;
 export type LottieGroup = {
     ty: "gr";
     it: LottieItem[];

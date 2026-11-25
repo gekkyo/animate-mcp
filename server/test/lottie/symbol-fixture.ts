@@ -79,6 +79,10 @@ export type SymbolFixture = {
     }[];
     /** Adds an interior gradient contour beside the solid one, like a mixed-filled raw shape. */
     innerGradientFill?: boolean;
+    /** Replaces the symbol's solid fill with a supported static gradient. */
+    gradientContent?: boolean;
+    /** Gradient matrix for `gradientContent` (defaults to identity, so a parent transform composes). */
+    innerGradientMatrix?: Matrix;
 };
 
 /** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
@@ -237,7 +241,17 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
             }));
             const contour = {
                 ...solidContour,
-                fill: { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
+                fill: symbol.gradientContent
+                    ? {
+                          style: "linearGradient",
+                          linearRGB: false,
+                          overflow: "Extend",
+                          focalPoint: 0,
+                          colorArray: ["#FF0000FF", "#0000FF"],
+                          posArray: [0, 255],
+                          matrix: symbol.innerGradientMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+                      }
+                    : { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
                 getHalfEdge: () => symbolHalfEdges[0],
             };
             return {

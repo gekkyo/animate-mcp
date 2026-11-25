@@ -12,6 +12,9 @@ import {
     easeIn,
     easeOut,
     fitsEase,
+    gradientLocalShape,
+    gradientPaint,
+    gradientTransform,
     groupedTransform,
     holdKeys,
     instanceTransform,
@@ -32,6 +35,25 @@ import {
     type MotionTransformCurve,
     parseExtraction,
 } from "./protocol.js";
+
+/**
+ * Builds the identity group transform written when a shape slot has no gradient placement.
+ * Returns a fresh object because `shiftScopeLayers` writes the precomp offset into it.
+ * @returns Static identity Lottie transform.
+ */
+function identityGroupTransform(): LottieStaticTransform {
+    return {
+        ty: "tr",
+        p: { a: 0, k: [0, 0] },
+        a: { a: 0, k: [0, 0] },
+        s: { a: 0, k: [100, 100] },
+        r: { a: 0, k: 0 },
+        o: { a: 0, k: 100 },
+        sk: { a: 0, k: 0 },
+        sa: { a: 0, k: 0 },
+        nm: "Transform",
+    };
+}
 
 /**
  * Resolves the Graphic playhead at one parent frame.
@@ -168,6 +190,39 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             throw new Error(`Animate returned both ease and group spans for Lottie slot ${slot}.`);
         }
         const shapeFrames = [...sourceFrames];
+        // A gradient fill is one static Lottie `gf` item. A slot must therefore keep one constant
+        // gradient: another fill kind or a changing gradient cannot be one item, and a tween
+        // transform (E/G) would need a second group transform on the same path.
+        const gradientFrame = shapeFrames.find((frame) => frame?.gradient !== undefined);
+        const gradient = gradientFrame?.gradient;
+        if (gradient) {
+            const signature = JSON.stringify(gradient);
+            const consistent = shapeFrames.every(
+                (frame) =>
+                    frame === undefined ||
+                    (frame.gradient !== undefined && JSON.stringify(frame.gradient) === signature),
+            );
+            if (!consistent || easeSpans.length > 0 || groupSpans.length > 0) {
+                for (const [index, frame] of shapeFrames.entries()) {
+                    if (frame) {
+                        scope.diagnostics.push({
+                            frame: scope.frameBase + index + 1,
+                            layer: frame.layer,
+                            kind: "non-solid-fill",
+                        });
+                    }
+                }
+                continue;
+            }
+            // The contour and its gradient matrix are read in the parent scope's coordinates; the
+            // fixed Lottie gradient space needs the path moved back through that matrix.
+            for (let index = 0; index < shapeFrames.length; index++) {
+                const frame = shapeFrames[index];
+                if (frame) {
+                    shapeFrames[index] = gradientLocalShape(frame, gradient.matrix);
+                }
+            }
+        }
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
         if (firstSupported) {
             let strokeStyle: string | undefined;
@@ -290,7 +345,11 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 : [];
             const opacityKeys = holdKeys(
                 shapeFrames,
-                (frame) => [frame?.color ? Math.round(((frame.alpha ?? 255) / 255) * 100) : 0],
+                (frame) => [
+                    frame && (frame.color !== undefined || frame.gradient !== undefined)
+                        ? Math.round(((frame.alpha ?? 255) / 255) * 100)
+                        : 0,
+                ],
                 [0],
             );
             const shapeItems: LottieItem[] = [
@@ -326,6 +385,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                           },
                       ]
                     : []),
+                ...(gradient ? [gradientPaint(gradient, { a: 1, k: opacityKeys })] : []),
                 ...(firstFill
                     ? [
                           {
@@ -380,17 +440,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                           ]
                         : [
                               ...shapeItems,
-                              {
-                                  ty: "tr",
-                                  p: { a: 0, k: [0, 0] },
-                                  a: { a: 0, k: [0, 0] },
-                                  s: { a: 0, k: [100, 100] },
-                                  r: { a: 0, k: 0 },
-                                  o: { a: 0, k: 100 },
-                                  sk: { a: 0, k: 0 },
-                                  sa: { a: 0, k: 0 },
-                                  nm: "Transform",
-                              },
+                              ...(gradient ? [gradientTransform(gradient.matrix)] : [identityGroupTransform()]),
                           ],
                     ip: 0,
                     op: frameCount,
@@ -586,7 +636,10 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
                     hd: false,
                 };
                 if (transform && transform.p.a === 0) {
-                    transform.p.k = [offsetX, offsetY];
+                    // A gradient group's position is its gradient origin, so shift it instead of
+                    // replacing it; the identity transform of a solid shape starts at [0, 0].
+                    const position = transform.p.k as number[];
+                    transform.p.k = [position[0] + offsetX, position[1] + offsetY];
                 }
                 layer.shapes = [group];
                 continue;

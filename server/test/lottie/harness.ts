@@ -65,10 +65,12 @@ type TweenSpanFixture = {
  * @param options.edgeOverrides Per-edge Animate Edge values.
  * @param options.throwAtFrame Optional frame index whose elements getter throws.
  * @param options.fillColor Optional solid fill color.
+ * @param options.missingContourFill Whether the interior contour has no fill object.
  * @param options.interiorNoFill Whether to add an interior noFill contour with real half-edges and no stroke.
  * @param options.interiorGradientFill Whether to add an interior gradient-filled contour.
  * @param options.interiorBitmapFill Whether to add an interior bitmap-filled contour.
- * @param options.gradientFill Whether the main contour uses an unsupported gradient fill.
+ * @param options.gradientFill Whether the main contour uses a supported static gradient fill.
+ * @param options.gradientFillOverrides Fill properties merged over the supported gradient fixture.
  * @param options.duplicateSolid Whether to duplicate the solid contour.
  * @param options.multipleShapes Whether to add a second overlapping raw shape.
  * @param options.symbols Symbol instance fixtures with local timelines and transforms.
@@ -200,10 +202,13 @@ export async function runExportLottieJsfl(options: {
     }[];
     throwAtFrame?: number;
     fillColor?: string;
+    missingContourFill?: boolean;
     interiorNoFill?: boolean;
     interiorGradientFill?: boolean;
     interiorBitmapFill?: boolean;
     gradientFill?: boolean;
+    /** Overrides merged into the supported gradient fixture (for unsupported-variant tests). */
+    gradientFillOverrides?: Record<string, unknown>;
     duplicateSolid?: boolean;
     multipleShapes?: boolean;
     mainScripts?: Record<number, string>;
@@ -434,16 +439,30 @@ export async function runExportLottieJsfl(options: {
             getHalfEdge: () => contourEdges[0],
         };
     });
-    let contourFill: { style: string; color?: string } = { style: "solid", color: options.fillColor ?? "#123456" };
+    let contourFill: Record<string, unknown> & { style: string } = {
+        style: "solid",
+        color: options.fillColor ?? "#123456",
+    };
     if (options.noFill) {
         contourFill = { style: "noFill" };
     } else if (options.gradientFill) {
-        contourFill = { style: "linearGradient", color: "#0000CC" };
+        // A supported linear gradient readback (probe-gradient-lottie-transform-20261125T113203Z-38765):
+        // opacity stops ride as #RRGGBBAA strings, positions are 0-255, and the matrix is sRGB-free.
+        contourFill = {
+            style: "linearGradient",
+            linearRGB: false,
+            overflow: "Extend",
+            focalPoint: 0,
+            colorArray: ["#FF0000FF", "#0000FF"],
+            posArray: [0, 255],
+            matrix: { a: 0.1220703125, b: 0, c: 0, d: 0.0610198974609375, tx: 120, ty: 70 },
+            ...options.gradientFillOverrides,
+        };
     }
     const solidContour = {
         interior: !options.contourOpen,
         orientation: options.contourOpen ? 0 : 1,
-        fill: contourFill,
+        fill: options.missingContourFill ? undefined : contourFill,
         getHalfEdge: () => halfEdges[0],
     };
     let contours = [

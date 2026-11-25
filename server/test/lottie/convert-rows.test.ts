@@ -15,7 +15,7 @@ test("animated-property check rejects a single-key animated property", () => {
 
 test("convert parses fill color forms and rejects unsupported colors", () => {
     const fill = animation([rectangle(0, "#12345680")]).animation.layers[0].shapes?.find(
-        (item): item is LottiePaint => item.ty === "fl",
+        (item): item is Extract<LottiePaint, { ty: "fl" }> => item.ty === "fl",
     );
     assert.ok(fill && fill.c.a === 1 && Array.isArray(fill.c.k));
     assert.deepEqual(fill.c.k[0].s, [0x12 / 255, 0x34 / 255, 0x56 / 255, 1]);

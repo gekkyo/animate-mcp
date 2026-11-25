@@ -127,6 +127,32 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                                 paths[pathIndex].points[point] = transformed;
                             }
                         }
+                        var gradientMatrixUnsupported = false;
+                        if (!localOnly) {
+                            // The contour is now in parent coordinates; the gradient matrix must take
+                            // the same parent transform so the two still line up in the converter.
+                            for (var gradientPathIndex = 0; gradientPathIndex < paths.length; gradientPathIndex++) {
+                                var gradientPath = paths[gradientPathIndex];
+                                if (!gradientPath.gradient) continue;
+                                var composedGradient = composeInstanceMatrix(matrix, gradientPath.gradient.matrix);
+                                if (!composedGradient ||
+                                    composedGradient.a * composedGradient.d - composedGradient.b * composedGradient.c <= 0 ||
+                                    Math.abs(composedGradient.a * composedGradient.c + composedGradient.b * composedGradient.d) >
+                                        1e-3 * Math.sqrt(composedGradient.a * composedGradient.a +
+                                            composedGradient.b * composedGradient.b) *
+                                            Math.sqrt(composedGradient.c * composedGradient.c +
+                                            composedGradient.d * composedGradient.d)) {
+                                    // A Lottie group transform cannot carry the parent shear.
+                                    gradientMatrixUnsupported = true;
+                                    break;
+                                }
+                                gradientPath.gradient.matrix = composedGradient;
+                            }
+                        }
+                        if (gradientMatrixUnsupported) {
+                            diag(state, parentFrame, layerName, "matrix");
+                            continue;
+                        }
                         if (paths[0].stroke && !localOnly) {
                             var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
                             var scaleY = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
@@ -316,7 +342,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                                         "|" +
                                         encodeURIComponent(entry.layerName) +
                                         "|" +
-                                        (outputPath.fill || "") +
+                                        (outputPath.gradient ? gradientWireText(outputPath.gradient) :
+                                            (outputPath.fill || "")) +
                                         "|" +
                                         (outputPath.closed ? outputPath.orientation : "open") +
                                         "|" +
@@ -778,7 +805,8 @@ function widestInstanceCount(scopeTimeline, itemName, from, to) {
  * @returns True for the one plain path a compact row carries.
  */
 function compactRectangle(rectangle) {
-    return !!rectangle && !rectangle.kind && !rectangle.skip && !rectangle.paths && !rectangle.stroke;
+    return !!rectangle && !rectangle.kind && !rectangle.skip && !rectangle.paths && !rectangle.stroke &&
+        !rectangle.gradient;
 }
 
 /**

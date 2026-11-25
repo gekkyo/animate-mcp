@@ -10,8 +10,17 @@ function readEdgeStroke(edgeInfo) {
     }
     var thickness = Number(currentStroke.thickness);
     var miterLimit = Number(currentStroke.miterLimit);
+    // Animate keeps a gradient stroke's `style` at "solid" and carries the real paint in
+    // `shapeFill`; exporting only `color` would paint the solid fallback. A solid stroke's shapeFill
+    // reads "solid", so only a different non-empty style reclassifies the stroke.
+    var style = String(currentStroke.style);
+    var shapeFill = currentStroke.shapeFill;
+    var shapeFillStyle = shapeFill && shapeFill.style !== undefined ? String(shapeFill.style) : "";
+    if (shapeFillStyle && shapeFillStyle !== "solid" && shapeFillStyle !== "noFill") {
+        style = shapeFillStyle;
+    }
     return {
-        style: String(currentStroke.style),
+        style: style,
         color: String(currentStroke.color).toLowerCase(),
         thickness: thickness,
         thicknessText: String(thickness),
@@ -274,6 +283,96 @@ function readOpenContours(contours) {
 }
 
 /**
+ * Normalizes one Animate gradient stop color to `#RRGGBB` or `#RRGGBBAA`.
+ * Numeric values above 24 bits are refused: their channel order is not established, so a
+ * wrong color would be worse than the diagnostic.
+ * @param value Stop color from `fill.colorArray`.
+ * @returns Normalized color, or null when unsupported.
+ */
+function gradientColorText(value) {
+    var text;
+    if (typeof value === "number") {
+        if (!isFinite(value) || value < 0 || value > 16777215) return null;
+        text = Math.floor(value).toString(16);
+        while (text.length < 6) text = "0" + text;
+        return "#" + text.toUpperCase();
+    }
+    var match = /^\s*(?:#|0x)?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?\s*$/.exec(String(value));
+    if (!match) return null;
+    return "#" + match[1].toUpperCase() + (match[2] ? match[2].toUpperCase() : "");
+}
+
+/**
+ * Reads the static part of a gradient fill that Lottie can express directly.
+ * Only a shear-free matrix, `Extend` overflow, zero focus and sRGB interpolation are supported;
+ * everything else keeps the existing `non-solid-fill` diagnostic instead of a wrong color ramp.
+ * @param fill Animate contour fill.
+ * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
+ */
+function readGradientFill(fill) {
+    var style = fill ? String(fill.style) : "";
+    var type = style === "linearGradient" ? 1 : style === "radialGradient" ? 2 : 0;
+    if (!type) return { kind: "non-solid-fill" };
+    if (!(fill.linearRGB === false || String(fill.linearRGB) === "false")) return { kind: "non-solid-fill" };
+    if (String(fill.overflow) !== "Extend") return { kind: "non-solid-fill" };
+    if (Number(fill.focalPoint) !== 0) return { kind: "non-solid-fill" };
+    var matrix = fill.matrix;
+    if (!matrix) return { kind: "non-solid-fill" };
+    var a = Number(matrix.a), b = Number(matrix.b), c = Number(matrix.c), d = Number(matrix.d);
+    var tx = Number(matrix.tx), ty = Number(matrix.ty);
+    if (!isFinite(a) || !isFinite(b) || !isFinite(c) || !isFinite(d) || !isFinite(tx) || !isFinite(ty)) {
+        return { kind: "non-solid-fill" };
+    }
+    var scaleX = Math.sqrt(a * a + b * b);
+    var scaleY = Math.sqrt(c * c + d * d);
+    var determinant = a * d - b * c;
+    if (!(scaleX > 0) || !(scaleY > 0) || !isFinite(determinant) ||
+        determinant <= 1e-9 * scaleX * scaleY) {
+        return { kind: "non-solid-fill" };
+    }
+    // A Lottie group transform has no shear channel; 1e-3 relative matches properties.ts.
+    if (Math.abs(a * c + b * d) > 1e-3 * scaleX * scaleY) return { kind: "non-solid-fill" };
+    var colors = fill.colorArray;
+    var positions = fill.posArray;
+    if (!colors || !positions || !colors.length || colors.length !== positions.length) {
+        return { kind: "non-solid-fill" };
+    }
+    if (colors.length < 2 || colors.length > 15) return { kind: "non-solid-fill" };
+    var colorTexts = [];
+    var positionValues = [];
+    var previousPosition = -1;
+    for (var stopIndex = 0; stopIndex < colors.length; stopIndex++) {
+        var colorText = gradientColorText(colors[stopIndex]);
+        var position = Number(positions[stopIndex]);
+        if (!colorText || !isFinite(position) || position < 0 || position > 255 || position < previousPosition) {
+            return { kind: "non-solid-fill" };
+        }
+        previousPosition = position;
+        colorTexts.push(colorText);
+        positionValues.push(position);
+    }
+    return {
+        gradient: {
+            type: type,
+            colors: colorTexts,
+            positions: positionValues,
+            matrix: { a: a, b: b, c: c, d: d, tx: tx, ty: ty }
+        }
+    };
+}
+
+/**
+ * Encodes a gradient fill for the S row's fill field.
+ * @param gradient Gradient read by readGradientFill.
+ * @returns `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>`.
+ */
+function gradientWireText(gradient) {
+    var matrix = gradient.matrix;
+    return "gf," + gradient.type + "," + gradient.colors.join(";") + "," + gradient.positions.join(";") + "," +
+        [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(";");
+}
+
+/**
  * Extracts one contour with an optional fill and uniform solid stroke.
  * @param shape Raw Animate shape.
  * @returns Extracted fill/stroke/orientation/points, plus a diagnostic when an ignored interior
@@ -296,6 +395,7 @@ function readRectangle(shape) {
     }
     var contour = null;
     var solidInteriorCount = 0;
+    var gradientInteriorContours = [];
     var interiorNoFillContours = [];
     var unsupportedFill = false;
     for (var contourIndex = 0; contourIndex < contours.length; contourIndex++) {
@@ -303,28 +403,45 @@ function readRectangle(shape) {
         if (!candidate.interior) {
             continue;
         }
-        if (candidate.fill && candidate.fill.style === "solid") {
+        var candidateStyle = candidate.fill ? String(candidate.fill.style) : "";
+        if (candidateStyle === "solid") {
             contour = candidate;
             solidInteriorCount++;
-        } else if (candidate.fill && candidate.fill.style === "noFill") {
+        } else if (candidateStyle === "noFill") {
             interiorNoFillContours.push(candidate);
+        } else if (candidateStyle === "linearGradient" || candidateStyle === "radialGradient") {
+            gradientInteriorContours.push(candidate);
         } else if (candidate.fill) {
-            // Gradient fills have no Lottie item here; a supported solid contour still exports, but
-            // the dropped fill must be reported instead of disappearing silently.
+            // A bitmap or other fill has no Lottie item; a supported solid contour still exports,
+            // but the dropped fill must be reported instead of disappearing silently.
             unsupportedFill = true;
         }
     }
-    if (solidInteriorCount && interiorNoFillContours.length) {
+    if ((solidInteriorCount || gradientInteriorContours.length) && interiorNoFillContours.length) {
         return { kind: "hole" };
     }
     if (solidInteriorCount > 1) {
         return { kind: "multiple-contours" };
     }
-    if (!solidInteriorCount && interiorNoFillContours.length > 1) {
+    if (!solidInteriorCount && gradientInteriorContours.length > 1) {
         return { kind: "multiple-contours" };
     }
-    if (!solidInteriorCount && interiorNoFillContours.length === 1) {
-        contour = interiorNoFillContours[0];
+    if (!solidInteriorCount && !gradientInteriorContours.length && interiorNoFillContours.length > 1) {
+        return { kind: "multiple-contours" };
+    }
+    if (!solidInteriorCount && gradientInteriorContours.length && unsupportedFill) {
+        return { kind: "non-solid-fill" };
+    }
+    if (!solidInteriorCount) {
+        if (gradientInteriorContours.length === 1) {
+            // A lone gradient becomes the shape's fill; readGradientFill below decides support.
+            contour = gradientInteriorContours[0];
+        } else if (interiorNoFillContours.length === 1) {
+            contour = interiorNoFillContours[0];
+        }
+    } else if (gradientInteriorContours.length) {
+        // Solid keeps its existing output; the gradient beside it is dropped and reported.
+        unsupportedFill = true;
     }
     if (!contour) {
         return { kind: "non-solid-fill" };
@@ -449,17 +566,29 @@ function readRectangle(shape) {
     }
     var stroke = strokeResult.stroke;
     var fillColor = contour.fill && contour.fill.style === "solid" ? String(contour.fill.color) : "";
-    // The ignored gradient fill names an existing kind, so one diagnostic field rides the path.
+    var gradient = null;
+    if (contour.fill && (contour.fill.style === "linearGradient" || contour.fill.style === "radialGradient")) {
+        var gradientResult = readGradientFill(contour.fill);
+        if (gradientResult.kind) {
+            return { kind: gradientResult.kind };
+        }
+        gradient = gradientResult.gradient;
+    }
+    // The ignored fill names an existing kind, so one diagnostic field rides the path.
     var diagnostic = unsupportedFill ? "non-solid-fill" : undefined;
-    if (!stroke && !fillColor) {
+    if (!stroke && !fillColor && !gradient) {
         return { skip: true, diagnostic: diagnostic };
+    }
+    // The gradient transform would also scale the stroke; a stroke beside a gradient stays unsupported.
+    if (gradient && stroke) {
+        return { kind: "non-solid-fill" };
     }
     if (!curved && points.length !== 4) {
         return { kind: "curve" };
     }
     if (curved) {
-        return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points,
-            diagnostic: diagnostic };
+        return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
+            points: points, diagnostic: diagnostic };
     }
     var minX = points[0][0];
     var maxX = points[0][0];
@@ -483,6 +612,6 @@ function readRectangle(shape) {
     ) {
         return { kind: "non-rectangle" };
     }
-    return { fill: fillColor, stroke: stroke, orientation: String(orientation), closed: true, points: points,
-        diagnostic: diagnostic };
+    return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
+        points: points, diagnostic: diagnostic };
 }

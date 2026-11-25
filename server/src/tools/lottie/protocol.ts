@@ -1,13 +1,21 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>` (a static gradient over the 819.2 gradient space); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
 const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
 
+/** One gradient stop read from Animate: a 0-255 position, RGB bytes and an alpha byte. */
+export type ExportGradientStop = { position: number; color: [number, number, number]; alpha: number };
+/**
+ * A static Animate gradient fill. The matrix is in the scope's coordinates and maps the fixed
+ * Animate gradient space to that scope.
+ */
+export type ExportGradient = { type: 1 | 2; stops: ExportGradientStop[]; matrix: InstanceMatrix };
 export type ExportShape = {
     layer: string;
     color?: [number, number, number];
     alpha?: number;
+    gradient?: ExportGradient;
     closed: boolean;
     stroke?: {
         color: [number, number, number];
@@ -155,6 +163,61 @@ function parseStrokeColor(value: string): { color: [number, number, number]; alp
 }
 
 /**
+ * Parses one static gradient fill from an S row.
+ * @param text Gradient descriptor: `gf,<1|2>,<colors>,<positions>,<matrix>`.
+ * @param where Scope description used in errors.
+ * @returns Parsed gradient.
+ */
+function parseGradientFill(text: string, where: string): ExportGradient {
+    const segments = text.split(",");
+    if (segments.length !== 5) {
+        throw new Error(`Animate returned an invalid Lottie gradient fill ${where}.`);
+    }
+    const [, rawType, rawColors, rawPositions, rawMatrix] = segments;
+    const type = Number(rawType);
+    if (type !== 1 && type !== 2) {
+        throw new Error(`Animate returned an unsupported Lottie gradient type ${where}.`);
+    }
+    const colorTexts = rawColors.split(";");
+    const positionTexts = rawPositions.split(";");
+    if (colorTexts.length !== positionTexts.length || colorTexts.length < 2 || colorTexts.length > 15) {
+        throw new Error(`Animate returned an invalid Lottie gradient stop count ${where}.`);
+    }
+    let previous = -1;
+    const stops = colorTexts.map((colorText, index) => {
+        let parsed: { color: [number, number, number]; alpha: number };
+        try {
+            parsed = parseFillColor(colorText);
+        } catch {
+            throw new Error(`Animate returned an unsupported Lottie gradient stop ${where}.`);
+        }
+        const position = Number(positionTexts[index]);
+        if (
+            !positionTexts[index].trim() ||
+            !Number.isFinite(position) ||
+            position < 0 ||
+            position > 255 ||
+            position < previous
+        ) {
+            throw new Error(`Animate returned an invalid Lottie gradient stop position ${where}.`);
+        }
+        previous = position;
+        return { position, color: parsed.color, alpha: parsed.alpha };
+    });
+    const matrixTexts = rawMatrix.split(";");
+    const matrix = matrixTexts.map(Number);
+    if (
+        matrix.length !== 6 ||
+        matrixTexts.some((value) => !value.trim()) ||
+        matrix.some((value) => !Number.isFinite(value))
+    ) {
+        throw new Error(`Animate returned an invalid Lottie gradient matrix ${where}.`);
+    }
+    const [a, b, c, d, tx, ty] = matrix;
+    return { type, stops, matrix: { a, b, c, d, tx, ty } };
+}
+
+/**
  * Parses one contour record shared by the stage and symbol scopes.
  * @param fields Row fields.
  * @param start Index of the shape-index field: frames precede it in both scopes.
@@ -231,12 +294,18 @@ function parseShapeRow(
     });
     const shape: ExportShape = {
         layer,
-        ...(fill ? parseFillColor(fill) : {}),
         closed,
         vertices,
         inTangents,
         outTangents,
     };
+    if (fill.startsWith("gf,")) {
+        shape.gradient = parseGradientFill(fill, where);
+    } else if (fill) {
+        const parsedFill = parseFillColor(fill);
+        shape.color = parsedFill.color;
+        shape.alpha = parsedFill.alpha;
+    }
     if (strokeColor) {
         const width = Number(strokeWidthText);
         // unverified: The numeric cap/join enum appearance is not pixel-rendered against Animate.
@@ -260,6 +329,11 @@ function parseShapeRow(
             join,
             miterLimit,
         };
+    }
+    // The JSFL reports a gradient contour with a stroke as unsupported; refuse a hand-written row
+    // instead of dropping the stroke or distorting it through the gradient transform.
+    if (shape.gradient && shape.stroke) {
+        throw new Error(`Animate returned a gradient fill with a stroke ${where}.`);
     }
     return { shapeIndex, pathIndex, shape };
 }

@@ -5,9 +5,11 @@
 
 import {
     type LottieAnimatedTransform,
+    type LottieGradientPaint,
     type LottieKey,
     type LottieOpacity,
     type LottiePath,
+    type LottieStaticTransform,
     TWEEN_POSITION_TOLERANCE,
     TWEEN_ROTATION_TOLERANCE,
     TWEEN_SCALE_TOLERANCE,
@@ -15,6 +17,7 @@ import {
 import type {
     EaseSpan,
     ExportFrame,
+    ExportGradient,
     ExportShape,
     GroupSpan,
     InstanceMatrix,
@@ -261,6 +264,121 @@ export function instanceTransform(matrix: InstanceMatrix, offsetX: number, offse
         // The asset content is shifted by its viewport offset, so the anchor takes the same shift.
         a: { a: 0 as const, k: [offsetX, offsetY, 0] },
         s: { a: 0 as const, k: [scaleX * 100, scaleY * 100, 100] },
+    };
+}
+
+/**
+ * Builds the Lottie gradient fill for one static Animate gradient.
+ * Animate positions are 0-255 and colors 8-bit; Lottie takes 0-1 stops. Opacity stops are only
+ * written when a stop is transparent, matching lottie-web's `g.p` color-stop count.
+ * @param fill Parsed gradient.
+ * @param opacity Fill opacity property (0-100); a gradient frame missing from a slot holds 0.
+ * @returns Lottie gradient fill item.
+ */
+export function gradientPaint(fill: ExportGradient, opacity: LottieGradientPaint["o"]): LottieGradientPaint {
+    const hasAlpha = fill.stops.some((stop) => stop.alpha < 255);
+    const values: number[] = [];
+    for (const stop of fill.stops) {
+        values.push(stop.position / 255, stop.color[0] / 255, stop.color[1] / 255, stop.color[2] / 255);
+    }
+    if (hasAlpha) {
+        for (const stop of fill.stops) {
+            values.push(stop.position / 255, stop.alpha / 255);
+        }
+    }
+    // Animate's gradient space is fixed: linear spans -819.2..819.2, radial grows to radius 819.2.
+    const linear = fill.type === 1;
+    return {
+        ty: "gf",
+        o: opacity,
+        r: 1,
+        s: { a: 0, k: linear ? [-819.2, 0] : [0, 0] },
+        e: { a: 0, k: [819.2, 0] },
+        t: fill.type,
+        g: { p: fill.stops.length, k: { a: 0, k: values } },
+        nm: "Gradient Fill",
+        mn: "ADBE Vector Graphic - G-Fill",
+        hd: false,
+    };
+}
+
+/**
+ * Builds the static shape-group transform that places the fixed gradient space into the parent.
+ * A Lottie group transform has rotation and scale but no shear, so a sheared matrix is refused.
+ * @param matrix Gradient matrix in the parent scope's coordinates.
+ * @returns Static Lottie transform.
+ */
+export function gradientTransform(matrix: InstanceMatrix): LottieStaticTransform {
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const scaleY = Math.hypot(matrix.c, matrix.d);
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    // 1e-3 matches the JSFL's sheared-gradient check; Animate's ~4-decimal matrix rounding puts a
+    // real rotated non-uniform gradient at ~1e-4 relative, while a 1-degree shear is ~0.017.
+    if (
+        !(scaleX > 0) ||
+        !(scaleY > 0) ||
+        !Number.isFinite(determinant) ||
+        determinant <= 1e-9 * scaleX * scaleY ||
+        Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 1e-3 * scaleX * scaleY
+    ) {
+        throw new Error("Animate returned a mirrored, sheared or degenerate Lottie gradient matrix.");
+    }
+    return {
+        ty: "tr",
+        p: { a: 0, k: [matrix.tx, matrix.ty] },
+        a: { a: 0, k: [0, 0] },
+        s: { a: 0, k: [scaleX * 100, scaleY * 100] },
+        r: { a: 0, k: (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI },
+        o: { a: 0, k: 100 },
+        sk: { a: 0, k: 0 },
+        sa: { a: 0, k: 0 },
+        nm: "Transform",
+    };
+}
+
+/**
+ * Moves one already-transformed shape into gradient-local coordinates, so the fixed gradient
+ * space lines up with the contour. Translate first, then the inverse linear map.
+ * @param shape Shape in the parent scope's coordinates.
+ * @param matrix Gradient matrix in the parent scope's coordinates.
+ * @returns Shape with vertices and tangents in gradient-local coordinates.
+ */
+export function gradientLocalShape(shape: ExportShape, matrix: InstanceMatrix): ExportShape {
+    const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
+    if (!Number.isFinite(determinant) || Math.abs(determinant) <= 1e-12) {
+        throw new Error("Animate returned a degenerate Lottie gradient matrix.");
+    }
+    const inverse = {
+        a: matrix.d / determinant,
+        b: -matrix.b / determinant,
+        c: -matrix.c / determinant,
+        d: matrix.a / determinant,
+    };
+    /**
+     * Maps one absolute point into gradient-local coordinates.
+     * @param value Point in the parent scope's coordinates.
+     * @returns Point in gradient-local coordinates.
+     */
+    const point = (value: [number, number]): [number, number] => {
+        const [x, y] = value;
+        const dx = x - matrix.tx;
+        const dy = y - matrix.ty;
+        return [inverse.a * dx + inverse.c * dy, inverse.b * dx + inverse.d * dy];
+    };
+    /**
+     * Maps one relative tangent vector through the inverse linear part.
+     * @param value Tangent in the parent scope's coordinates.
+     * @returns Tangent in gradient-local coordinates.
+     */
+    const vector = (value: [number, number]): [number, number] => {
+        const [x, y] = value;
+        return [inverse.a * x + inverse.c * y, inverse.b * x + inverse.d * y];
+    };
+    return {
+        ...shape,
+        vertices: shape.vertices.map(point),
+        inTangents: shape.inTangents.map(vector),
+        outTangents: shape.outTangents.map(vector),
     };
 }
 
