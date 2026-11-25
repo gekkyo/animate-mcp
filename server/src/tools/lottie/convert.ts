@@ -11,7 +11,9 @@ import type {
 import {
     easeIn,
     easeOut,
+    expandedGradient,
     fitsEase,
+    type GradientExtent,
     gradientLocalShape,
     gradientPaint,
     gradientTransform,
@@ -190,11 +192,26 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             throw new Error(`Animate returned both ease and group spans for Lottie slot ${slot}.`);
         }
         const shapeFrames = [...sourceFrames];
+        /**
+         * Reports every supported frame of this slot as an unexpressible gradient fill.
+         */
+        const rejectGradientSlot = () => {
+            for (const [index, frame] of shapeFrames.entries()) {
+                if (frame) {
+                    scope.diagnostics.push({
+                        frame: scope.frameBase + index + 1,
+                        layer: frame.layer,
+                        kind: "non-solid-fill",
+                    });
+                }
+            }
+        };
         // A gradient fill is one static Lottie `gf` item. A slot must therefore keep one constant
         // gradient: another fill kind or a changing gradient cannot be one item, and a tween
         // transform (E/G) would need a second group transform on the same path.
         const gradientFrame = shapeFrames.find((frame) => frame?.gradient !== undefined);
-        const gradient = gradientFrame?.gradient;
+        let gradient = gradientFrame?.gradient;
+        let gradientExtent: GradientExtent | undefined;
         if (gradient) {
             const signature = JSON.stringify(gradient);
             const consistent = shapeFrames.every(
@@ -203,15 +220,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     (frame.gradient !== undefined && JSON.stringify(frame.gradient) === signature),
             );
             if (!consistent || easeSpans.length > 0 || groupSpans.length > 0) {
-                for (const [index, frame] of shapeFrames.entries()) {
-                    if (frame) {
-                        scope.diagnostics.push({
-                            frame: scope.frameBase + index + 1,
-                            layer: frame.layer,
-                            kind: "non-solid-fill",
-                        });
-                    }
-                }
+                rejectGradientSlot();
                 continue;
             }
             // The contour and its gradient matrix are read in the parent scope's coordinates; the
@@ -221,6 +230,17 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 if (frame) {
                     shapeFrames[index] = gradientLocalShape(frame, gradient.matrix);
                 }
+            }
+            if (gradient.overflow !== "extend") {
+                // Lottie has no spread mode: the whole repeated or mirrored run becomes explicit
+                // stops, or the slot is diagnosed like any other gradient Lottie cannot express.
+                const expanded = expandedGradient(gradient, shapeFrames);
+                if (!expanded) {
+                    rejectGradientSlot();
+                    continue;
+                }
+                gradient = expanded.fill;
+                gradientExtent = expanded.extent;
             }
         }
         const firstSupported = shapeFrames.find((frame): frame is ExportShape => frame !== undefined);
@@ -385,7 +405,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                           },
                       ]
                     : []),
-                ...(gradient ? [gradientPaint(gradient, { a: 1, k: opacityKeys })] : []),
+                ...(gradient ? [gradientPaint(gradient, { a: 1, k: opacityKeys }, gradientExtent)] : []),
                 ...(firstFill
                     ? [
                           {

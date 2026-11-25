@@ -83,6 +83,8 @@ export type SymbolFixture = {
     gradientContent?: boolean;
     /** Gradient matrix for `gradientContent` (defaults to identity, so a parent transform composes). */
     innerGradientMatrix?: Matrix;
+    /** Gradient overflow for `gradientContent` (defaults to `Extend`). */
+    innerGradientOverflow?: string;
 };
 
 /** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
@@ -245,7 +247,7 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                     ? {
                           style: "linearGradient",
                           linearRGB: false,
-                          overflow: "Extend",
+                          overflow: symbol.innerGradientOverflow ?? "Extend",
                           focalPoint: 0,
                           colorArray: ["#FF0000FF", "#0000FF"],
                           posArray: [0, 255],

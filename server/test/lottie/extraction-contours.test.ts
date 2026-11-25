@@ -89,7 +89,7 @@ test("production export_lottie JSFL exports a supported static linear gradient",
     assert.equal(gradient.error, undefined);
     assert.match(
         String(gradient.result),
-        /^S\|0\|0\|Shapes\|gf,1,#FF0000FF;#0000FF,0;255,0\.1220703125;0;0;0\.0610198974609375;120;70\|1\|/m,
+        /^S\|0\|0\|Shapes\|gf,1,#FF0000FF;#0000FF,0;255,0\.1220703125;0;0;0\.0610198974609375;120;70,extend\|1\|/m,
     );
     assert.doesNotMatch(String(gradient.result), /^D\|/m);
 
@@ -115,6 +115,87 @@ test("production export_lottie JSFL exports a supported static linear gradient",
     }
 });
 
+test("production export_lottie exports a static reflected linear gradient", async () => {
+    const gradient = await runExportLottieJsfl({
+        gradientFill: true,
+        shapePoints: [
+            [11, 20],
+            [69, 20],
+            [69, 80],
+            [11, 80],
+        ],
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            matrix: { a: 0.01220703125, b: 0, c: 0, d: 1, tx: 40, ty: 0 },
+        },
+    });
+    assert.equal(gradient.error, undefined);
+    assert.deepEqual(stageLayerNames(gradient.result), ["Rectangle"]);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-reflect-"));
+    try {
+        const outputDir = join(root, "out");
+        const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(gradient.result));
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        assert.equal(paint.t, 1);
+        assert.deepEqual(paint.s.k, [-2457.6000000000004, 0]);
+        assert.deepEqual(paint.e.k, [2457.6000000000004, 0]);
+        assert.deepEqual(paint.g, {
+            p: 4,
+            k: { a: 0, k: [0, 0, 0, 1, 1 / 3, 1, 0, 0, 2 / 3, 0, 0, 1, 1, 1, 0, 0] },
+        });
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("production export_lottie exports a static repeated linear gradient with hard edges", async () => {
+    const gradient = await runExportLottieJsfl({
+        gradientFill: true,
+        shapePoints: [
+            [11, 20],
+            [69, 20],
+            [69, 80],
+            [11, 80],
+        ],
+        gradientFillOverrides: {
+            overflow: "Repeat",
+            matrix: { a: 0.01220703125, b: 0, c: 0, d: 1, tx: 40, ty: 0 },
+        },
+    });
+    assert.equal(gradient.error, undefined);
+    assert.deepEqual(stageLayerNames(gradient.result), ["Rectangle"]);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-repeat-"));
+    try {
+        const outputDir = join(root, "out");
+        const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(gradient.result));
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        assert.equal(paint.t, 1);
+        assert.deepEqual(paint.s.k, [-2457.6000000000004, 0]);
+        assert.deepEqual(paint.e.k, [2457.6000000000004, 0]);
+        // Each shared boundary ends blue and restarts red at the same position.
+        assert.equal(paint.g.p, 6);
+        const stops = Array.from({ length: 6 }, (_, index) => paint.g.k.k.slice(index * 4, index * 4 + 4));
+        assert.deepEqual(stops, [
+            [0, 1, 0, 0],
+            [1 / 3, 0, 0, 1],
+            [1 / 3, 1, 0, 0],
+            [2 / 3, 0, 0, 1],
+            [2 / 3, 1, 0, 0],
+            [1, 0, 0, 1],
+        ]);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
 test("production export_lottie JSFL normalizes numeric gradient colors", async () => {
     const { result, error } = await runExportLottieJsfl({
         gradientFill: true,
@@ -134,7 +215,17 @@ test("production export_lottie JSFL diagnoses an interior contour with a missing
 
 test("production export_lottie JSFL diagnoses gradient variants Lottie cannot express", async () => {
     const variants: { name: string; overrides: Record<string, unknown> }[] = [
-        { name: "repeat overflow", overrides: { overflow: "Repeat" } },
+        { name: "radial repeat", overrides: { style: "radialGradient", overflow: "Repeat" } },
+        { name: "reflected radial", overrides: { style: "radialGradient", overflow: "Reflect" } },
+        { name: "unknown overflow", overrides: { overflow: "Unknown" } },
+        { name: "reflected alpha", overrides: { overflow: "Reflect", colorArray: ["#FF00007F", "#0000FF"] } },
+        { name: "repeated end alpha", overrides: { overflow: "Repeat", colorArray: ["#FF0000", "#0000FF7F"] } },
+        { name: "repeated partial start", overrides: { overflow: "Repeat", posArray: [5, 255] } },
+        { name: "reflected partial stops", overrides: { overflow: "Reflect", posArray: [0, 200] } },
+        {
+            name: "repeated three stops",
+            overrides: { overflow: "Repeat", colorArray: ["#FF0000", "#00FF00", "#0000FF"], posArray: [0, 255, 255] },
+        },
         { name: "radial focus", overrides: { style: "radialGradient", focalPoint: 50 } },
         { name: "linear RGB", overrides: { linearRGB: true } },
         { name: "sheared matrix", overrides: { matrix: { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 } } },
@@ -168,6 +259,24 @@ test("production export_lottie JSFL diagnoses gradient variants Lottie cannot ex
         assert.doesNotMatch(String(result), /^S\|/m, name);
         assert.deepEqual(stageLayerNames(result), [], name);
     }
+
+    const curvedReflect = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: { overflow: "Reflect" },
+        edgeOverrides: Array.from({ length: 4 }, () => ({ isLine: 0, control: [40, 50] as [number, number] })),
+    });
+    assert.equal(curvedReflect.error, undefined);
+    assert.match(String(curvedReflect.result), /^D\|0\|Shapes\|non-solid-fill\|$/m);
+    assert.deepEqual(stageLayerNames(curvedReflect.result), []);
+
+    const curvedRepeat = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: { overflow: "Repeat" },
+        edgeOverrides: Array.from({ length: 4 }, () => ({ isLine: 0, control: [40, 50] as [number, number] })),
+    });
+    assert.equal(curvedRepeat.error, undefined);
+    assert.match(String(curvedRepeat.result), /^D\|0\|Shapes\|non-solid-fill\|$/m);
+    assert.deepEqual(stageLayerNames(curvedRepeat.result), []);
 
     const nearShear = await runExportLottieJsfl({
         gradientFill: true,

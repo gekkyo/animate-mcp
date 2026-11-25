@@ -1,4 +1,4 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>` (a static gradient over the 819.2 gradient space); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 const MAX_FRAMES = 240;
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
@@ -10,7 +10,12 @@ export type ExportGradientStop = { position: number; color: [number, number, num
  * A static Animate gradient fill. The matrix is in the scope's coordinates and maps the fixed
  * Animate gradient space to that scope.
  */
-export type ExportGradient = { type: 1 | 2; stops: ExportGradientStop[]; matrix: InstanceMatrix };
+export type ExportGradient = {
+    type: 1 | 2;
+    stops: ExportGradientStop[];
+    matrix: InstanceMatrix;
+    overflow: "extend" | "repeat" | "reflect";
+};
 export type ExportShape = {
     layer: string;
     color?: [number, number, number];
@@ -164,16 +169,16 @@ function parseStrokeColor(value: string): { color: [number, number, number]; alp
 
 /**
  * Parses one static gradient fill from an S row.
- * @param text Gradient descriptor: `gf,<1|2>,<colors>,<positions>,<matrix>`.
+ * @param text Gradient descriptor: `gf,<1|2>,<colors>,<positions>,<matrix>,<extend|reflect>`.
  * @param where Scope description used in errors.
  * @returns Parsed gradient.
  */
 function parseGradientFill(text: string, where: string): ExportGradient {
     const segments = text.split(",");
-    if (segments.length !== 5) {
+    if (segments.length !== 6) {
         throw new Error(`Animate returned an invalid Lottie gradient fill ${where}.`);
     }
-    const [, rawType, rawColors, rawPositions, rawMatrix] = segments;
+    const [, rawType, rawColors, rawPositions, rawMatrix, rawOverflow] = segments;
     const type = Number(rawType);
     if (type !== 1 && type !== 2) {
         throw new Error(`Animate returned an unsupported Lottie gradient type ${where}.`);
@@ -214,7 +219,10 @@ function parseGradientFill(text: string, where: string): ExportGradient {
         throw new Error(`Animate returned an invalid Lottie gradient matrix ${where}.`);
     }
     const [a, b, c, d, tx, ty] = matrix;
-    return { type, stops, matrix: { a, b, c, d, tx, ty } };
+    if (rawOverflow !== "extend" && rawOverflow !== "repeat" && rawOverflow !== "reflect") {
+        throw new Error(`Animate returned an unsupported Lottie gradient overflow ${where}.`);
+    }
+    return { type, stops, matrix: { a, b, c, d, tx, ty }, overflow: rawOverflow };
 }
 
 /**

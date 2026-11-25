@@ -4,7 +4,7 @@ import { convert } from "../../src/tools/lottie/convert.js";
 import { gradientTransform } from "../../src/tools/lottie/properties.js";
 import { extractionWithRows } from "./payload.js";
 
-const gradient = "gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0";
+const gradient = "gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,extend";
 const points = "10,20;70,20;70,80;10,80";
 
 /**
@@ -31,7 +31,7 @@ test("convert shifts a symbol gradient transform by the precomp viewport offset"
     const result = convert(
         extractionWithRows(
             "/tmp/movie.fla",
-            ["A|Sym|Sym|1|10|5", `S|0|0|Inner|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;120;70|1|${points}`],
+            ["A|Sym|Sym|1|10|5", `S|0|0|Inner|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;120;70,extend|1|${points}`],
             0,
             0,
             1,
@@ -68,19 +68,20 @@ test("convert refuses malformed gradient records instead of guessing", () => {
                 ),
             /gradient/,
         );
-    failed("gf,3,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,extra");
-    failed("gf,1,#FF0000FF,0,1;0;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,255;0,1;0;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;NaN;0");
-    failed("gf,1,invalid;#0000FF,0;255,1;0;0;1;0;0");
-    failed("gf,1,#FF0000;#0000FF,-1;255,1;0;0;1;0;0");
-    failed("gf,1,#FF0000;#0000FF,0;256,1;0;0;1;0;0");
-    failed("gf,1,#FF0000;#0000FF,0;255,1;0;0;1;0");
-    failed("gf,1,#FF0000FF;#0000FF,;255,1;0;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,0;  ,1;0;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,0;255,1;;0;1;0;0");
-    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1; ;0");
+    failed("gf,3,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,extend,extra");
+    failed("gf,1,#FF0000FF,0,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,255;0,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;NaN;0,extend");
+    failed("gf,1,invalid;#0000FF,0;255,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000;#0000FF,-1;255,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000;#0000FF,0;256,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000;#0000FF,0;255,1;0;0;1;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,;255,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;  ,1;0;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;255,1;;0;1;0;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1; ;0,extend");
+    failed("gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,stretch");
     failed(gradient, "#ff0000|4|square|miter|3");
 });
 
@@ -98,7 +99,7 @@ test("convert moves gradient contour vertices into gradient-local coordinates", 
     const result = convert(
         extractionWithRows(
             "/tmp/movie.fla",
-            [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,2;0;0;4;10;20|1|${points}`],
+            [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,2;0;0;4;10;20,extend|1|${points}`],
             0,
             0,
             1,
@@ -114,6 +115,174 @@ test("convert moves gradient contour vertices into gradient-local coordinates", 
     ]);
 });
 
+test("convert diagnoses a reflected gradient that expands past the stop cap", () => {
+    const result = convert(
+        extractionWithRows(
+            "/tmp/movie.fla",
+            [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1e-4;0;0;1;0;0,reflect|1|${points}`],
+            0,
+            0,
+            1,
+        ),
+    );
+    assert.deepEqual(result.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(result.animation.layers, []);
+});
+
+test("convert diagnoses a reflected gradient whose range is unsafe or too wide", { timeout: 5000 }, () => {
+    /**
+     * Converts one reflected row whose first vertex is at the given x.
+     * @param firstX First vertex x in the row.
+     * @returns Converted animation with diagnostics.
+     */
+    const withFirstX = (firstX: string) =>
+        convert(
+            extractionWithRows(
+                "/tmp/movie.fla",
+                [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,reflect|1|${firstX},20;70,20;70,80;10,80`],
+                0,
+                0,
+                1,
+            ),
+        );
+    // An unsafe target must be refused before the period loop, not clamped into it.
+    const unsafe = withFirstX("1e300");
+    assert.deepEqual(unsafe.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(unsafe.animation.layers, []);
+    // A safe but huge period count is capped before stop allocation.
+    const tooWide = withFirstX("1e15");
+    assert.deepEqual(tooWide.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(tooWide.animation.layers, []);
+});
+
+test("convert caps a repeated expansion at its actual stop count", () => {
+    const points = "0,20;212992,20;212992,80;0,80";
+    /**
+     * Builds one expanded gradient row over the same straight contour.
+     * @param overflow Wire overflow token.
+     * @returns Wire S row.
+     */
+    const row = (overflow: string) => `S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,${overflow}|1|${points}`;
+    // The range spans 131 periods: 132 reflected stops fit, while Repeat duplicates each boundary
+    // and needs 262, so only the repeat is diagnosed.
+    const reflected = convert(extractionWithRows("/tmp/movie.fla", [row("reflect")], 0, 0, 1));
+    const paint = reflected.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    assert.equal(paint?.ty === "gf" ? paint.g.p : 0, 132);
+    const repeated = convert(extractionWithRows("/tmp/movie.fla", [row("repeat")], 0, 0, 1));
+    assert.deepEqual(repeated.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(repeated.animation.layers, []);
+});
+
+test("convert keeps period expansions at the cap when a boundary rounds just outside", () => {
+    /**
+     * Builds one expanded gradient row over a straight range.
+     * @param overflow Wire overflow token.
+     * @param min Left vertex x.
+     * @param max Right vertex x.
+     * @returns Wire S row.
+     */
+    const row = (overflow: string, min: string, max: string) =>
+        `S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,${overflow}|1|${min},20;${max},20;${max},80;${min},80`;
+    /**
+     * Converts one expanded row.
+     * @param overflow Wire overflow token.
+     * @param min Left vertex x.
+     * @param max Right vertex x.
+     * @returns Converted animation with diagnostics.
+     */
+    const convertRow = (overflow: string, min: string, max: string) =>
+        convert(extractionWithRows("/tmp/movie.fla", [row(overflow, min, max)], 0, 0, 1));
+    // 128 periods end at 208896: the doubles land a few ulps outside the boundaries.
+    const repeated = convertRow("repeat", "-819.2000000000002", "208896.00000000003");
+    const repeatPaint = repeated.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    assert.equal(repeatPaint?.ty === "gf" ? repeatPaint.g.p : 0, 256);
+    assert.deepEqual(repeated.diagnostics, []);
+    // 255 reflected periods end at 416972.8; the upper quotient rounds to 255.00000000000003.
+    const reflected = convertRow("reflect", "-819.2", "416972.80000000005");
+    const reflectPaint = reflected.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    assert.equal(reflectPaint?.ty === "gf" ? reflectPaint.g.p : 0, 256);
+    assert.deepEqual(reflected.diagnostics, []);
+});
+
+test("convert rejects a period expansion that genuinely passes the cap boundary", () => {
+    /**
+     * Converts one repeated row beyond a period boundary.
+     * @param min Left vertex x.
+     * @param max Right vertex x.
+     * @returns Converted animation with diagnostics.
+     */
+    const convertRow = (min: string, max: string) =>
+        convert(
+            extractionWithRows(
+                "/tmp/movie.fla",
+                [
+                    `S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,repeat|1|${min},20;${max},20;${max},80;${min},80`,
+                ],
+                0,
+                0,
+                1,
+            ),
+        );
+    // 1e-4 px past either edge adds a period, so the repeated stop count reaches 258.
+    const above = convertRow("-819.2", "208896.0001");
+    assert.deepEqual(above.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(above.animation.layers, []);
+    const below = convertRow("-819.2001", "208896");
+    assert.deepEqual(below.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(below.animation.layers, []);
+    // At a large period index, a relative tolerance alone would hide the true fractional period.
+    const far = convertRow("1801439850947379.2", "1801439851157094.8");
+    assert.deepEqual(far.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(far.animation.layers, []);
+});
+
+test("convert diagnoses unsupported spread fill and empty period records", () => {
+    const collapsed = "-819.2,20;-819.2,20;-819.2,80;-819.2,80";
+    const records = [
+        ["gf,2,#FF0000;#0000FF,0;255,1;0;0;1;0;0,repeat", points],
+        ["gf,1,#FF0000;#00FF00;#0000FF,0;127;255,1;0;0;1;0;0,reflect", points],
+        ["gf,1,#FF0000;#0000FF,0;255,1;0;0;1;0;0,repeat", collapsed],
+    ];
+    for (const [fill, vertices] of records) {
+        const result = convert(extractionWithRows("/tmp/movie.fla", [`S|0|0|Shapes|${fill}|1|${vertices}`], 0, 0, 1));
+        assert.deepEqual(result.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+        assert.deepEqual(result.animation.layers, []);
+    }
+});
+
+test("convert rejects a reflected range whose period index is not a safe integer", { timeout: 5000 }, () => {
+    const result = convert(
+        extractionWithRows(
+            "/tmp/movie.fla",
+            [
+                `S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,reflect|1|-14757395258967646000,20;-14757395258967640000,20;-14757395258967640000,80;-14757395258967646000,80`,
+            ],
+            0,
+            0,
+            1,
+        ),
+    );
+    // These endpoints span only 3 represented periods, so the stop cap alone would let them through;
+    // the unsafe period index must be rejected before the loop.
+    assert.deepEqual(result.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(result.animation.layers, []);
+});
+
+test("convert diagnoses a non-finite gradient-local range", () => {
+    const result = convert(
+        extractionWithRows(
+            "/tmp/movie.fla",
+            [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1e-5;0;0;1;0;0,reflect|1|1e308,20;1,20;1,80;0,80`],
+            0,
+            0,
+            1,
+        ),
+    );
+    // The wire x is finite, but the inverse x scale overflows it; the slot must stay diagnosed.
+    assert.deepEqual(result.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+    assert.deepEqual(result.animation.layers, []);
+});
+
 test("convert applies the shared 1e-3 gradient shear bound", () => {
     /**
      * Converts one rectangle with the given gradient matrix.
@@ -124,7 +293,7 @@ test("convert applies the shared 1e-3 gradient shear bound", () => {
         convert(
             extractionWithRows(
                 "/tmp/movie.fla",
-                [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,${matrix}|1|${points}`],
+                [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,${matrix},extend|1|${points}`],
                 0,
                 0,
                 1,
@@ -157,6 +326,24 @@ test("convert diagnoses a gradient that changes between frames", () => {
     assert.deepEqual(result.animation.layers, []);
 });
 
+test("convert diagnoses a slot that switches from Reflect to Repeat", () => {
+    const result = convert(
+        extractionWithRows(
+            "/tmp/movie.fla",
+            [row(0).replace(",extend|", ",reflect|"), row(2).replace(",extend|", ",repeat|")],
+            0,
+            2,
+            3,
+        ),
+    );
+    // The empty middle frame carries no shape, so it must not be reported as a rejected fill.
+    assert.deepEqual(result.diagnostics, [
+        { frame: 1, layer: "Shapes", kind: "non-solid-fill" },
+        { frame: 3, layer: "Shapes", kind: "non-solid-fill" },
+    ]);
+    assert.deepEqual(result.animation.layers, []);
+});
+
 test("convert hides a gradient during an empty slot frame", () => {
     const result = convert(extractionWithRows("/tmp/movie.fla", [row(0), row(2)], 0, 2, 3));
     const paint = result.animation.layers[0].shapes?.find((item) => item.ty === "gf");
@@ -173,7 +360,7 @@ test("convert rejects a degenerate gradient before inverting its matrix", () => 
             convert(
                 extractionWithRows(
                     "/tmp/movie.fla",
-                    [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;0;0;0|1|${points}`],
+                    [`S|0|0|Shapes|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;0;0;0,extend|1|${points}`],
                     0,
                     0,
                     1,

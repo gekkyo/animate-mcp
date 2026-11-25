@@ -303,9 +303,20 @@ function gradientColorText(value) {
 }
 
 /**
+ * Reads a gradient stop's alpha byte from its normalized `#RRGGBB`/`#RRGGBBAA` text.
+ * @param colorText Normalized stop color.
+ * @returns Alpha byte, 255 when the color carries no alpha suffix.
+ */
+function gradientColorAlpha(colorText) {
+    return colorText.length === 9 ? parseInt(colorText.substring(7, 9), 16) : 255;
+}
+
+/**
  * Reads the static part of a gradient fill that Lottie can express directly.
- * Only a shear-free matrix, `Extend` overflow, zero focus and sRGB interpolation are supported;
- * everything else keeps the existing `non-solid-fill` diagnostic instead of a wrong color ramp.
+ * Only a shear-free matrix, sRGB interpolation, zero focus and `Extend` or linear `Repeat`/`Reflect`
+ * overflow are supported; everything else keeps the existing `non-solid-fill` diagnostic instead
+ * of a wrong color ramp. A repeated or reflected gradient is only taken from a straight rectangle
+ * with two opaque stops at 0 and 255, the scope whose finite stop expansion is verified.
  * @param fill Animate contour fill.
  * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
  */
@@ -314,7 +325,11 @@ function readGradientFill(fill) {
     var type = style === "linearGradient" ? 1 : style === "radialGradient" ? 2 : 0;
     if (!type) return { kind: "non-solid-fill" };
     if (!(fill.linearRGB === false || String(fill.linearRGB) === "false")) return { kind: "non-solid-fill" };
-    if (String(fill.overflow) !== "Extend") return { kind: "non-solid-fill" };
+    var overflowText = String(fill.overflow);
+    if (overflowText !== "Extend" && overflowText !== "Repeat" && overflowText !== "Reflect") {
+        return { kind: "non-solid-fill" };
+    }
+    var overflow = overflowText === "Extend" ? "extend" : (overflowText === "Repeat" ? "repeat" : "reflect");
     if (Number(fill.focalPoint) !== 0) return { kind: "non-solid-fill" };
     var matrix = fill.matrix;
     if (!matrix) return { kind: "non-solid-fill" };
@@ -351,11 +366,19 @@ function readGradientFill(fill) {
         colorTexts.push(colorText);
         positionValues.push(position);
     }
+    if (
+        overflow !== "extend" &&
+        (type !== 1 || colorTexts.length !== 2 || positionValues[0] !== 0 || positionValues[1] !== 255 ||
+            gradientColorAlpha(colorTexts[0]) !== 255 || gradientColorAlpha(colorTexts[1]) !== 255)
+    ) {
+        return { kind: "non-solid-fill" };
+    }
     return {
         gradient: {
             type: type,
             colors: colorTexts,
             positions: positionValues,
+            overflow: overflow,
             matrix: { a: a, b: b, c: c, d: d, tx: tx, ty: ty }
         }
     };
@@ -364,12 +387,12 @@ function readGradientFill(fill) {
 /**
  * Encodes a gradient fill for the S row's fill field.
  * @param gradient Gradient read by readGradientFill.
- * @returns `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>`.
+ * @returns `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>`.
  */
 function gradientWireText(gradient) {
     var matrix = gradient.matrix;
     return "gf," + gradient.type + "," + gradient.colors.join(";") + "," + gradient.positions.join(";") + "," +
-        [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(";");
+        [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(";") + "," + gradient.overflow;
 }
 
 /**
@@ -573,6 +596,11 @@ function readRectangle(shape) {
             return { kind: gradientResult.kind };
         }
         gradient = gradientResult.gradient;
+    }
+    // A repeated or reflected gradient's finite stop expansion needs a straight contour to bound
+    // its periods.
+    if (gradient && gradient.overflow !== "extend" && curved) {
+        return { kind: "non-solid-fill" };
     }
     // The ignored fill names an existing kind, so one diagnostic field rides the path.
     var diagnostic = unsupportedFill ? "non-solid-fill" : undefined;

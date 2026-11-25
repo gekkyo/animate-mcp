@@ -368,7 +368,7 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
         ],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^S\|0\|0\|FlatGradient\|gf,1,#FF0000FF;#0000FF,0;255,0;2;-3;0;40;50\|/m);
+    assert.match(String(result), /^S\|0\|0\|FlatGradient\|gf,1,#FF0000FF;#0000FF,0;255,0;2;-3;0;40;50,extend\|/m);
     // convert reads the same rows: a malformed gradient or group transform would throw here.
     assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
 
@@ -420,6 +420,24 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
     assert.deepEqual(stageLayerNames(mirrored.result), []);
 });
 
+test("production export_lottie JSFL carries reflected overflow through a flattened symbol", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "FlatReflect",
+                frameCount: 241,
+                contents: [["shape"]],
+                gradientContent: true,
+                innerGradientOverflow: "Reflect",
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^S\|0\|0\|FlatReflect\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,reflect\|/m);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+});
+
 test("production export_lottie JSFL exports a gradient inside a symbol definition", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
@@ -434,7 +452,7 @@ test("production export_lottie JSFL exports a gradient inside a symbol definitio
     });
     assert.equal(error, undefined);
     assert.match(String(result), /^I\|0\|Grad\|Grad\|/m);
-    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20\|/m);
+    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20,extend\|/m);
     // convert reads the A section's gradient row through the same symbol scope path.
     assert.deepEqual(stageLayerNames(result), ["Grad"]);
 });
@@ -453,7 +471,7 @@ test("production export_lottie JSFL keeps gradient definition local under a tran
         ],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20\|/m);
+    assert.match(String(result), /^S\|0\|0\|Inner\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;10;20,extend\|/m);
     assert.deepEqual(stageLayerNames(result), ["Grad"]);
 });
 

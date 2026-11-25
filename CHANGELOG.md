@@ -5,6 +5,7 @@
 ### Added
 
 - `export_lottie` exports static linear and radial gradient fills as Lottie `gf` items when Animate reads sRGB interpolation, `Extend` overflow, zero focus and a positive-determinant shear-free matrix; per-stop alpha becomes opacity stops. Other gradient variants, a gradient beside a solid or unsupported interior fill and a gradient with a stroke stay `non-solid-fill`; holes and multiple gradient contours keep their topology diagnostics.
+- `export_lottie` exports static linear `Reflect` and `Repeat` fills on straight rectangles with two opaque endpoint stops, up to 256 expanded stops. `Repeat` preserves the hard color transition, but its boundary pixels can differ from Animate (see [gradient diagnostics](docs/lottie-diagnostics.md#gradient-fills)).
 - Added `export_lottie`: exports a timeline or frame range as Lottie JSON, with a custom output directory, safe conflict handling and diagnostics for skipped elements.
 - Classic translate/scale spans export as two Bézier path keys; other supported Classic and Shape spans export as per-frame hold keys (`tween-baked`). A disposable temp copy of the saved FLA is used, so the original is never converted.
 - Motion spans using only position, rotation and scale export as sampled hold keys or Bézier transform keys; spans with other animated channels are omitted (`motion-not-supported`). Mirrored (negative scale) spans are supported.

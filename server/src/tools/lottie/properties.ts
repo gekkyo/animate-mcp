@@ -18,6 +18,7 @@ import type {
     EaseSpan,
     ExportFrame,
     ExportGradient,
+    ExportGradientStop,
     ExportShape,
     GroupSpan,
     InstanceMatrix,
@@ -273,9 +274,14 @@ export function instanceTransform(matrix: InstanceMatrix, offsetX: number, offse
  * written when a stop is transparent, matching lottie-web's `g.p` color-stop count.
  * @param fill Parsed gradient.
  * @param opacity Fill opacity property (0-100); a gradient frame missing from a slot holds 0.
+ * @param extent Expanded linear span for Repeat or Reflect; absent uses Animate's fixed space.
  * @returns Lottie gradient fill item.
  */
-export function gradientPaint(fill: ExportGradient, opacity: LottieGradientPaint["o"]): LottieGradientPaint {
+export function gradientPaint(
+    fill: ExportGradient,
+    opacity: LottieGradientPaint["o"],
+    extent?: GradientExtent,
+): LottieGradientPaint {
     const hasAlpha = fill.stops.some((stop) => stop.alpha < 255);
     const values: number[] = [];
     for (const stop of fill.stops) {
@@ -288,12 +294,14 @@ export function gradientPaint(fill: ExportGradient, opacity: LottieGradientPaint
     }
     // Animate's gradient space is fixed: linear spans -819.2..819.2, radial grows to radius 819.2.
     const linear = fill.type === 1;
+    const start = extent?.start ?? (linear ? -819.2 : 0);
+    const end = extent?.end ?? 819.2;
     return {
         ty: "gf",
         o: opacity,
         r: 1,
-        s: { a: 0, k: linear ? [-819.2, 0] : [0, 0] },
-        e: { a: 0, k: [819.2, 0] },
+        s: { a: 0, k: [start, 0] },
+        e: { a: 0, k: [end, 0] },
         t: fill.type,
         g: { p: fill.stops.length, k: { a: 0, k: values } },
         nm: "Gradient Fill",
@@ -379,6 +387,100 @@ export function gradientLocalShape(shape: ExportShape, matrix: InstanceMatrix): 
         vertices: shape.vertices.map(point),
         inTangents: shape.inTangents.map(vector),
         outTangents: shape.outTangents.map(vector),
+    };
+}
+
+/** Half-width of Animate's fixed linear gradient space: local x spans -819.2..819.2. */
+const GRADIENT_HALF_SPAN = 819.2;
+/** Most stops one repeated or reflected gradient may write before the slot is diagnosed instead. */
+const MAX_EXPANDED_STOPS = 256;
+/**
+ * Absolute cap for snapping a period quotient to an integer. A genuine fraction this small is a
+ * negligible part of a period, so a large offset cannot hide a real fractional period.
+ */
+const PERIOD_QUOTIENT_SNAP = 1e-9;
+
+/**
+ * Snaps a period quotient that matrix inversion left a few machine epsilons off an integer.
+ * @param value Period quotient in gradient-local space.
+ * @returns Nearest integer when within a scaled epsilon, otherwise the unchanged value.
+ */
+function snapPeriodQuotient(value: number): number {
+    const nearest = Math.round(value);
+    const tolerance = Math.min(PERIOD_QUOTIENT_SNAP, Math.max(1, Math.abs(value)) * Number.EPSILON * 8);
+    return Math.abs(value - nearest) <= tolerance ? nearest : value;
+}
+
+/** Linear gradient span along x in gradient-local coordinates, derived from a period expansion. */
+export type GradientExtent = { start: number; end: number };
+
+/**
+ * Expands a repeated or reflected linear gradient into finite stops over the slot's local x range.
+ * Lottie has no spread mode, so whole periods of the two-stop ramp become explicit stops: a
+ * reflected period reverses the ramp, while a repeated one restarts it and duplicates both colours
+ * at each shared boundary (the hard edge).
+ * @param fill Parsed two-stop linear gradient with non-extend overflow.
+ * @param shapes Slot shapes already moved into gradient-local coordinates.
+ * @returns Expanded fill and its span, or undefined when the range is unsafe, empty or too wide.
+ */
+export function expandedGradient(
+    fill: ExportGradient,
+    shapes: readonly (ExportShape | undefined)[],
+): { fill: ExportGradient; extent: GradientExtent } | undefined {
+    if (fill.type !== 1 || fill.stops.length !== 2 || fill.overflow === "extend") {
+        return undefined;
+    }
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    for (const shape of shapes) {
+        for (const [x] of shape?.vertices ?? []) {
+            // A corrupted wire range must be diagnosed, not narrowed to the finite vertices.
+            if (!Number.isFinite(x)) {
+                return undefined;
+            }
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+        }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+        return undefined;
+    }
+    const period = GRADIENT_HALF_SPAN * 2;
+    // The base span is one period; whole periods on both sides cover the contour and keep the
+    // shared boundaries exact.
+    const first = Math.floor(snapPeriodQuotient((minX + GRADIENT_HALF_SPAN) / period));
+    const last = Math.ceil(snapPeriodQuotient((maxX + GRADIENT_HALF_SPAN) / period));
+    // An unsafe target would make the loop below unbounded; the wire parser bounds stop positions
+    // and colours but not vertex magnitude.
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) {
+        return undefined;
+    }
+    const periods = last - first;
+    // A repeated period duplicates both boundary stops, so its cap is checked against that count
+    // before any allocation.
+    const stopCount = fill.overflow === "repeat" ? periods * 2 : periods + 1;
+    if (periods < 1 || stopCount > MAX_EXPANDED_STOPS) {
+        return undefined;
+    }
+    const stops: ExportGradientStop[] = [];
+    if (fill.overflow === "repeat") {
+        for (let periodIndex = first; periodIndex < last; periodIndex++) {
+            const offset = periodIndex - first;
+            stops.push({ ...fill.stops[0], position: (offset / periods) * 255 });
+            stops.push({ ...fill.stops[1], position: ((offset + 1) / periods) * 255 });
+        }
+    } else {
+        for (let periodIndex = first; periodIndex <= last; periodIndex++) {
+            const source = fill.stops[Math.abs(periodIndex % 2)];
+            stops.push({ ...source, position: ((periodIndex - first) / periods) * 255 });
+        }
+    }
+    return {
+        fill: { ...fill, stops },
+        extent: {
+            start: -GRADIENT_HALF_SPAN + first * period,
+            end: -GRADIENT_HALF_SPAN + last * period,
+        },
     };
 }
 
