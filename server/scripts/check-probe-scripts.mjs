@@ -2,7 +2,7 @@
 // The probes live outside the repository lint include, so a typo such as an undefined `p99` only
 // fails at the end of a live run. With no path, the newest probe.mjs is checked (the one written for
 // the next run); pass a run directory to check every probe below it.
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ESLint } from "eslint";
@@ -106,6 +106,23 @@ export async function lintProbeScripts(files, cwd = REPOSITORY) {
     return { files: files.length, errors };
 }
 
+/**
+ * Finds JSFL template literals (those calling `fl.`) that use `JSON.`; the JSFL runtime has no JSON.
+ * @param source Probe script text.
+ * @returns One-based line numbers of offending literals.
+ */
+export function findJsflJson(source) {
+    const lines = [];
+    for (const match of source.matchAll(/`[^`]*`/g)) {
+        // `${JSON.stringify(...)}` runs on the host and only injects text into the script.
+        const script = match[0].replace(/\$\{[^}]*\}/g, "");
+        if (/\bfl\./.test(script) && /\bJSON\./.test(script)) {
+            lines.push(source.slice(0, match.index).split("\n").length);
+        }
+    }
+    return lines;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const targets = process.argv.slice(2);
     const files = await findProbeScripts(targets.length ? targets : [], REPOSITORY);
@@ -113,6 +130,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log("Probe scripts: no probe.mjs found.");
     } else {
         const result = await lintProbeScripts(files);
+        for (const file of files) {
+            for (const line of findJsflJson(await readFile(file, "utf8"))) {
+                result.errors.push({
+                    file: relative(REPOSITORY, file),
+                    line,
+                    ruleId: "jsfl-json",
+                    message: "JSFL has no JSON; join values with a delimiter such as ~",
+                });
+            }
+        }
         for (const error of result.errors) {
             console.log(`${error.file}:${error.line} ${error.ruleId}: ${error.message}`);
         }

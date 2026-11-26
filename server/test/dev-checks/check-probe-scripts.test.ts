@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findProbeScripts, lintProbeScripts } from "../../scripts/check-probe-scripts.mjs";
+import { findJsflJson, findProbeScripts, lintProbeScripts } from "../../scripts/check-probe-scripts.mjs";
 
 test("probe script check reports an undefined identifier", async () => {
     const directory = await mkdtemp(join(tmpdir(), "probe-scripts-"));
@@ -33,4 +33,11 @@ test("probe script check accepts a clean probe and ignores other files", async (
     } finally {
         await rm(directory, { recursive: true, force: true });
     }
+});
+
+test("probe script check flags JSON inside a JSFL literal but not host-side JSON", () => {
+    const source = "const a = JSON.parse(x);\nrun(`fl.getDocumentDOM(); JSON.stringify(y)`);\n";
+    assert.deepEqual(findJsflJson(source), [2]);
+    assert.deepEqual(findJsflJson("run(`fl.getDocumentDOM()`); JSON.parse(x);"), []);
+    assert.deepEqual(findJsflJson("run(`fl.x(${JSON.stringify(y)})`);"), []);
 });
