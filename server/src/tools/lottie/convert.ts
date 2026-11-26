@@ -16,6 +16,7 @@ import {
     type GradientExtent,
     gradientLocalShape,
     gradientPaint,
+    gradientSliceGroups,
     gradientTransform,
     groupedTransform,
     holdKeys,
@@ -164,6 +165,74 @@ type ScopeInput = {
 type LottieDocument = { frameRate: number; width: number; height: number; symbols: Map<string, ExportSymbol> };
 
 /**
+ * Compares two parent-scope contours exactly, including vertex order, closedness and tangents.
+ * @param left First contour.
+ * @param right Second contour.
+ * @returns True when every coordinate and flag is exactly equal.
+ */
+function sameParentContour(left: ExportShape, right: ExportShape): boolean {
+    if (left.closed !== right.closed || left.vertices.length !== right.vertices.length) {
+        return false;
+    }
+    for (let index = 0; index < left.vertices.length; index += 1) {
+        const leftVertex = left.vertices[index];
+        const rightVertex = right.vertices[index];
+        const leftIn = left.inTangents[index];
+        const rightIn = right.inTangents[index];
+        const leftOut = left.outTangents[index];
+        const rightOut = right.outTangents[index];
+        if (
+            !leftVertex ||
+            !rightVertex ||
+            !leftIn ||
+            !rightIn ||
+            !leftOut ||
+            !rightOut ||
+            leftVertex[0] !== rightVertex[0] ||
+            leftVertex[1] !== rightVertex[1] ||
+            leftIn[0] !== rightIn[0] ||
+            leftIn[1] !== rightIn[1] ||
+            leftOut[0] !== rightOut[0] ||
+            leftOut[1] !== rightOut[1]
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Checks that one gradient-local shape's vertices and tangents are all finite.
+ * @param shape Gradient-local shape.
+ * @returns True when every coordinate is finite.
+ */
+function finiteLocalShape(shape: ExportShape): boolean {
+    /**
+     * Checks one coordinate pair.
+     * @param point Coordinate pair.
+     * @returns True when both values are finite.
+     */
+    const finite = (point: [number, number]) => {
+        const [x, y] = point;
+        return Number.isFinite(x) && Number.isFinite(y);
+    };
+    return shape.vertices.every(finite) && shape.inTangents.every(finite) && shape.outTangents.every(finite);
+}
+
+/**
+ * Checks that every defined frame carries exactly the same parent-scope contour.
+ * @param frames Parent-scope shapes in frame order.
+ * @returns True when at least one frame exists and all defined frames match it exactly.
+ */
+function sameStaticContour(frames: readonly (ExportShape | undefined)[]): boolean {
+    const first = frames.find((frame) => frame !== undefined);
+    if (!first) {
+        return false;
+    }
+    return frames.every((frame) => frame === undefined || sameParentContour(first, frame));
+}
+
+/**
  * Converts one wire scope into sibling-ordered Lottie layers.
  * @param scope Wire rows of the scope.
  * @param document Document metadata and symbol definitions.
@@ -212,6 +281,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
         const gradientFrame = shapeFrames.find((frame) => frame?.gradient !== undefined);
         let gradient = gradientFrame?.gradient;
         let gradientExtent: GradientExtent | undefined;
+        let sliceReflect = false;
         if (gradient) {
             const signature = JSON.stringify(gradient);
             const consistent = shapeFrames.every(
@@ -223,6 +293,13 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 rejectGradientSlot();
                 continue;
             }
+            const staticSlice = gradient.overflow === "reflect" && gradient.stops.length === 3;
+            // A slice freezes one contour for every frame. Compare the parent contours exactly so a
+            // sub-pixel movement cannot be mistaken for a static rectangle by a numeric tolerance.
+            if (staticSlice && !sameStaticContour(shapeFrames)) {
+                rejectGradientSlot();
+                continue;
+            }
             // The contour and its gradient matrix are read in the parent scope's coordinates; the
             // fixed Lottie gradient space needs the path moved back through that matrix.
             for (let index = 0; index < shapeFrames.length; index++) {
@@ -231,7 +308,17 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     shapeFrames[index] = gradientLocalShape(frame, gradient.matrix);
                 }
             }
-            if (gradient.overflow !== "extend") {
+            // A finite matrix can still invert to a non-finite local coordinate (for example a
+            // 3e-162 y scale with a -1e147 translation). Diagnose every gradient path instead of
+            // writing null JSON vertices.
+            if (!shapeFrames.every((frame) => frame === undefined || finiteLocalShape(frame))) {
+                rejectGradientSlot();
+                continue;
+            }
+            if (staticSlice) {
+                // A three-stop reflection is split into native three-stop period slices below.
+                sliceReflect = true;
+            } else if (gradient.overflow !== "extend") {
                 // Lottie has no spread mode: the whole repeated or mirrored run becomes explicit
                 // stops, or the slot is diagnosed like any other gradient Lottie cannot express.
                 const expanded = expandedGradient(gradient, shapeFrames);
@@ -372,6 +459,14 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 ],
                 [0],
             );
+            const sliceGroups =
+                sliceReflect && gradient
+                    ? gradientSliceGroups(gradient, firstSupported, { a: 1, k: opacityKeys })
+                    : undefined;
+            if (sliceReflect && !sliceGroups) {
+                rejectGradientSlot();
+                continue;
+            }
             const shapeItems: LottieItem[] = [
                 {
                     ty: "sh" as const,
@@ -468,6 +563,12 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     bm: 0,
                 },
             });
+            if (sliceGroups) {
+                const layer = emitted[emitted.length - 1]?.layer;
+                if (layer) {
+                    layer.shapes = sliceGroups;
+                }
+            }
         }
     }
     for (const instance of scope.instances) {
@@ -621,25 +722,55 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
         return;
     }
     /**
+     * Adds one viewport offset, refusing a sum that JSON would serialize as null.
+     * @param value Coordinate in the asset.
+     * @param offset Viewport offset.
+     * @returns Shifted coordinate.
+     */
+    const addOffset = (value: number, offset: number) => {
+        const shifted = value + offset;
+        if (!Number.isFinite(shifted)) {
+            throw new Error("Animate returned a non-finite precomp viewport shift.");
+        }
+        return shifted;
+    };
+    /**
      * Shifts a position value in place, including every animation key.
      * @param value Layer position property.
      */
     const shift = (value: LottieValue<number[]>) => {
         if (typeof value.k[0] === "number") {
             const point = value.k as number[];
-            value.k = [point[0] + offsetX, point[1] + offsetY, point[2] ?? 0];
+            value.k = [addOffset(point[0], offsetX), addOffset(point[1], offsetY), point[2] ?? 0];
             return;
         }
         for (const key of value.k as LottieKey<number[]>[]) {
-            key.s = [key.s[0] + offsetX, key.s[1] + offsetY, key.s[2] ?? 0];
+            key.s = [addOffset(key.s[0], offsetX), addOffset(key.s[1], offsetY), key.s[2] ?? 0];
             if (key.e) {
-                key.e = [key.e[0] + offsetX, key.e[1] + offsetY, key.e[2] ?? 0];
+                key.e = [addOffset(key.e[0], offsetX), addOffset(key.e[1], offsetY), key.e[2] ?? 0];
             }
         }
     };
     for (const layer of layers) {
         if (layer.ty === 4) {
             const shapes = layer.shapes ?? [];
+            // A multi-period slice layer already holds one group per period, so it needs no wrapper;
+            // shift each inner gradient origin instead. A single-period slice takes the layer position.
+            if (shapes.length > 1 && shapes.every((item) => item.ty === "gr")) {
+                for (const group of shapes) {
+                    if (group.ty !== "gr") {
+                        continue;
+                    }
+                    const inner = group.it.find(
+                        (item): item is LottieStaticTransform => item.ty === "tr" && item.p.a === 0,
+                    );
+                    if (inner) {
+                        const position = inner.p.k as number[];
+                        inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
+                    }
+                }
+                continue;
+            }
             // lottie-web ignores a layer position on a shape layer without a group, so an
             // ungrouped shape layer takes the shift on a wrapping group's transform instead.
             if (!(shapes.length === 1 && shapes[0].ty === "gr")) {
@@ -659,7 +790,7 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
                     // A gradient group's position is its gradient origin, so shift it instead of
                     // replacing it; the identity transform of a solid shape starts at [0, 0].
                     const position = transform.p.k as number[];
-                    transform.p.k = [position[0] + offsetX, position[1] + offsetY];
+                    transform.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
                 }
                 layer.shapes = [group];
                 continue;
@@ -743,6 +874,30 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 }
 
 /**
+ * Refuses an animation containing a non-finite number, which JSON would serialize as null.
+ * @param value Lottie animation value to inspect.
+ */
+function assertFiniteLottie(value: unknown): void {
+    if (typeof value === "number") {
+        if (!Number.isFinite(value)) {
+            throw new Error("Animate returned a non-finite Lottie value.");
+        }
+        return;
+    }
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            assertFiniteLottie(item);
+        }
+        return;
+    }
+    if (value !== null && typeof value === "object") {
+        for (const item of Object.values(value)) {
+            assertFiniteLottie(item);
+        }
+    }
+}
+
+/**
  * Converts a JSFL extraction payload into Lottie animation data and diagnostics.
  * @param raw Delimited extraction string.
  * @param allowUnsaved Whether an unsaved document may be converted.
@@ -751,6 +906,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
 export function convert(raw: string, allowUnsaved = false) {
     const extraction = parseExtraction(raw, allowUnsaved);
     const animation = convertExtraction(extraction);
+    assertFiniteLottie(animation);
     // Symbol diagnostics use their own timeline's 1-based frames and stay visible in the same list.
     const diagnostics = [
         ...new Map(

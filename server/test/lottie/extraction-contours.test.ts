@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { convert } from "../../src/tools/lottie/convert.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, stageLayerNames } from "./payload.js";
 
@@ -152,6 +153,94 @@ test("production export_lottie exports a static reflected linear gradient", asyn
     }
 });
 
+test("production export_lottie exports a static reflected gradient with an intermediate opaque stop", async () => {
+    const gradient = await runExportLottieJsfl({
+        gradientFill: true,
+        shapePoints: [
+            [11, 20],
+            [69, 20],
+            [69, 80],
+            [11, 80],
+        ],
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+            matrix: { a: 0.01220703125, b: 0, c: 0, d: 1, tx: 40, ty: 0 },
+        },
+    });
+    assert.equal(gradient.error, undefined);
+    assert.deepEqual(stageLayerNames(gradient.result), ["Rectangle"]);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-reflect-stops-"));
+    try {
+        const outputDir = join(root, "out");
+        const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(gradient.result));
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const groups = animation.layers[0].shapes.filter((item: { ty: string }) => item.ty === "gr");
+        assert.equal(groups.length, 3);
+        const expected = [
+            { start: -2457.6000000000004, end: -819.2, middle: 127 / 255, slice: [-2375.68, -819.2] },
+            { start: -819.2, end: 819.2, middle: 128 / 255, slice: [-819.2, 819.2] },
+            { start: 819.2, end: 2457.6000000000004, middle: 127 / 255, slice: [819.2, 2375.68] },
+        ];
+        for (const [index, group] of groups.entries()) {
+            const [path, paint, transform] = group.it;
+            assert.equal(paint.t, 1);
+            assert.equal(paint.g.p, 3);
+            assert.ok(Math.abs(paint.s.k[0] - expected[index].start) < 1e-9);
+            assert.ok(Math.abs(paint.e.k[0] - expected[index].end) < 1e-9);
+            const values: number[] = paint.g.k.k;
+            assert.ok(Math.abs(values[4] - expected[index].middle) < 1e-12);
+            assert.deepEqual(transform.p.k, [40, 0]);
+            assert.deepEqual(transform.s.k, [1.220703125, 100]);
+            const xs = path.ks.k.v.map(([x]: [number, number]) => x);
+            assert.ok(Math.abs(Math.min(...xs) - expected[index].slice[0]) < 1e-9);
+            assert.ok(Math.abs(Math.max(...xs) - expected[index].slice[1]) < 1e-9);
+        }
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test("production export_lottie slices a rotated three-stop reflected gradient", async () => {
+    const angle = Math.PI / 6;
+    const scale = 0.01220703125;
+    const gradient = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+            matrix: {
+                a: scale * Math.cos(angle),
+                b: scale * Math.sin(angle),
+                c: -scale * Math.sin(angle),
+                d: scale * Math.cos(angle),
+                tx: 40,
+                ty: 0,
+            },
+        },
+    });
+    assert.equal(gradient.error, undefined);
+    assert.match(String(gradient.result), /^S\|0\|0\|Shapes\|gf,1,/m);
+    assert.equal(stageLayerNames(gradient.result).length, 1);
+
+    const root = await mkdtemp(join(tmpdir(), "lottie-reflect-rotated-"));
+    try {
+        const outputDir = join(root, "out");
+        const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(gradient.result));
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.ok(animation.layers[0].shapes.some(({ ty }: { ty: string }) => ty === "gr"));
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
 test("production export_lottie exports a static repeated linear gradient with hard edges", async () => {
     const gradient = await runExportLottieJsfl({
         gradientFill: true,
@@ -223,6 +312,34 @@ test("production export_lottie JSFL diagnoses gradient variants Lottie cannot ex
         { name: "repeated partial start", overrides: { overflow: "Repeat", posArray: [5, 255] } },
         { name: "reflected partial stops", overrides: { overflow: "Reflect", posArray: [0, 200] } },
         {
+            name: "reflected three-stop alpha",
+            overrides: {
+                overflow: "Reflect",
+                colorArray: ["#FF0000", "#00FF007F", "#0000FF"],
+                posArray: [0, 128, 255],
+            },
+        },
+        {
+            name: "reflected three-stop intermediate at the start",
+            overrides: { overflow: "Reflect", colorArray: ["#FF0000", "#00FF00", "#0000FF"], posArray: [0, 0, 255] },
+        },
+        {
+            name: "reflected three-stop intermediate at the end",
+            overrides: {
+                overflow: "Reflect",
+                colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+                posArray: [0, 255, 255],
+            },
+        },
+        {
+            name: "reflected four stops",
+            overrides: {
+                overflow: "Reflect",
+                colorArray: ["#FF0000", "#00FF00", "#0000FF", "#FFFFFF"],
+                posArray: [0, 85, 170, 255],
+            },
+        },
+        {
             name: "repeated three stops",
             overrides: { overflow: "Repeat", colorArray: ["#FF0000", "#00FF00", "#0000FF"], posArray: [0, 255, 255] },
         },
@@ -293,6 +410,170 @@ test("production export_lottie JSFL diagnoses gradient variants Lottie cannot ex
     });
     assert.equal(maxStops.error, undefined);
     assert.deepEqual(stageLayerNames(maxStops.result), ["Rectangle"]);
+});
+
+test("production export_lottie JSFL slices a rotated three-stop Reflect rectangle", async () => {
+    const scale = 0.06103515625;
+    const angle = Math.PI / 6;
+    const matrix = {
+        a: scale * Math.cos(angle),
+        b: scale * Math.sin(angle),
+        c: -scale * Math.sin(angle),
+        d: scale * Math.cos(angle),
+        tx: 120,
+        ty: 70,
+    };
+    const rotatedMatrix = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+            matrix,
+        },
+    });
+    assert.equal(rotatedMatrix.error, undefined);
+    assert.doesNotMatch(String(rotatedMatrix.result), /^D\|0\|Shapes\|non-solid-fill\|$/m);
+    assert.equal(stageLayerNames(rotatedMatrix.result).length, 1);
+});
+
+test("production export_lottie JSFL diagnoses a non-finite clipped polygon", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+            matrix: { a: 1, b: 1e-144, c: -3e-306, d: 3e-162, tx: -1000, ty: 0 },
+        },
+        shapePoints: [
+            [0, -3e146],
+            [100, -3e146],
+            [100, 3e146],
+            [0, 3e146],
+        ],
+        parentFrameCount: 1,
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^S\|0\|0\|Shapes\|gf,1,/m);
+    assert.deepEqual(stageLayerNames(result), []);
+    assert.deepEqual(convert(String(result)).diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
+});
+
+test("production export_lottie JSFL diagnoses a non-finite gradient-local inverse", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 3e-162, tx: 0, ty: -1e147 };
+    const shapePoints: [number, number][] = [
+        [0, 0],
+        [100, 0],
+        [100, 100],
+        [0, 100],
+    ];
+    for (const overflow of ["Extend", "Reflect", "Repeat"]) {
+        const { result, error } = await runExportLottieJsfl({
+            gradientFill: true,
+            gradientFillOverrides: {
+                overflow,
+                colorArray: ["#FF0000", "#0000FF"],
+                posArray: [0, 255],
+                matrix,
+            },
+            shapePoints,
+            parentFrameCount: 1,
+        });
+        assert.equal(error, undefined, overflow);
+        assert.match(String(result), /^S\|0\|0\|Shapes\|gf,1,/m, overflow);
+        assert.deepEqual(stageLayerNames(result), [], overflow);
+        assert.deepEqual(
+            convert(String(result)).diagnostics,
+            [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }],
+            overflow,
+        );
+    }
+});
+
+test("production export_lottie JSFL keeps a 1e-6 gradient scale that passes its relative check", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+            matrix: { a: 1e-6, b: 0, c: 0, d: 1e-6, tx: 0, ty: 0 },
+        },
+        shapePoints: [
+            [-0.00005, 0],
+            [0.00005, 0],
+            [0.00005, 0.0001],
+            [-0.00005, 0.0001],
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /^S\|0\|0\|Shapes\|gf,1,/m);
+    assert.equal(stageLayerNames(result).length, 1);
+});
+
+test("production export_lottie JSFL rejects a self-intersecting three-stop Reflect contour", async () => {
+    const bowtie: [number, number][] = [
+        [10, 10],
+        [70, 70],
+        [70, 10],
+        [10, 70],
+    ];
+    const { result, error } = await runExportLottieJsfl({
+        gradientFill: true,
+        gradientFillOverrides: {
+            overflow: "Reflect",
+            colorArray: ["#FF0000", "#00FF00", "#0000FF"],
+            posArray: [0, 128, 255],
+        },
+        shapePoints: bowtie,
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(stageLayerNames(result), []);
+    assert.deepEqual(convert(String(result)).diagnostics, [
+        { frame: 1, layer: "Shapes", kind: "non-solid-fill" },
+        { frame: 2, layer: "Shapes", kind: "non-solid-fill" },
+    ]);
+});
+
+test("production export_lottie JSFL slices a three-stop Reflect symbol definition", async () => {
+    const scale = 0.06103515625;
+    const angle = Math.PI / 6;
+    const matrix = {
+        a: scale * Math.cos(angle),
+        b: scale * Math.sin(angle),
+        c: -scale * Math.sin(angle),
+        d: scale * Math.cos(angle),
+        tx: 120,
+        ty: 70,
+    };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Sym",
+                contents: [["shape"]],
+                gradientContent: true,
+                innerGradientOverflow: "Reflect",
+                innerGradientColorArray: ["#FF0000", "#00FF00", "#0000FF"],
+                innerGradientPosArray: [0, 128, 255],
+                innerGradientMatrix: matrix,
+                matrix: { a: 2, b: 0, c: 0, d: 2, tx: 50, ty: 100 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const root = await mkdtemp(join(tmpdir(), "lottie-reflect-symbol-"));
+    try {
+        const outputDir = join(root, "out");
+        const called = await callExportLottie("/tmp/movie.fla", { outputDir }, String(result));
+        assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        assert.equal(animation.assets.length, 1);
+        const groups = animation.assets[0].layers[0].shapes.filter(({ ty }: { ty: string }) => ty === "gr");
+        assert.ok(groups.length > 0);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
 });
 
 test("production export_lottie JSFL diagnoses multiple gradients and a gradient with solid stroke", async () => {

@@ -315,8 +315,22 @@ function gradientColorAlpha(colorText) {
  * Reads the static part of a gradient fill that Lottie can express directly.
  * Only a shear-free matrix, sRGB interpolation, zero focus and `Extend` or linear `Repeat`/`Reflect`
  * overflow are supported; everything else keeps the existing `non-solid-fill` diagnostic instead
- * of a wrong color ramp. A repeated or reflected gradient is only taken from a straight rectangle
- * with two opaque stops at 0 and 255, the scope whose finite stop expansion is verified.
+ * of a wrong color ramp. A repeated or reflected gradient is only taken from a straight rectangle:
+ * `Repeat` needs two opaque stops at 0 and 255, and `Reflect` the same or three opaque stops at 0,
+ * an intermediate position and 255. The two-stop scope matches the real-Animate exporter probes;
+ * the axis-aligned isotropic three-period `Reflect` clip output also has a real-Animate exporter
+ * probe (`verification-runs/reflect-clip-3stop-live-20261126T020456Z/`, 19/19 checks), and a
+ * 30-degree rotated and an axis-aligned non-uniform gradient pass the same rectangular criterion
+ * (`verification-runs/reflect-clip-3stop-live-edges-20261126T035541Z-final4/`); a rotated/scaled
+ * nested symbol differs only at its 1px anti-aliased boundary, which a solid nested control
+ * reproduces, so that residual is on the Animate raster side rather than this clip. A tiny
+ * non-zero rotation (measured 0.4871 degrees) also passed a direct-shape real-Animate SVG check.
+ * A 180-degree rotation, a 0.085965-degree rotation and a three-frame position animation also
+ * passed direct-shape checks; a nested 0.500061-degree instance authored by assigning
+ * `instance.matrix` directly passes the case region and exceeds the full-stage criterion only on
+ * its 1px anti-aliased boundary.
+ * unverified: angles smaller than 0.0859651 degrees, other motions and ranges, other players,
+ * and Canvas documents.
  * @param fill Animate contour fill.
  * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
  */
@@ -366,12 +380,21 @@ function readGradientFill(fill) {
         colorTexts.push(colorText);
         positionValues.push(position);
     }
-    if (
-        overflow !== "extend" &&
-        (type !== 1 || colorTexts.length !== 2 || positionValues[0] !== 0 || positionValues[1] !== 255 ||
-            gradientColorAlpha(colorTexts[0]) !== 255 || gradientColorAlpha(colorTexts[1]) !== 255)
-    ) {
-        return { kind: "non-solid-fill" };
+    if (overflow !== "extend") {
+        var scopeStops = colorTexts.length;
+        var supportedStopCount = overflow === "repeat" ? scopeStops === 2 : (scopeStops === 2 || scopeStops === 3);
+        if (
+            type !== 1 || !supportedStopCount ||
+            positionValues[0] !== 0 || positionValues[scopeStops - 1] !== 255 ||
+            (scopeStops === 3 && !(positionValues[1] > 0 && positionValues[1] < 255))
+        ) {
+            return { kind: "non-solid-fill" };
+        }
+        for (var alphaIndex = 0; alphaIndex < scopeStops; alphaIndex++) {
+            if (gradientColorAlpha(colorTexts[alphaIndex]) !== 255) {
+                return { kind: "non-solid-fill" };
+            }
+        }
     }
     return {
         gradient: {

@@ -6,6 +6,8 @@
 import {
     type LottieAnimatedTransform,
     type LottieGradientPaint,
+    type LottieGroup,
+    type LottieItem,
     type LottieKey,
     type LottieOpacity,
     type LottiePath,
@@ -327,7 +329,11 @@ export function gradientTransform(matrix: InstanceMatrix): LottieStaticTransform
         !(scaleY > 0) ||
         !Number.isFinite(determinant) ||
         determinant <= 1e-9 * scaleX * scaleY ||
-        Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 1e-3 * scaleX * scaleY
+        Math.abs(matrix.a * matrix.c + matrix.b * matrix.d) > 1e-3 * scaleX * scaleY ||
+        !Number.isFinite(matrix.tx) ||
+        !Number.isFinite(matrix.ty) ||
+        !Number.isFinite(scaleX * 100) ||
+        !Number.isFinite(scaleY * 100)
     ) {
         throw new Error("Animate returned a mirrored, sheared or degenerate Lottie gradient matrix.");
     }
@@ -353,7 +359,16 @@ export function gradientTransform(matrix: InstanceMatrix): LottieStaticTransform
  */
 export function gradientLocalShape(shape: ExportShape, matrix: InstanceMatrix): ExportShape {
     const determinant = matrix.a * matrix.d - matrix.b * matrix.c;
-    if (!Number.isFinite(determinant) || Math.abs(determinant) <= 1e-12) {
+    const scaleX = Math.hypot(matrix.a, matrix.b);
+    const scaleY = Math.hypot(matrix.c, matrix.d);
+    // Match the JSFL and gradientTransform relative bound; an absolute 1e-12 rejected the
+    // JSFL-valid a=d=1e-6 case before this inverse could be formed.
+    if (
+        !Number.isFinite(determinant) ||
+        !(scaleX > 0) ||
+        !(scaleY > 0) ||
+        Math.abs(determinant) <= 1e-9 * scaleX * scaleY
+    ) {
         throw new Error("Animate returned a degenerate Lottie gradient matrix.");
     }
     const inverse = {
@@ -414,12 +429,150 @@ function snapPeriodQuotient(value: number): number {
 /** Linear gradient span along x in gradient-local coordinates, derived from a period expansion. */
 export type GradientExtent = { start: number; end: number };
 
+/** A point in gradient-local coordinates. */
+type LocalPoint = [number, number];
+
+/**
+ * Clips one convex polygon to the vertical band [left, right] with Sutherland-Hodgman.
+ * @param vertices Convex polygon vertices in order.
+ * @param left Left band edge in gradient-local x.
+ * @param right Right band edge in gradient-local x.
+ * @returns Clipped convex polygon in the original winding, or an empty list.
+ */
+function clipBand(vertices: readonly LocalPoint[], left: number, right: number): LocalPoint[] {
+    /**
+     * Removes exact consecutive duplicates and a duplicated closing point.
+     * @param polygon Clipped polygon in order.
+     * @returns Deduplicated polygon preserving order.
+     */
+    const dedupe = (polygon: LocalPoint[]): LocalPoint[] => {
+        const output: LocalPoint[] = [];
+        for (const point of polygon) {
+            const last = output.at(-1);
+            if (!last || last[0] !== point[0] || last[1] !== point[1]) {
+                output.push(point);
+            }
+        }
+        const first = output[0];
+        const last = output.at(-1);
+        if (first && last && output.length > 1 && first[0] === last[0] && first[1] === last[1]) {
+            output.pop();
+        }
+        return output;
+    };
+    /**
+     * Clips one convex polygon to a single vertical half-plane.
+     * @param polygon Polygon vertices in order.
+     * @param boundary Boundary x in gradient-local coordinates.
+     * @param keepGreater True to keep x >= boundary, false to keep x <= boundary.
+     * @returns Clipped polygon in order.
+     */
+    const clipHalf = (polygon: LocalPoint[], boundary: number, keepGreater: boolean): LocalPoint[] => {
+        const output: LocalPoint[] = [];
+        for (let index = 0; index < polygon.length; index += 1) {
+            const current = polygon[index];
+            const next = polygon[(index + 1) % polygon.length];
+            if (!current || !next) {
+                continue;
+            }
+            const currentInside = keepGreater ? current[0] >= boundary : current[0] <= boundary;
+            const nextInside = keepGreater ? next[0] >= boundary : next[0] <= boundary;
+            if (currentInside) {
+                output.push(current);
+            }
+            if (currentInside !== nextInside) {
+                const dx = next[0] - current[0];
+                // One endpoint is inside and one is outside, so their x values cannot be equal.
+                const t = (boundary - current[0]) / dx;
+                output.push([boundary, current[1] + t * (next[1] - current[1])]);
+            }
+        }
+        return output;
+    };
+    return dedupe(clipHalf(clipHalf([...vertices], left, true), right, false));
+}
+
+/**
+ * Reads a straight, convex, ordered four-vertex contour in gradient-local coordinates.
+ * @param shape Shape already moved into gradient-local coordinates.
+ * @returns The convex vertices, or undefined for curves, open contours, concavity or self-intersection.
+ */
+function convexQuad(shape: ExportShape): LocalPoint[] | undefined {
+    if (!shape.closed || shape.vertices.length !== 4) {
+        return undefined;
+    }
+    if (shape.inTangents.some(([x, y]) => x !== 0 || y !== 0)) {
+        return undefined;
+    }
+    if (shape.outTangents.some(([x, y]) => x !== 0 || y !== 0)) {
+        return undefined;
+    }
+    const vertices = shape.vertices;
+    for (const [x, y] of vertices) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            return undefined;
+        }
+    }
+    let sign = 0;
+    for (let index = 0; index < vertices.length; index += 1) {
+        const first = vertices[index];
+        const second = vertices[(index + 1) % vertices.length];
+        const third = vertices[(index + 2) % vertices.length];
+        if (!first || !second || !third) {
+            return undefined;
+        }
+        const cross = (second[0] - first[0]) * (third[1] - second[1]) - (second[1] - first[1]) * (third[0] - second[0]);
+        // Exact signs: a collinear corner is not a rectangle corner, and a sign change is a
+        // concave or self-intersecting order.
+        if (cross === 0) {
+            return undefined;
+        }
+        const current = cross > 0 ? 1 : -1;
+        if (sign === 0) {
+            sign = current;
+        } else if (sign !== current) {
+            return undefined;
+        }
+    }
+    return vertices;
+}
+
+/**
+ * Checks that a gradient carries the opaque stop scope the exporter can express.
+ * @param fill Parsed gradient.
+ * @returns True for a 2 or 3 stop opaque Repeat/Reflect fill.
+ */
+function supportedReflectStops(fill: ExportGradient): boolean {
+    if (fill.type !== 1 || fill.overflow === "extend") {
+        return false;
+    }
+    const count = fill.stops.length;
+    if (count < 2 || count > 3) {
+        return false;
+    }
+    if (fill.overflow === "repeat" && count !== 2) {
+        return false;
+    }
+    const first = fill.stops[0];
+    const last = fill.stops[count - 1];
+    if (!first || !last || first.position !== 0 || last.position !== 255) {
+        return false;
+    }
+    if (count === 3) {
+        const middle = fill.stops[1];
+        if (!middle || !(middle.position > 0 && middle.position < 255)) {
+            return false;
+        }
+    }
+    return fill.stops.every((stop) => stop.alpha === 255);
+}
+
 /**
  * Expands a repeated or reflected linear gradient into finite stops over the slot's local x range.
- * Lottie has no spread mode, so whole periods of the two-stop ramp become explicit stops: a
- * reflected period reverses the ramp, while a repeated one restarts it and duplicates both colours
- * at each shared boundary (the hard edge).
- * @param fill Parsed two-stop linear gradient with non-extend overflow.
+ * Lottie has no spread mode, so whole periods of the ramp become explicit stops: a reflected
+ * period reverses the ramp, while a repeated one restarts it and duplicates both colours at each
+ * shared boundary (the hard edge).
+ * @param fill Parsed two-stop linear gradient with non-extend overflow and opaque endpoints.
  * @param shapes Slot shapes already moved into gradient-local coordinates.
  * @returns Expanded fill and its span, or undefined when the range is unsafe, empty or too wide.
  */
@@ -427,7 +580,8 @@ export function expandedGradient(
     fill: ExportGradient,
     shapes: readonly (ExportShape | undefined)[],
 ): { fill: ExportGradient; extent: GradientExtent } | undefined {
-    if (fill.type !== 1 || fill.stops.length !== 2 || fill.overflow === "extend") {
+    // The three-stop Reflect form is sliced by gradientSliceGroups; only the two-stop form expands.
+    if (fill.stops.length !== 2 || !supportedReflectStops(fill)) {
         return undefined;
     }
     let minX = Number.POSITIVE_INFINITY;
@@ -456,9 +610,10 @@ export function expandedGradient(
         return undefined;
     }
     const periods = last - first;
-    // A repeated period duplicates both boundary stops, so its cap is checked against that count
-    // before any allocation.
-    const stopCount = fill.overflow === "repeat" ? periods * 2 : periods + 1;
+    // A repeated period duplicates both boundary stops; a reflected period shares one boundary and
+    // carries its intermediate stops, so the cap is checked against that count before allocation.
+    const outerStop = fill.stops.length - 1;
+    const stopCount = fill.overflow === "repeat" ? periods * 2 : periods * outerStop + 1;
     if (periods < 1 || stopCount > MAX_EXPANDED_STOPS) {
         return undefined;
     }
@@ -470,9 +625,24 @@ export function expandedGradient(
             stops.push({ ...fill.stops[1], position: ((offset + 1) / periods) * 255 });
         }
     } else {
-        for (let periodIndex = first; periodIndex <= last; periodIndex++) {
-            const source = fill.stops[Math.abs(periodIndex % 2)];
-            stops.push({ ...source, position: ((periodIndex - first) / periods) * 255 });
+        /**
+         * Returns the outer stop a reflection boundary lands on.
+         * @param boundary Absolute period boundary index.
+         * @returns First stop on an even boundary, last stop on an odd one.
+         */
+        const boundaryStop = (boundary: number) => fill.stops[Math.abs(boundary % 2) === 0 ? 0 : outerStop];
+        stops.push({ ...boundaryStop(first), position: 0 });
+        for (let periodIndex = first; periodIndex < last; periodIndex++) {
+            const reversed = Math.abs(periodIndex % 2) === 1;
+            const offset = periodIndex - first;
+            // A reflected period walks its intermediate stops backwards between the shared
+            // boundaries, which themselves alternate between the two outer colours.
+            for (let step = 1; step < outerStop; step++) {
+                const source = fill.stops[reversed ? outerStop - step : step];
+                const fraction = reversed ? 1 - source.position / 255 : source.position / 255;
+                stops.push({ ...source, position: ((offset + fraction) / periods) * 255 });
+            }
+            stops.push({ ...boundaryStop(periodIndex + 1), position: ((offset + 1) / periods) * 255 });
         }
     }
     return {
@@ -482,6 +652,157 @@ export function expandedGradient(
             end: -GRADIENT_HALF_SPAN + last * period,
         },
     };
+}
+
+/**
+ * Returns one period boundary in gradient-local x.
+ * @param index Period index.
+ * @returns Boundary x.
+ */
+function periodBoundary(index: number): number {
+    return -GRADIENT_HALF_SPAN + index * (GRADIENT_HALF_SPAN * 2);
+}
+
+/**
+ * Splits a static 3-stop reflected gradient into native 3-stop groups, one per period.
+ * The caller has already confirmed every frame's parent contour is exactly the same; this
+ * function clips that convex four-vertex contour to each gradient-local x band. A positive-area
+ * intersection is kept without a width epsilon, and adjacent bands share their boundary with zero
+ * overlap. A gradient matrix that cannot be expressed as a Lottie group transform (shear, mirror
+ * or degeneracy) is refused instead of throwing.
+ * @param fill Parsed 3-stop reflected gradient.
+ * @param shape First supported shape in gradient-local coordinates.
+ * @param opacity Fill opacity property shared by every period group.
+ * @returns Three-stop period groups, or undefined when the slot is outside the supported scope.
+ */
+export function gradientSliceGroups(
+    fill: ExportGradient,
+    shape: ExportShape,
+    opacity: LottieGradientPaint["o"],
+): LottieGroup[] | undefined {
+    if (fill.type !== 1 || fill.overflow !== "reflect" || fill.stops.length !== 3) {
+        return undefined;
+    }
+    if (!supportedReflectStops(fill)) {
+        return undefined;
+    }
+    const vertices = convexQuad(shape);
+    if (!vertices) {
+        return undefined;
+    }
+    let transform: LottieStaticTransform;
+    try {
+        transform = gradientTransform(fill.matrix);
+    } catch {
+        // The JSFL rejects these matrices too; a hand-written wire row must be diagnosed, not throw.
+        return undefined;
+    }
+    const firstStop = fill.stops[0];
+    const middleStop = fill.stops[1];
+    const lastStop = fill.stops[2];
+    if (!firstStop || !middleStop || !lastStop) {
+        return undefined;
+    }
+    const xs = vertices.map(([x]) => x);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const period = GRADIENT_HALF_SPAN * 2;
+    let first = Math.floor((minX + GRADIENT_HALF_SPAN) / period);
+    let last = Math.ceil((maxX + GRADIENT_HALF_SPAN) / period);
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) {
+        return undefined;
+    }
+    // Both adjacent bands must share one exact boundary. Above the safe-integer range the ulp is
+    // wider than a local period, so the clip can leave a visible gap; refuse that slot instead.
+    const firstBoundary = periodBoundary(first);
+    const lastBoundary = periodBoundary(last);
+    if (
+        !Number.isFinite(firstBoundary) ||
+        !Number.isFinite(lastBoundary) ||
+        Math.abs(firstBoundary) > Number.MAX_SAFE_INTEGER ||
+        Math.abs(lastBoundary) > Number.MAX_SAFE_INTEGER ||
+        Math.abs(minX) > Number.MAX_SAFE_INTEGER ||
+        Math.abs(maxX) > Number.MAX_SAFE_INTEGER
+    ) {
+        return undefined;
+    }
+    // Raw floor/ceil can add one zero-width band at an exact boundary. Trim those by the exact
+    // band bounds; a positive sliver keeps its band, so no visible intersection is dropped.
+    while (last > first && maxX <= periodBoundary(last - 1)) {
+        last -= 1;
+    }
+    while (last > first && minX >= periodBoundary(first + 1)) {
+        first += 1;
+    }
+    const periods = last - first;
+    // Keep the expanded-gradient cap basis: a three-stop reflection accepts up to 127 periods.
+    if (periods < 1 || periods * (fill.stops.length - 1) + 1 > MAX_EXPANDED_STOPS) {
+        return undefined;
+    }
+    const groups: LottieGroup[] = [];
+    for (let periodIndex = first; periodIndex < last; periodIndex += 1) {
+        const start = periodBoundary(periodIndex);
+        const end = periodBoundary(periodIndex + 1);
+        const clipped = clipBand(vertices, start, end);
+        // A finite contour can still overflow an intersection: subtracting two 1e308-scale y
+        // values gives Infinity, which JSON serializes as a null vertex. Reject the slot instead.
+        if (
+            clipped.some(
+                ([x, y]) =>
+                    !Number.isFinite(x) ||
+                    !Number.isFinite(y) ||
+                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||
+                    Math.abs(y) > Number.MAX_SAFE_INTEGER,
+            )
+        ) {
+            return undefined;
+        }
+        if (clipped.length < 3) {
+            continue;
+        }
+        // A clipped line on a band boundary has no area; a positive-width sliver is kept.
+        const firstX = clipped[0]?.[0];
+        if (firstX !== undefined && clipped.every(([x]) => x === firstX)) {
+            continue;
+        }
+        const reversed = Math.abs(periodIndex % 2) === 1;
+        const stops: ExportGradientStop[] = reversed
+            ? [
+                  { ...lastStop, position: 0 },
+                  { ...middleStop, position: 255 - middleStop.position },
+                  { ...firstStop, position: 255 },
+              ]
+            : [
+                  { ...firstStop, position: 0 },
+                  { ...middleStop, position: middleStop.position },
+                  { ...lastStop, position: 255 },
+              ];
+        const path: LottiePath = {
+            c: true,
+            v: clipped,
+            i: clipped.map(() => [0, 0]),
+            o: clipped.map(() => [0, 0]),
+        };
+        const contour: LottieItem = {
+            ty: "sh",
+            ks: { a: 0, k: path },
+            nm: "Contour",
+            mn: "ADBE Vector Shape - Group",
+            hd: false,
+        };
+        groups.push({
+            ty: "gr",
+            it: [contour, gradientPaint({ ...fill, stops }, opacity, { start, end }), structuredClone(transform)],
+            nm: `Gradient period ${periodIndex}`,
+            np: 3,
+            cix: 2,
+            bm: 0,
+            ix: groups.length + 1,
+            mn: "ADBE Vector Group",
+            hd: false,
+        });
+    }
+    return groups.length ? groups : undefined;
 }
 
 /**

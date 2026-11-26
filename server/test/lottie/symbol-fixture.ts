@@ -85,6 +85,10 @@ export type SymbolFixture = {
     innerGradientMatrix?: Matrix;
     /** Gradient overflow for `gradientContent` (defaults to `Extend`). */
     innerGradientOverflow?: string;
+    /** Gradient stop colors for `gradientContent` (defaults to the two-color fixture). */
+    innerGradientColorArray?: string[];
+    /** Gradient stop positions for `gradientContent` (defaults to [0, 255]). */
+    innerGradientPosArray?: number[];
 };
 
 /** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
@@ -249,8 +253,8 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                           linearRGB: false,
                           overflow: symbol.innerGradientOverflow ?? "Extend",
                           focalPoint: 0,
-                          colorArray: ["#FF0000FF", "#0000FF"],
-                          posArray: [0, 255],
+                          colorArray: symbol.innerGradientColorArray ?? ["#FF0000FF", "#0000FF"],
+                          posArray: symbol.innerGradientPosArray ?? [0, 255],
                           matrix: symbol.innerGradientMatrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
                       }
                     : { style: "solid", color: childIndex === 0 ? "#123456" : "#abcdef" },
