@@ -335,7 +335,9 @@ function gradientColorAlpha(colorText) {
  * within 1.5px of the outline
  * (`verification-runs/reflect-clip-3stop-long-rotscale-graphic-20261126T140500Z/`,
  * `verification-runs/reflect-clip-3stop-long-rotscale-mc-20261126T140500Z/`).
- * unverified: other motions, other players, Canvas documents, nested MovieClips in MovieClips.
+ * A static MovieClip in a MovieClip differs only at the outline too
+ * (`verification-runs/reflect-clip-3stop-mc-in-mc-20261126T134928Z/`).
+ * unverified: other motions, other players, Canvas documents, independently animated nested playheads.
  * @param fill Animate contour fill.
  * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
  */
