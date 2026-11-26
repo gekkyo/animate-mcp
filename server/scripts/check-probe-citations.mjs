@@ -54,6 +54,31 @@ export function abbreviatedCitationWarnings(markdown) {
     return warnings;
 }
 
+const CITED_RUN = /verification-runs\/(reflect-clip-[A-Za-z0-9._-]*)/g;
+const RUN_TIMESTAMP = /\d{8}T\d{6}Z/;
+
+/**
+ * Finds `reflect-clip-*` run citations whose timestamp is malformed, or, when the local run
+ * directory listing is given, that name no existing run (a hand-typed name that mis-copies a run).
+ * @param markdown Document body.
+ * @param existingRuns Names under verification-runs/ on this machine, or null when it is absent (CI).
+ * @returns One-based line numbers with the bad citation.
+ */
+export function badRunCitationWarnings(markdown, existingRuns = null) {
+    const warnings = [];
+    markdown.split("\n").forEach((line, index) => {
+        for (const match of line.matchAll(CITED_RUN)) {
+            const name = match[1].replace(/[._-]+$/, "");
+            if (!RUN_TIMESTAMP.test(name)) {
+                warnings.push(`${index + 1}: run citation "${name}" has no YYYYMMDDTHHMMSSZ timestamp`);
+            } else if (existingRuns && !existingRuns.has(name)) {
+                warnings.push(`${index + 1}: run citation "${name}" matches no directory under verification-runs/`);
+            }
+        }
+    });
+    return warnings;
+}
+
 /**
  * Lists markdown files under docs/ plus CHANGELOG.md.
  * @param root Repository root.
@@ -90,8 +115,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         warnings.length ? `Probe citation warnings: ${warnings.length}` : "Probe citations ok: no probe-only claims.",
     );
     const abbreviated = [];
+    // verification-runs/ is gitignored, so CI has no listing and skips the existence half.
+    const existingRuns = await readdir(join(REPOSITORY, "verification-runs")).then(
+        (names) => new Set(names),
+        () => null,
+    );
     for (const file of await documentationFiles(REPOSITORY)) {
-        for (const warning of abbreviatedCitationWarnings(await readFile(file, "utf8"))) {
+        const text = await readFile(file, "utf8");
+        for (const warning of [...abbreviatedCitationWarnings(text), ...badRunCitationWarnings(text, existingRuns)]) {
             abbreviated.push(`${relative(REPOSITORY, file)}:${warning}`);
         }
     }

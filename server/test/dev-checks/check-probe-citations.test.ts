@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { abbreviatedCitationWarnings, probeCitationWarnings } from "../../scripts/check-probe-citations.mjs";
+import {
+    abbreviatedCitationWarnings,
+    badRunCitationWarnings,
+    probeCitationWarnings,
+} from "../../scripts/check-probe-citations.mjs";
 
 test("probe citation check accepts a claim backed by a recorded run on the same line", () => {
     const line =
@@ -36,4 +40,17 @@ test("probe citation check accepts a full run citation and a non-run path ellips
         ),
         [],
     );
+});
+
+test("probe citation check flags a malformed or nonexistent run name", () => {
+    const typo = "See `verification-runs/reflect-clip-3stop-mc-in-mc-20261134928Z/`.";
+    assert.deepEqual(badRunCitationWarnings(typo), [
+        '1: run citation "reflect-clip-3stop-mc-in-mc-20261134928Z" has no YYYYMMDDTHHMMSSZ timestamp',
+    ]);
+    const good = "See `verification-runs/reflect-clip-3stop-mc-in-mc-20261126T134928Z/`.";
+    assert.deepEqual(badRunCitationWarnings(good), []);
+    assert.deepEqual(badRunCitationWarnings(good, new Set(["reflect-clip-3stop-mc-in-mc-20261126T134928Z"])), []);
+    assert.deepEqual(badRunCitationWarnings(good, new Set()), [
+        '1: run citation "reflect-clip-3stop-mc-in-mc-20261126T134928Z" matches no directory under verification-runs/',
+    ]);
 });

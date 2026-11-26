@@ -1,6 +1,6 @@
 ## Commands
 
-Run `npm run lint|build|test` from the repo root; `npm run --silent test:summary` prints only the `ℹ tests|pass|fail|skipped` lines. `server/` has no package.json.
+Run `npm run lint|build|test` from the repo root; `npm run --silent test:summary` prints only the tests/pass/fail/skipped lines. Use Node 22.22.1 (`.node-version`; prefix `NODENV_VERSION=22.22.1` when the shell default differs): Node 25 sometimes misreads replay frames. `server/` has no package.json.
 Run long commands (live smoke, full tests) with the shell's `background: true` and wait for the completion notice; no `sleep`/polling loops.
 Before closing each implementation lane, run Biome, ESLint and `npm run check:diff-noise` on changed lintable files and relevant focused tests (`npx tsx --test <file>`; the runner is not vitest).
 

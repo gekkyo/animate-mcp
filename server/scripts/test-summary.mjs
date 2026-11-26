@@ -1,5 +1,5 @@
 // Runs the full test suite (or the patterns given as arguments) and prints only the test runner's
-// `ℹ tests|pass|fail|skipped` summary lines; the test exit code is preserved.
+// `tests|pass|fail|skipped` summary lines (`ℹ` on Node 25, `#` TAP on Node 22); the test exit code is preserved.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
@@ -15,7 +15,7 @@ const child = spawn(
     },
 );
 
-const summary = /^ℹ (tests|pass|fail|skipped)\b/;
+const summary = /^(?:ℹ|#) (tests|pass|fail|skipped)\b/;
 let buffer = "";
 child.stdout.setEncoding("utf8");
 child.stdout.on("data", (chunk) => {
