@@ -1,0 +1,374 @@
+[
+    {
+        "id": "det-relative",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        Math.abs(determinant) <= 1e-9 * scaleX * scaleY",
+        "new": "        Math.abs(determinant) <= 1e-12"
+    },
+    {
+        "id": "det-finite",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    // Match the JSFL and gradientTransform relative bound; an absolute 1e-12 rejected the\n    // JSFL-valid a=d=1e-6 case before this inverse could be formed.\n    if (\n        !Number.isFinite(determinant) ||\n",
+        "new": "    // Match the JSFL and gradientTransform relative bound; an absolute 1e-12 rejected the\n    // JSFL-valid a=d=1e-6 case before this inverse could be formed.\n    if (\n"
+    },
+    {
+        "id": "det-scale-x",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (\n        !Number.isFinite(determinant) ||\n        !(scaleX > 0) ||\n",
+        "new": "    if (\n        !Number.isFinite(determinant) ||\n"
+    },
+    {
+        "id": "det-scale-y",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (\n        !Number.isFinite(determinant) ||\n        !(scaleX > 0) ||\n        !(scaleY > 0) ||\n",
+        "new": "    if (\n        !Number.isFinite(determinant) ||\n        !(scaleX > 0) ||\n"
+    },
+    {
+        "id": "period-formula",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    return -GRADIENT_HALF_SPAN + index * (GRADIENT_HALF_SPAN * 2);",
+        "new": "    return -GRADIENT_HALF_SPAN + index * (GRADIENT_HALF_SPAN * 2 + 1);"
+    },
+    {
+        "id": "safe-boundary-block",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (\n        !Number.isFinite(firstBoundary) ||\n        !Number.isFinite(lastBoundary) ||\n        Math.abs(firstBoundary) > Number.MAX_SAFE_INTEGER ||\n        Math.abs(lastBoundary) > Number.MAX_SAFE_INTEGER ||\n        Math.abs(minX) > Number.MAX_SAFE_INTEGER ||\n        Math.abs(maxX) > Number.MAX_SAFE_INTEGER\n    ) {\n        return undefined;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "safe-minmax",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        Math.abs(minX) > Number.MAX_SAFE_INTEGER ||\n        Math.abs(maxX) > Number.MAX_SAFE_INTEGER\n",
+        "new": "        false\n"
+    },
+    {
+        "id": "safe-finite",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        !Number.isFinite(firstBoundary) ||\n        !Number.isFinite(lastBoundary) ||\n",
+        "new": ""
+    },
+    {
+        "id": "safe-first-boundary",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        Math.abs(firstBoundary) > Number.MAX_SAFE_INTEGER ||\n",
+        "new": ""
+    },
+    {
+        "id": "safe-last-boundary",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        Math.abs(lastBoundary) > Number.MAX_SAFE_INTEGER ||\n",
+        "new": ""
+    },
+    {
+        "id": "safe-integer",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    let first = Math.floor((minX + GRADIENT_HALF_SPAN) / period);\n    let last = Math.ceil((maxX + GRADIENT_HALF_SPAN) / period);\n    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) {\n        return undefined;\n    }\n",
+        "new": "    let first = Math.floor((minX + GRADIENT_HALF_SPAN) / period);\n    let last = Math.ceil((maxX + GRADIENT_HALF_SPAN) / period);\n"
+    },
+    {
+        "id": "trim-last",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    while (last > first && maxX <= periodBoundary(last - 1)) {\n        last -= 1;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "trim-first",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    while (last > first && minX >= periodBoundary(first + 1)) {\n        first += 1;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "cap-formula",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (periods < 1 || periods * (fill.stops.length - 1) + 1 > MAX_EXPANDED_STOPS) {",
+        "new": "    if (periods < 1 || periods * 3 > MAX_EXPANDED_STOPS) {"
+    },
+    {
+        "id": "cap-lower",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (periods < 1 || periods * (fill.stops.length - 1) + 1 > MAX_EXPANDED_STOPS) {",
+        "new": "    if (periods * (fill.stops.length - 1) + 1 > MAX_EXPANDED_STOPS) {"
+    },
+    {
+        "id": "transform-catch",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    let transform: LottieStaticTransform;\n    try {\n        transform = gradientTransform(fill.matrix);\n    } catch {\n        // The JSFL rejects these matrices too; a hand-written wire row must be diagnosed, not throw.\n        return undefined;\n    }",
+        "new": "    const transform = gradientTransform(fill.matrix);"
+    },
+    {
+        "id": "convex-closed",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (!shape.closed || shape.vertices.length !== 4) {",
+        "new": "    if (shape.vertices.length !== 4) {"
+    },
+    {
+        "id": "convex-length",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (!shape.closed || shape.vertices.length !== 4) {",
+        "new": "    if (!shape.closed) {"
+    },
+    {
+        "id": "convex-in",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (shape.inTangents.some(([x, y]) => x !== 0 || y !== 0)) {\n        return undefined;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "convex-out",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (shape.outTangents.some(([x, y]) => x !== 0 || y !== 0)) {\n        return undefined;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "convex-finite",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    for (const [x, y] of vertices) {\n        if (!Number.isFinite(x) || !Number.isFinite(y)) {\n            return undefined;\n        }\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "convex-cross-zero",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        if (cross === 0) {\n            return undefined;\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "convex-sign",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        if (sign === 0) {\n            sign = current;\n        } else if (sign !== current) {\n            return undefined;\n        }",
+        "new": "        sign = current;"
+    },
+    {
+        "id": "clip-current",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "            if (currentInside) {",
+        "new": "            if (true) {"
+    },
+    {
+        "id": "clip-intersect",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "            if (currentInside !== nextInside) {",
+        "new": "            if (false) {"
+    },
+    {
+        "id": "clip-dedupe",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    return dedupe(clipHalf(clipHalf([...vertices], left, true), right, false));",
+        "new": "    return clipHalf(clipHalf([...vertices], left, true), right, false);"
+    },
+    {
+        "id": "clip-all-same-x",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        const firstX = clipped[0]?.[0];\n        if (firstX !== undefined && clipped.every(([x]) => x === firstX)) {\n            continue;\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "clip-length",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        if (clipped.length < 3) {\n            continue;\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "groups-empty",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    return groups.length ? groups : undefined;",
+        "new": "    return groups;"
+    },
+    {
+        "id": "reversed",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        const reversed = Math.abs(periodIndex % 2) === 1;\n        const stops: ExportGradientStop[] = reversed",
+        "new": "        const reversed = false;\n        const stops: ExportGradientStop[] = reversed"
+    },
+    {
+        "id": "stop-first",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "                  { ...firstStop, position: 0 },",
+        "new": "                  { ...lastStop, position: 0 },"
+    },
+    {
+        "id": "path-c",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "            c: true,",
+        "new": "            c: false,"
+    },
+    {
+        "id": "path-v",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "            v: clipped,",
+        "new": "            v: vertices,"
+    },
+    {
+        "id": "expanded-2stop",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (fill.stops.length !== 2 || !supportedReflectStops(fill)) {",
+        "new": "    if (!supportedReflectStops(fill)) {"
+    },
+    {
+        "id": "supported-repeat",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    if (fill.overflow === \"repeat\" && count !== 2) {\n        return false;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "supported-middle",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        if (!middle || !(middle.position > 0 && middle.position < 255)) {\n            return false;\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "supported-alpha",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "    return fill.stops.every((stop) => stop.alpha === 255);",
+        "new": "    return true;"
+    },
+    {
+        "id": "same-closed",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    if (left.closed !== right.closed || left.vertices.length !== right.vertices.length) {\n        return false;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "same-vertex",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            leftVertex[0] !== rightVertex[0] ||\n            leftVertex[1] !== rightVertex[1] ||\n",
+        "new": ""
+    },
+    {
+        "id": "same-tangent",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            leftIn[0] !== rightIn[0] ||\n            leftIn[1] !== rightIn[1] ||\n            leftOut[0] !== rightOut[0] ||\n            leftOut[1] !== rightOut[1]\n",
+        "new": "            false\n"
+    },
+    {
+        "id": "same-skip-undefined",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    return frames.every((frame) => frame === undefined || sameParentContour(first, frame));",
+        "new": "    return frames.every((frame) => sameParentContour(first, frame as ExportShape));"
+    },
+    {
+        "id": "static-check",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            if (staticSlice && !sameStaticContour(shapeFrames)) {",
+        "new": "            if (false) {"
+    },
+    {
+        "id": "slice-call",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "                sliceReflect && gradient",
+        "new": "                false"
+    },
+    {
+        "id": "reject-guard",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            if (sliceReflect && !sliceGroups) {\n                rejectGradientSlot();\n                continue;\n            }\n",
+        "new": ""
+    },
+    {
+        "id": "layer-override",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            if (sliceGroups) {\n                const layer = emitted[emitted.length - 1]?.layer;\n                if (layer) {\n                    layer.shapes = sliceGroups;\n                }\n            }\n",
+        "new": ""
+    },
+    {
+        "id": "shift-multi",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "            if (shapes.length > 1 && shapes.every((item) => item.ty === \"gr\")) {",
+        "new": "            if (shapes.length > 0 && shapes.every((item) => item.ty === \"gr\")) {"
+    },
+    {
+        "id": "shift-continue",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "                        inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];\n                    }\n                }\n                continue;",
+        "new": "                        inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];\n                    }\n                }"
+    },
+    {
+        "id": "shift-inner",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "                    if (inner) {\n                        const position = inner.p.k as number[];\n                        inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];\n                    }",
+        "new": "                    if (inner) {\n                        const position = inner.p.k as number[];\n                        inner.p.k = [position[0], position[1]];\n                    }"
+    },
+    {
+        "id": "clip-finite-x",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "                    !Number.isFinite(x) ||\n                    !Number.isFinite(y) ||\n",
+        "new": "                    !Number.isFinite(y) ||\n"
+    },
+    {
+        "id": "clip-finite-y",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "                    !Number.isFinite(y) ||\n                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||\n",
+        "new": "                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||\n"
+    },
+    {
+        "id": "clip-safe-x",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||\n                    Math.abs(y) > Number.MAX_SAFE_INTEGER,\n",
+        "new": "                    Math.abs(y) > Number.MAX_SAFE_INTEGER,\n"
+    },
+    {
+        "id": "clip-safe-y",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||\n                    Math.abs(y) > Number.MAX_SAFE_INTEGER,\n",
+        "new": "                    Math.abs(x) > Number.MAX_SAFE_INTEGER,\n"
+    },
+    {
+        "id": "clip-guard-block",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "        if (\n            clipped.some(\n                ([x, y]) =>\n                    !Number.isFinite(x) ||\n                    !Number.isFinite(y) ||\n                    Math.abs(x) > Number.MAX_SAFE_INTEGER ||\n                    Math.abs(y) > Number.MAX_SAFE_INTEGER,\n            )\n        ) {\n            return undefined;\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "clip-guard-continue",
+        "file": "server/src/tools/lottie/properties.ts",
+        "old": "            )\n        ) {\n            return undefined;\n        }\n        if (clipped.length < 3) {",
+        "new": "            )\n        ) {\n            continue;\n        }\n        if (clipped.length < 3) {"
+    },
+    {
+        "id": "shift-add-check",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "        const shifted = value + offset;\n        if (!Number.isFinite(shifted)) {\n            throw new Error(\"Animate returned a non-finite precomp viewport shift.\");\n        }\n        return shifted;",
+        "new": "        return value + offset;"
+    },
+    {
+        "id": "shift-add-no-throw",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "        if (!Number.isFinite(shifted)) {\n            throw new Error(\"Animate returned a non-finite precomp viewport shift.\");\n        }\n",
+        "new": ""
+    },
+    {
+        "id": "shift-transform-unchecked",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "                    transform.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];",
+        "new": "                    transform.p.k = [position[0] + offsetX, position[1] + offsetY];"
+    },
+    {
+        "id": "shift-inner-unchecked",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "                        inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];",
+        "new": "                        inner.p.k = [position[0] + offsetX, position[1] + offsetY];"
+    },
+    {
+        "id": "finite-scan-call",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    const animation = convertExtraction(extraction);\n    assertFiniteLottie(animation);",
+        "new": "    const animation = convertExtraction(extraction);"
+    },
+    {
+        "id": "finite-scan-number",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    if (typeof value === \"number\") {\n        if (!Number.isFinite(value)) {\n            throw new Error(\"Animate returned a non-finite Lottie value.\");\n        }\n        return;\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "finite-scan-object",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    if (value !== null && typeof value === \"object\") {\n        for (const item of Object.values(value)) {\n            assertFiniteLottie(item);\n        }\n    }\n",
+        "new": ""
+    },
+    {
+        "id": "finite-scan-array",
+        "file": "server/src/tools/lottie/convert.ts",
+        "old": "    if (Array.isArray(value)) {\n        for (const item of value) {\n            assertFiniteLottie(item);\n        }\n        return;\n    }\n",
+        "new": ""
+    }
+]

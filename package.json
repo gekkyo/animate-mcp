@@ -40,6 +40,8 @@
     "start": "node server/dist/index.js",
     "call": "node server/scripts/call-tool.mjs",
     "check:diff-noise": "node server/scripts/check-diff-noise.mjs",
+    "check:mutation": "node server/scripts/mutation-check.mjs",
+    "check:probe-scripts": "node server/scripts/check-probe-scripts.mjs",
     "check:added-unverified": "node server/scripts/check-added-unverified.mjs",
     "check:probe-citations": "node server/scripts/check-probe-citations.mjs",
     "smoke": "node server/verification/smoke/smoke-all.mjs",

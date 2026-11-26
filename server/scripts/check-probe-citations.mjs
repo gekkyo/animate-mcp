@@ -1,7 +1,10 @@
 // Warns when docs/lottie-diagnostics.md backs a verified Animate claim with OS-temp probe evidence
 // but cites no replayable verification-runs/ run on the same line (CODING_STANDARDS.md §21).
-// Warnings only: the check documents a gap instead of failing lint; final-round.md asks for the run.
-import { readFile } from "node:fs/promises";
+// Also fails on an abbreviated run citation that starts with `...` or `…` (§24: cite the full
+// directory name or not at all). Warnings for probe-only claims stay warnings; a truncated run
+// citation is an error so it cannot be introduced again.
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -11,6 +14,10 @@ const PROBE_CITATION = /\/private\/var\/folders\/|\/var\/folders\/|probe-[A-Za-z
 const CLAIM = /\b(verified|matched|matches|match)\b/i;
 const ANIMATE = /animate/i;
 const RUN_CITATION = /verification-runs\//;
+// A backtick span that starts with an ellipsis and looks like a run/probe reference rather than a
+// filesystem path prefix such as `.../Publish/...`.
+const ABBREVIATED_CITATION = /`\s*(?:\.{3}|…)([^`]*)`/g;
+const RUN_LIKE = /(?:^|\/)(?:lottie-render|reflect-clip|gradient|probe)-|T\d{2}-\d{2}-\d{2}-\d{3}Z|\d{8}T\d{6}Z/;
 
 /**
  * Finds doc lines that claim a verified Animate result from probe evidence without a recorded run.
@@ -29,6 +36,50 @@ export function probeCitationWarnings(markdown) {
     return warnings;
 }
 
+/**
+ * Finds backtick citations that abbreviate a run name with a leading ellipsis.
+ * @param markdown Document body.
+ * @returns One-based line numbers with the abbreviated citation.
+ */
+export function abbreviatedCitationWarnings(markdown) {
+    const warnings = [];
+    markdown.split("\n").forEach((line, index) => {
+        for (const match of line.matchAll(ABBREVIATED_CITATION)) {
+            const body = match[1];
+            if (RUN_LIKE.test(body)) {
+                warnings.push(`${index + 1}: abbreviated run citation "${match[0]}"; cite the full directory name`);
+            }
+        }
+    });
+    return warnings;
+}
+
+/**
+ * Lists markdown files under docs/ plus CHANGELOG.md.
+ * @param root Repository root.
+ * @returns Absolute paths.
+ */
+async function documentationFiles(root) {
+    const files = [join(root, "CHANGELOG.md")];
+    /**
+     * Adds every markdown file below a directory.
+     * @param directory Directory to walk.
+     * @returns Nothing.
+     */
+    const walk = async (directory) => {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name);
+            if (entry.isDirectory()) {
+                await walk(path);
+            } else if (entry.name.endsWith(".md")) {
+                files.push(path);
+            }
+        }
+    };
+    await walk(join(root, "docs"));
+    return files;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const document = `${REPOSITORY}/${DOCUMENT}`;
     const warnings = probeCitationWarnings(await readFile(document, "utf8"));
@@ -38,4 +89,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(
         warnings.length ? `Probe citation warnings: ${warnings.length}` : "Probe citations ok: no probe-only claims.",
     );
+    const abbreviated = [];
+    for (const file of await documentationFiles(REPOSITORY)) {
+        for (const warning of abbreviatedCitationWarnings(await readFile(file, "utf8"))) {
+            abbreviated.push(`${relative(REPOSITORY, file)}:${warning}`);
+        }
+    }
+    for (const warning of abbreviated) {
+        console.log(warning);
+    }
+    if (abbreviated.length) {
+        console.error(`Abbreviated run citations: ${abbreviated.length}`);
+        process.exitCode = 1;
+    } else {
+        console.log("Run citations ok: no leading-ellipsis citations.");
+    }
 }

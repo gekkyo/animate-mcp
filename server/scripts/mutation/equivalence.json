@@ -1,0 +1,106 @@
+{
+    "det-finite": {
+        "category": "equivalent",
+        "reason": "The protocol rejects non-finite matrix members before this clause."
+    },
+    "det-scale-x": {
+        "category": "equivalent",
+        "reason": "The relative determinant check rejects zero/degenerate scales; the parser rejects non-finite members."
+    },
+    "det-scale-y": {
+        "category": "equivalent",
+        "reason": "The relative determinant check rejects zero/degenerate scales; the parser rejects non-finite members."
+    },
+    "safe-boundary-block": {
+        "category": "equivalent",
+        "reason": "The clip guard rejects the same huge-coordinate fixtures first; interaction pairs show this block is the next guard."
+    },
+    "safe-minmax": {
+        "category": "equivalent",
+        "reason": "Overlaps the boundary/MAX_SAFE_INTEGER checks; the block is exercised as a whole."
+    },
+    "safe-finite": {
+        "category": "equivalent",
+        "reason": "The first/last boundaries are derived from finite min/max; overlaps the block."
+    },
+    "safe-first-boundary": {
+        "category": "equivalent",
+        "reason": "Overlaps the boundary block; the block is exercised as a whole."
+    },
+    "safe-last-boundary": {
+        "category": "equivalent",
+        "reason": "Overlaps the boundary block; the block is exercised as a whole."
+    },
+    "safe-integer": {
+        "category": "equivalent",
+        "reason": "Overlaps the boundary/MAX_SAFE_INTEGER checks; the 2-stop path has its own test."
+    },
+    "trim-first": {
+        "category": "equivalent",
+        "reason": "Zero-width band trimming; removed bands are empty and cannot change the emitted groups."
+    },
+    "trim-last": {
+        "category": "equivalent",
+        "reason": "Zero-width band trimming; removed bands are empty and cannot change the emitted groups."
+    },
+    "cap-lower": {
+        "category": "equivalent",
+        "reason": "After trimming, a valid non-empty quad cannot yield periods < 1."
+    },
+    "convex-length": {
+        "category": "equivalent",
+        "reason": "The protocol rejects closed straight contours with a vertex count other than 4; curved contours trip the tangent guards."
+    },
+    "convex-in": {
+        "category": "equivalent",
+        "reason": "A 4-number wire point sets both its own in-tangent and the previous vertex's out-tangent, so the two guards reject the same contour."
+    },
+    "convex-out": {
+        "category": "equivalent",
+        "reason": "A 4-number wire point sets both its own in-tangent and the previous vertex's out-tangent, so the two guards reject the same contour."
+    },
+    "convex-finite": {
+        "category": "equivalent",
+        "reason": "The protocol rejects non-finite coordinates before the shape exists."
+    },
+    "clip-all-same-x": {
+        "category": "equivalent",
+        "reason": "Zero-width band guard overlaps; no observable output difference."
+    },
+    "clip-length": {
+        "category": "equivalent",
+        "reason": "Empty-band guard overlaps; no observable output difference."
+    },
+    "groups-empty": {
+        "category": "equivalent",
+        "reason": "A non-zero convex quad inside its period range always yields at least one positive-area band."
+    },
+    "expanded-2stop": {
+        "category": "equivalent",
+        "reason": "Overlaps supported-repeat for three-stop Repeat; the combined contract is tested."
+    },
+    "supported-repeat": {
+        "category": "equivalent",
+        "reason": "Overlaps expanded-2stop for three-stop Repeat; the combined contract is tested."
+    },
+    "clip-finite-x": {
+        "category": "equivalent",
+        "reason": "Overlaps safe-boundary-block/clip-safe-x; interaction pairs show it is defence in depth."
+    },
+    "clip-finite-y": {
+        "category": "equivalent",
+        "reason": "Overlaps clip-safe-y; the pair is needed together, so each alone is redundant for the tested inputs."
+    },
+    "clip-safe-x": {
+        "category": "equivalent",
+        "reason": "Overlaps safe-boundary-block; the safe-boundary-block+clip-safe-x interaction fails, so it is the next guard."
+    },
+    "shift-inner-unchecked": {
+        "category": "equivalent",
+        "reason": "A multi-group slice needs a translation small enough to resolve a period, so adding a finite viewport offset cannot overflow; the final finite scan is a backstop."
+    },
+    "finite-scan-array": {
+        "category": "equivalent",
+        "reason": "An array is typeof object, so the object branch already traverses its items."
+    }
+}
