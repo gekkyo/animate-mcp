@@ -50,6 +50,7 @@ test("a difference confined to the outline band is excluded from interior and th
     assert.equal(result.pass, true);
     assert.equal(result.max, 0);
     assert.ok(result.full.max > 64);
+    assert.deepEqual(result.worst, [{ x: 50, y: LOW, difference: 78, inBand: true }]);
 });
 
 test("a difference in the interior fails", () => {

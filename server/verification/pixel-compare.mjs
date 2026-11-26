@@ -5,6 +5,9 @@
 export const DEFAULT_TOLERANCE = { mean: 4, p99: 16, max: 64, fractionOver32: 0.005 };
 /** The outline band (about 3px wide: ~8% of a tight box around a 260x100 rotated rectangle) may cover at most this share of a region, so excluding it cannot hide a real defect. */
 export const MAX_BAND_FRACTION = 0.15;
+/** Each region lists its `WORST_COUNT` largest differences above `WORST_FLOOR`, so a failure can be located without an ad-hoc script. */
+const WORST_COUNT = 10;
+const WORST_FLOOR = 32;
 
 /**
  * Marks pixels on the expected image's anti-aliased edge: alpha strictly between 0 and 255, dilated by one pixel.
@@ -88,6 +91,7 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
     for (const { label, left, top, right, bottom } of regions) {
         const all = [];
         const interior = [];
+        const worst = [];
         for (let y = top + inset; y < bottom - inset; y++) {
             for (let x = left + inset; x < right - inset; x++) {
                 const index = (y * expected.width + x) * 4;
@@ -98,17 +102,24 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
                     difference = Math.max(difference, Math.abs(composite - actual.data[index + channel]));
                 }
                 all.push(difference);
-                if (!band[y * expected.width + x]) {
+                const inBand = band[y * expected.width + x] === 1;
+                if (!inBand) {
                     interior.push(difference);
+                }
+                if (difference > WORST_FLOOR) {
+                    worst.push({ x, y, difference, inBand });
                 }
             }
         }
+        worst.sort((a, b) => b.difference - a.difference);
+        worst.length = Math.min(worst.length, WORST_COUNT);
         const bandFraction = all.length ? (all.length - interior.length) / all.length : 0;
         const inner = summarise(interior, tolerance);
         metrics[label] = {
             ...inner,
             bandFraction,
             full: summarise(all, tolerance),
+            worst,
             pass: inner.pass && bandFraction <= MAX_BAND_FRACTION,
         };
     }

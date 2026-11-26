@@ -10,7 +10,7 @@ When a change alters behavior, grep `docs/`, `docs/adr/`, `CHANGELOG.md`, `CODIN
 
 ## Commits and standards
 
-Commit only when the user asks, including during `implement`; review uncommitted work with `git diff HEAD` plus untracked files. Code standards live in `CODING_STANDARDS.md`.
+Commit messages are English with an emoji prefix (`📝 docs(lottie): subject`), overriding a global skill that says Japanese. Commit only when the user asks, including during `implement`; review uncommitted work with `git diff HEAD` plus untracked files. Code standards live in `CODING_STANDARDS.md`.
 In shared worktrees, preserve other lanes' changes: edit only files assigned to your lane, and never overwrite a tracked file with its HEAD content by any route (`git restore`, `git checkout`, `git stash`, `git show HEAD:<path> >`). Before dispatching parallel lanes, save `git diff > <tmp>/pre-lanes.patch` so a clobbered edit can be recovered; every lane brief names its disjoint write scope.
 
 ## Animate quirks
