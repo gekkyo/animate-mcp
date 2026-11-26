@@ -35,6 +35,7 @@ All items in this backlog are intended for completion before release. Conditiona
 - [ ] Verify supported Animate versions and deployment environments, including Animate 2024 and AIR signing/iOS assets, when these are included in the release scope.
 
 - [ ] Future: verify Reflect 3-stop gradient output on other players (dotLottie first) and other device pixel ratios and browsers; currently guaranteed only for lottie-web 5.13.0 on AS3 and Canvas documents at one DPR.
+- [ ] Extract the shared real-Animate probe pieces (MCP client, `regionMetrics`, lottie-web render, state/hash checks) from the copied `probe.mjs` files into a `server/verification/` module, and make it report a pixel metric that excludes the known 1px rotated-outline anti-aliasing band, so a known difference stops failing the `max` threshold.
 
 ## Release verification
 
