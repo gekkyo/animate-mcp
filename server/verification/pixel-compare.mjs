@@ -10,11 +10,35 @@ const WORST_COUNT = 10;
 const WORST_FLOOR = 32;
 
 /**
- * Marks pixels on the expected image's anti-aliased edge: alpha strictly between 0 and 255, dilated by one pixel.
+ * Tells whether a pixel's alpha differs from any 4-neighbour.
+ * @param image PNG-shaped object.
+ * @param x Pixel column.
+ * @param y Pixel row.
+ * @returns True when a neighbour has another alpha.
+ */
+function hasAlphaStep(image, x, y) {
+    const { width, height, data } = image;
+    const alpha = data[(y * width + x) * 4 + 3];
+    return [
+        [-1, 0],
+        [1, 0],
+        [0, -1],
+        [0, 1],
+    ].some(([dx, dy]) => {
+        const nx = x + dx;
+        const ny = y + dy;
+        return nx >= 0 && ny >= 0 && nx < width && ny < height && data[(ny * width + nx) * 4 + 3] !== alpha;
+    });
+}
+
+/**
+ * Marks pixels on the expected image's anti-aliased edge: alpha strictly between 0 and 255, dilated by one pixel,
+ * plus hard alpha steps when the area has any partial alpha.
  * @param expected Animate PNG with alpha.
+ * @param area Rectangle (right/bottom exclusive) that decides whether hard steps join the band; default whole image.
  * @returns One byte per pixel, 1 inside the band.
  */
-export function outlineBand(expected) {
+export function outlineBand(expected, area) {
     const { width, height, data } = expected;
     const partial = new Uint8Array(width * height);
     for (let i = 0; i < partial.length; i++) {
@@ -22,8 +46,21 @@ export function outlineBand(expected) {
         partial[i] = alpha > 0 && alpha < 255 ? 1 : 0;
     }
     const band = new Uint8Array(width * height);
+    const box = area ?? { left: 0, top: 0, right: width, bottom: height };
+    let antialiased = false;
+    for (let y = box.top; y < box.bottom && !antialiased; y++) {
+        for (let x = box.left; x < box.right; x++) {
+            antialiased ||= partial[y * width + x] === 1;
+        }
+    }
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
+            // Animate probably quantises edge coverage to quarters (inferred from one 2 degree frame), so on a slanted
+            // outline a hard 0/255 step can differ from the exact render by 1/4; only an area that already shows
+            // partial alpha gets this ring.
+            if (antialiased && !partial[y * width + x] && hasAlphaStep(expected, x, y)) {
+                band[y * width + x] = 1;
+            }
             if (!partial[y * width + x]) {
                 continue;
             }
@@ -86,9 +123,9 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
     if (expected.width !== actual.width || expected.height !== actual.height) {
         throw new Error(`Image sizes differ: ${expected.width}x${expected.height} vs ${actual.width}x${actual.height}`);
     }
-    const band = outlineBand(expected);
     const metrics = {};
     for (const { label, left, top, right, bottom } of regions) {
+        const band = outlineBand(expected, { left, top, right, bottom });
         const all = [];
         const interior = [];
         const worst = [];

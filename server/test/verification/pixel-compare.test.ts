@@ -79,3 +79,20 @@ test("mismatched image sizes throw", () => {
     const expected = expectedImage();
     assert.throws(() => compareRegions(expected, { ...expected, width: SIZE - 1 }, region));
 });
+
+test("a hard alpha step is excluded only when the image has partial alpha elsewhere", () => {
+    const solid = new Uint8Array(SIZE * SIZE * 4).fill(255);
+    for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+            solid[(y * SIZE + x) * 4 + 3] = x >= 60 ? 255 : 0;
+        }
+    }
+    const hard = { width: SIZE, height: SIZE, data: solid };
+    assert.equal(outlineBand(hard)[60 * SIZE + 60], 0);
+    const mixed = { width: SIZE, height: SIZE, data: new Uint8Array(solid) };
+    mixed.data[3] = 128;
+    assert.equal(outlineBand(mixed)[60 * SIZE + 60], 1);
+    assert.equal(outlineBand(mixed)[60 * SIZE + 90], 0);
+    // partial alpha outside the area does not widen the band inside it
+    assert.equal(outlineBand(mixed, { left: 50, top: 50, right: 100, bottom: 100 })[60 * SIZE + 60], 0);
+});
