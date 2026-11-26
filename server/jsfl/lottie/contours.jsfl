@@ -331,7 +331,7 @@ function gradientColorAlpha(colorText) {
  * passed direct-shape checks; a nested 0.500061-degree instance authored by assigning
  * `instance.matrix` directly passes the case region and exceeds the full-stage criterion only on
  * its 1px anti-aliased boundary.
- * unverified: angles smaller than 0.0859651 degrees, other motions and ranges, other players,
+ * unverified: other motions and ranges, other players,
  * and Canvas documents.
  * @param fill Animate contour fill.
  * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
