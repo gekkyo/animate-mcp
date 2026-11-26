@@ -323,7 +323,9 @@ function gradientColorAlpha(colorText) {
  * 30-degree rotated and an axis-aligned non-uniform gradient pass the same rectangular criterion
  * (`verification-runs/reflect-clip-3stop-live-edges-20261126T035541Z-final4/`); a rotated/scaled
  * nested symbol differs only at its 1px anti-aliased boundary, which a solid nested control
- * reproduces, so that residual is on the Animate raster side rather than this clip. A tiny
+ * reproduces, so that residual is on the Animate raster side rather than this clip; a raw
+ * rotated/scaled solid rectangle without symbol or precomp shows the same boundary difference
+ * (`verification-runs/reflect-clip-3stop-direct-shape-20261126T132946Z/`). A tiny
  * non-zero rotation (measured 0.4871 degrees) also passed a direct-shape real-Animate SVG check.
  * A 180-degree rotation, a 0.085965-degree rotation and a three-frame position animation also
  * passed direct-shape checks; a nested 0.500061-degree instance authored by assigning
