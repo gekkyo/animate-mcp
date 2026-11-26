@@ -331,8 +331,11 @@ function gradientColorAlpha(colorText) {
  * passed direct-shape checks; a nested 0.500061-degree instance authored by assigning
  * `instance.matrix` directly passes the case region and exceeds the full-stage criterion only on
  * its 1px anti-aliased boundary.
- * unverified: other motions and ranges, other players,
- * and Canvas documents.
+ * A 13-frame rotation/scale/position tween on a Graphic and a MovieClip instance differs only
+ * within 1.5px of the outline
+ * (`verification-runs/reflect-clip-3stop-long-rotscale-graphic-20261126T140500Z/`,
+ * `verification-runs/reflect-clip-3stop-long-rotscale-mc-20261126T140500Z/`).
+ * unverified: other motions, other players, Canvas documents, nested MovieClips in MovieClips.
  * @param fill Animate contour fill.
  * @returns `{ gradient }` when supported, or `{ kind: "non-solid-fill" }`.
  */
