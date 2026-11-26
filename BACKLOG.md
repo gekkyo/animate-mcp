@@ -34,6 +34,8 @@ All items in this backlog are intended for completion before release. Conditiona
 - [ ] Investigate whether non-finite or unreadable matrices can be reproduced in Animate; current coverage is VM-only.
 - [ ] Verify supported Animate versions and deployment environments, including Animate 2024 and AIR signing/iOS assets, when these are included in the release scope.
 
+- [ ] Future: verify Reflect 3-stop gradient output on other players (dotLottie first) and other device pixel ratios and browsers; currently guaranteed only for lottie-web 5.13.0 on AS3 and Canvas documents at one DPR.
+
 ## Release verification
 
 - [ ] Run the full test suite and real Animate smoke tests against the release commit; CI does not currently run the real Animate smoke tests.
