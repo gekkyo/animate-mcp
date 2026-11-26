@@ -3,7 +3,12 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findJsflJson, findProbeScripts, lintProbeScripts } from "../../scripts/check-probe-scripts.mjs";
+import {
+    findDuplicatedHelpers,
+    findJsflJson,
+    findProbeScripts,
+    lintProbeScripts,
+} from "../../scripts/check-probe-scripts.mjs";
 
 test("probe script check reports an undefined identifier", async () => {
     const directory = await mkdtemp(join(tmpdir(), "probe-scripts-"));
@@ -40,4 +45,20 @@ test("probe script check flags JSON inside a JSFL literal but not host-side JSON
     assert.deepEqual(findJsflJson(source), [2]);
     assert.deepEqual(findJsflJson("run(`fl.getDocumentDOM()`); JSON.parse(x);"), []);
     assert.deepEqual(findJsflJson("run(`fl.x(${JSON.stringify(y)})`);"), []);
+});
+
+test("probe script check flags helpers redefined from the shared probe modules", () => {
+    const source = "async function call(name) {}\nfunction regionMetrics() {}\nasync function createFixture() {}\n";
+    assert.deepEqual(findDuplicatedHelpers(source), [
+        { line: 1, name: "call" },
+        { line: 2, name: "regionMetrics" },
+    ]);
+    assert.deepEqual(findDuplicatedHelpers("const call = 1;\n"), []);
+    assert.deepEqual(
+        findDuplicatedHelpers("const runJsfl = async (code) => {};\nconst call = async function () {};\n"),
+        [
+            { line: 1, name: "runJsfl" },
+            { line: 2, name: "call" },
+        ],
+    );
 });

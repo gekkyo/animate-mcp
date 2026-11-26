@@ -123,6 +123,27 @@ export function findJsflJson(source) {
     return lines;
 }
 
+// Helpers now exported by server/verification/probe-session.mjs and pixel-compare.mjs.
+const SHARED_HELPERS = ["call", "runJsfl", "ensureNoDocuments", "closeTrackedDocument", "regionMetrics"];
+
+/**
+ * Finds probe-local redefinitions of helpers that live in the shared probe modules.
+ * @param source Probe script text.
+ * @returns One-based line numbers and helper names.
+ */
+export function findDuplicatedHelpers(source) {
+    const found = [];
+    const names = SHARED_HELPERS.join("|");
+    const pattern = new RegExp(
+        `^(?:(?:async\\s+)?function\\s+(${names})\\b|(?:const|let)\\s+(${names})\\s*=\\s*(?:async\\s*)?(?:function\\b|\\())`,
+        "gm",
+    );
+    for (const match of source.matchAll(pattern)) {
+        found.push({ line: source.slice(0, match.index).split("\n").length, name: match[1] ?? match[2] });
+    }
+    return found;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const targets = process.argv.slice(2);
     const files = await findProbeScripts(targets.length ? targets : [], REPOSITORY);
@@ -137,6 +158,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
                     line,
                     ruleId: "jsfl-json",
                     message: "JSFL has no JSON; join values with a delimiter such as ~",
+                });
+            }
+        }
+        // Older probes predate the shared modules and stay as recorded evidence: only the newest or an
+        // explicitly named single probe is held to the shared helpers.
+        if (files.length === 1) {
+            for (const { line, name } of findDuplicatedHelpers(await readFile(files[0], "utf8"))) {
+                result.errors.push({
+                    file: relative(REPOSITORY, files[0]),
+                    line,
+                    ruleId: "probe-duplicate-helper",
+                    message: `${name} is provided by server/verification/probe-session.mjs or pixel-compare.mjs; import it`,
                 });
             }
         }
