@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { PNG } from "pngjs";
 import { createSavedAs3Document } from "../../smoke-lib.mjs";
 import {
     addStrokeComparisonFixtures,
@@ -177,6 +178,39 @@ export async function runRenderSection(ctx) {
             frameCount: FRAME_COUNT,
         },
     );
+    // A flattened MovieClip exports as a shape layer; lottie-web ignored its static layer opacity without a group.
+    const staticAlphaLayer = animation.layers.find(
+        (layer) => layer.ty === 4 && layer.ks.o?.a === 0 && Math.abs(layer.ks.o.k - 50) <= 1,
+    );
+    assert.ok(staticAlphaLayer, "Static-alpha MovieClip exports as a shape layer with opacity near 50%");
+    const animateAlpha = PNG.sync.read(await readFile(animateFrames[0]));
+    const lottieAlpha = PNG.sync.read(await readFile(join(renderedDir, "frame-00.png")));
+    let compared = 0;
+    let difference = 0;
+    for (let y = 300; y < 380; y++) {
+        for (let x = 0; x < 100; x++) {
+            const offset = (y * animateAlpha.width + x) * 4;
+            // Only the 50% instance draws translucent pixels here; skip empty, opaque and edge pixels of others.
+            const alpha = animateAlpha.data[offset + 3];
+            if (alpha < 120 || alpha > 135) {
+                continue;
+            }
+            /**
+             * Composites one PNG channel over white.
+             * @param {PNG} png Decoded PNG.
+             * @param {number} channel RGB channel index.
+             * @returns {number} Channel value over white.
+             */
+            const white = (png, channel) =>
+                (png.data[offset + channel] * png.data[offset + 3]) / 255 + 255 * (1 - png.data[offset + 3] / 255);
+            for (let channel = 0; channel < 3; channel++) {
+                difference += Math.abs(white(animateAlpha, channel) - white(lottieAlpha, channel));
+            }
+            compared++;
+        }
+    }
+    assert.ok(compared > 100, "Static-alpha MovieClip must draw in the Animate capture");
+    assert.ok(difference / (compared * 3) <= 20, "Static-alpha region differs between Animate and lottie-web");
     console.log(`Lottie player ${ctx.renderResult.playerVersion}; SHA-256 ${ctx.browserMetadata.sha256}`);
     console.log(`Evidence: ${outputDir}`);
 }

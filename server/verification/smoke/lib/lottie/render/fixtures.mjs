@@ -160,6 +160,7 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
         makeGraphic("lottie_once_short", 3, "#FF00FF", false);
         makeGraphic("lottie_single", 3, "#008080", false);
         makeGraphic("lottie_long", 15, "#800080", false);
+        makeGraphic("lottie_static_alpha", 1, "#FF0000", false, "movie clip");
         makeGraphic("lottie_movie", 3, "#FF8000", false, "movie clip");
         doc.library.editItem("lottie_movie");
         var movieFrame = doc.getTimeline().layers[0].frames[2];
@@ -184,6 +185,17 @@ export async function addTransformedSymbolFixture(runValue, pathURI) {
         place("lottie_curve", "smoke_inner_curve", -500, -500);
         place("lottie_text", "smoke_inner_text", -500, -500);
         place("lottie_stacked", "smoke_symbol_stacking", 400, 260);
+        var staticAlpha = place("lottie_static_alpha", "smoke_static_alpha", 35, 330);
+        // Shear keeps the instance off the symbol-row path so it flattens to a shape layer.
+        staticAlpha.skewX = 20;
+        if (Math.abs(staticAlpha.skewX - 20) > 0.5) throw new Error("Static alpha skew readback mismatch");
+        if (typeof doc.setInstanceAlpha === "function") {
+            doc.selection = [staticAlpha];
+            doc.setInstanceAlpha(50);
+            if (staticAlpha.colorAlphaPercent !== 50 || String(staticAlpha.colorMode) !== "alpha") {
+                throw new Error("Static MovieClip alpha readback mismatch");
+            }
+        }
         var degenerate = place("lottie_loop", "smoke_matrix_degenerate", -500, -500);
         degenerate.scaleX = 0;
         if (!doc.library.addNewItem("graphic", "lottie_nested_outer")) throw new Error("Could not create nested parent");
