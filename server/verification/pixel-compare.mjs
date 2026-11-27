@@ -33,6 +33,46 @@ function hasAlphaStep(image, x, y) {
 }
 
 /**
+ * Flags pixels whose alpha is strictly between 0 and 255: edge coverage, not a solid interior.
+ * @param image PNG-shaped object.
+ * @returns One byte per pixel, 1 for partial coverage.
+ */
+function partialFlags(image) {
+    const flags = new Uint8Array(image.width * image.height);
+    for (let i = 0; i < flags.length; i++) {
+        const alpha = image.data[i * 4 + 3];
+        flags[i] = alpha > 0 && alpha < 255 ? 1 : 0;
+    }
+    return flags;
+}
+
+/**
+ * Ors one ring of pixels around every flagged pixel into the band.
+ * @param band Band bytes to extend, mutated in place.
+ * @param flags One byte per pixel, 1 where the band spreads.
+ * @param width Image width.
+ * @param height Image height.
+ */
+function dilateInto(band, flags, width, height) {
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            if (!flags[y * width + x]) {
+                continue;
+            }
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
+                        band[ny * width + nx] = 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Marks pixels on the expected image's anti-aliased edge: alpha strictly between 0 and 255, dilated by one pixel,
  * plus hard alpha steps when the area has any partial alpha. The rendered image's own partial coverage joins the
  * band in `compareRegions`, not here.
@@ -41,12 +81,8 @@ function hasAlphaStep(image, x, y) {
  * @returns One byte per pixel, 1 inside the band.
  */
 export function outlineBand(expected, area) {
-    const { width, height, data } = expected;
-    const partial = new Uint8Array(width * height);
-    for (let i = 0; i < partial.length; i++) {
-        const alpha = data[i * 4 + 3];
-        partial[i] = alpha > 0 && alpha < 255 ? 1 : 0;
-    }
+    const { width, height } = expected;
+    const partial = partialFlags(expected);
     const band = new Uint8Array(width * height);
     const box = area ?? { left: 0, top: 0, right: width, bottom: height };
     let antialiased = false;
@@ -63,20 +99,9 @@ export function outlineBand(expected, area) {
             if (antialiased && !partial[y * width + x] && hasAlphaStep(expected, x, y)) {
                 band[y * width + x] = 1;
             }
-            if (!partial[y * width + x]) {
-                continue;
-            }
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    const nx = x + dx;
-                    const ny = y + dy;
-                    if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
-                        band[ny * width + nx] = 1;
-                    }
-                }
-            }
         }
     }
+    dilateInto(band, partial, width, height);
     return band;
 }
 
@@ -126,32 +151,13 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
         throw new Error(`Image sizes differ: ${expected.width}x${expected.height} vs ${actual.width}x${actual.height}`);
     }
     const metrics = {};
+    const actualPartial = partialFlags(actual);
     for (const { label, left, top, right, bottom } of regions) {
         const band = outlineBand(expected, { left, top, right, bottom });
         // dotLottie's rasteriser antialiases each clipped band edge, leaving partial coverage on the shared
         // period-boundary seam where Animate's single shape is opaque (`verification-runs/dotlottie-renderer-20261127T050654Z`);
         // the rendered side's partial alpha is edge coverage, so it joins the band like the expected's own edges.
-        const partialActual = new Uint8Array(band.length);
-        for (let i = 0; i < partialActual.length; i++) {
-            const alpha = actual.data[i * 4 + 3];
-            partialActual[i] = alpha > 0 && alpha < 255 ? 1 : 0;
-        }
-        for (let y = 0; y < actual.height; y++) {
-            for (let x = 0; x < actual.width; x++) {
-                if (!partialActual[y * actual.width + x]) {
-                    continue;
-                }
-                for (let dy = -1; dy <= 1; dy++) {
-                    for (let dx = -1; dx <= 1; dx++) {
-                        const nx = x + dx;
-                        const ny = y + dy;
-                        if (nx >= 0 && ny >= 0 && nx < actual.width && ny < actual.height) {
-                            band[ny * actual.width + nx] = 1;
-                        }
-                    }
-                }
-            }
-        }
+        dilateInto(band, actualPartial, actual.width, actual.height);
         const all = [];
         const interior = [];
         const worst = [];
