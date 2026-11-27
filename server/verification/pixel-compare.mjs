@@ -1,4 +1,5 @@
-// Pixel comparison for real-Animate probes: Animate's authoring PNG (alpha kept) against a lottie-web render.
+// Pixel comparison for real-Animate probes: Animate's authoring PNG (alpha kept) against a rendered PNG.
+// Both images may carry alpha; the difference composites each over white, the band logic keeps each alpha.
 // Probes feed PNG-shaped objects ({ width, height, data: RGBA bytes }); nothing here touches Animate.
 
 /** Provisional tolerance shared by the three-stop Reflect probes. */
@@ -33,7 +34,8 @@ function hasAlphaStep(image, x, y) {
 
 /**
  * Marks pixels on the expected image's anti-aliased edge: alpha strictly between 0 and 255, dilated by one pixel,
- * plus hard alpha steps when the area has any partial alpha.
+ * plus hard alpha steps when the area has any partial alpha. The rendered image's own partial coverage joins the
+ * band in `compareRegions`, not here.
  * @param expected Animate PNG with alpha.
  * @param area Rectangle (right/bottom exclusive) that decides whether hard steps join the band; default whole image.
  * @returns One byte per pixel, 1 inside the band.
@@ -126,6 +128,30 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
     const metrics = {};
     for (const { label, left, top, right, bottom } of regions) {
         const band = outlineBand(expected, { left, top, right, bottom });
+        // dotLottie's rasteriser antialiases each clipped band edge, leaving partial coverage on the shared
+        // period-boundary seam where Animate's single shape is opaque (`verification-runs/dotlottie-renderer-20261127T050654Z`);
+        // the rendered side's partial alpha is edge coverage, so it joins the band like the expected's own edges.
+        const partialActual = new Uint8Array(band.length);
+        for (let i = 0; i < partialActual.length; i++) {
+            const alpha = actual.data[i * 4 + 3];
+            partialActual[i] = alpha > 0 && alpha < 255 ? 1 : 0;
+        }
+        for (let y = 0; y < actual.height; y++) {
+            for (let x = 0; x < actual.width; x++) {
+                if (!partialActual[y * actual.width + x]) {
+                    continue;
+                }
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const nx = x + dx;
+                        const ny = y + dy;
+                        if (nx >= 0 && ny >= 0 && nx < actual.width && ny < actual.height) {
+                            band[ny * actual.width + nx] = 1;
+                        }
+                    }
+                }
+            }
+        }
         const all = [];
         const interior = [];
         const worst = [];
@@ -133,10 +159,14 @@ export function compareRegions(expected, actual, regions, { tolerance = DEFAULT_
             for (let x = left + inset; x < right - inset; x++) {
                 const index = (y * expected.width + x) * 4;
                 const alpha = expected.data[index + 3] / 255;
+                const actualAlpha = actual.data[index + 3] / 255;
                 let difference = 0;
                 for (let channel = 0; channel < 3; channel++) {
                     const composite = Math.round(expected.data[index + channel] * alpha + 255 * (1 - alpha));
-                    difference = Math.max(difference, Math.abs(composite - actual.data[index + channel]));
+                    const actualComposite = Math.round(
+                        actual.data[index + channel] * actualAlpha + 255 * (1 - actualAlpha),
+                    );
+                    difference = Math.max(difference, Math.abs(composite - actualComposite));
                 }
                 all.push(difference);
                 const inBand = band[y * expected.width + x] === 1;

@@ -162,11 +162,12 @@ export async function withDotLottiePlayer(animation, playerBytes, wasmBytes, bro
 /** Renders one frame of the loaded dotLottie animation; `setFrame` paints synchronously.
  * @param page Page returned by withDotLottiePlayer.
  * @param frame Zero-based animation frame.
- * @returns Decoded PNG of the canvas.
+ * @returns Decoded PNG of the canvas with true alpha (transparent background, partial coverage kept).
  */
 export async function renderDotLottieFrame(page, frame) {
     await page.evaluate((index) => globalThis.__dot.setFrame(index), frame);
-    return PNG.sync.read(await page.locator("#canvas").screenshot({ omitBackground: false }));
+    const dataUrl = await page.evaluate(() => globalThis.document.getElementById("canvas").toDataURL("image/png"));
+    return PNG.sync.read(Buffer.from(dataUrl.split(",")[1], "base64"));
 }
 
 /** Renders the exported animation offline and compares all frames.

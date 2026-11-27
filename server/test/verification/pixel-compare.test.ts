@@ -96,3 +96,35 @@ test("a hard alpha step is excluded only when the image has partial alpha elsewh
     // partial alpha outside the area does not widen the band inside it
     assert.equal(outlineBand(mixed, { left: 50, top: 50, right: 100, bottom: 100 })[60 * SIZE + 60], 0);
 });
+
+test("an actual-side partial-coverage seam is excluded as band", () => {
+    // expected is fully opaque, so the band can only come from the rendered side's seam pixels
+    const expectedData = new Uint8Array(SIZE * SIZE * 4).fill(255);
+    for (let y = 40; y < 80; y++) {
+        for (let x = 40; x < 80; x++) {
+            expectedData.set([255, 0, 0, 255], (y * SIZE + x) * 4);
+        }
+    }
+    const expected = { width: SIZE, height: SIZE, data: expectedData };
+    const actualData = new Uint8Array(expectedData);
+    for (let y = 40; y < 80; y++) {
+        actualData[(y * SIZE + 60) * 4 + 3] = 190; // seam: red at partial coverage composites to 65 off
+    }
+    const result = compareRegions(expected, { width: SIZE, height: SIZE, data: actualData }, region, { inset: 0 }).all;
+    assert.equal(result.pass, true);
+    assert.equal(result.max, 0);
+    assert.equal(result.full.max, 65);
+    assert.ok(result.bandFraction > 0 && result.bandFraction < 0.15);
+});
+
+test("an actual image half-transparent everywhere covers the region in band and fails", () => {
+    const expected = expectedImage();
+    const actualData = new Uint8Array(SIZE * SIZE * 4);
+    for (let i = 0; i < SIZE * SIZE; i++) {
+        actualData.set([100, 100, 100, 128], i * 4);
+    }
+    const actual = { width: SIZE, height: SIZE, data: actualData };
+    const result = compareRegions(expected, actual, region, { inset: 0 }).all;
+    assert.ok(result.bandFraction > 0.15);
+    assert.equal(result.pass, false);
+});
