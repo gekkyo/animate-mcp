@@ -8,6 +8,9 @@ import { compareLottieFrames } from "../../smoke-lib.mjs";
 
 export const PLAYER_VERSION = "5.13.0";
 export const PLAYER_SHA256 = "2eb762973aec914d981f426123040bfac9d26217239605e225ddc7cee17618ac";
+export const DOTLOTTIE_VERSION = "0.83.2";
+export const DOTLOTTIE_SHA256 = "3c2e97589baa386ff4e5cb4d879c92cd06db5a01f19c038ab9a2442497be85d8";
+export const DOTLOTTIE_WASM_SHA256 = "70c460be2e3723737823562727526eda36d4f115b947d0c24a11715951d752f8";
 
 /** Loads an exported animation into the pinned lottie-web player in an offline headless Chrome page.
  * @param animation Lottie JSON document.
@@ -82,6 +85,88 @@ export async function withLottiePlayer(animation, playerBytes, browserPath, use,
 export async function renderLottieFrame(page, frame) {
     await page.evaluate((index) => globalThis.__lottie.goToAndStop(index, true), frame);
     return PNG.sync.read(await page.locator("#stage").screenshot({ omitBackground: false }));
+}
+
+/** Loads an exported animation into the pinned dotLottie web player in an offline headless Chrome page.
+ * The page imports the pinned jsDelivr URLs, which the route handler fulfills from the local bytes;
+ * every other request is blocked, so the run stays offline and deterministic.
+ * @param animation Lottie JSON document.
+ * @param playerBytes Pinned local dotLottie-web ESM bundle.
+ * @param wasmBytes Pinned local dotLottie WASM binary.
+ * @param browserPath Local Chrome executable.
+ * @param use Callback receiving the loaded page.
+ * @returns The callback's result, after the browser is closed.
+ */
+export async function withDotLottiePlayer(animation, playerBytes, wasmBytes, browserPath, use) {
+    const jsUrl = `https://cdn.jsdelivr.net/npm/@lottiefiles/dotlottie-web@${DOTLOTTIE_VERSION}/dist/index.js`;
+    const wasmUrl = `https://cdn.jsdelivr.net/npm/@lottiefiles/dotlottie-web@${DOTLOTTIE_VERSION}/dist/dotlottie-player.wasm`;
+    let browser;
+    try {
+        browser = await chromium.launch({ headless: true, executablePath: browserPath });
+        const page = await browser.newPage({
+            viewport: { width: animation.w, height: animation.h },
+            deviceScaleFactor: 1,
+            serviceWorkers: "block",
+        });
+        await page.route("**/*", async (route) => {
+            const url = route.request().url();
+            if (url === jsUrl) {
+                await route.fulfill({ body: playerBytes, contentType: "text/javascript" });
+            } else if (url === wasmUrl) {
+                await route.fulfill({ body: wasmBytes, contentType: "application/wasm" });
+            } else {
+                await route.abort("blockedbyclient");
+            }
+        });
+        await page.setContent(
+            `<div id="stage" style="width:${animation.w}px;height:${animation.h}px;background:white">` +
+                `<canvas id="canvas" width="${animation.w}" height="${animation.h}"></canvas></div>` +
+                `<script type="module">import { DotLottie } from "${jsUrl}";` +
+                `globalThis.DotLottie = DotLottie; DotLottie.setWasmUrl("${wasmUrl}"); globalThis.__dotReady = true;</script>`,
+        );
+        await page.waitForFunction(() => globalThis.__dotReady === true, undefined, { timeout: 30000 });
+        await page.evaluate((data) => {
+            globalThis.__dotStatus = "loading";
+            const player = new globalThis.DotLottie({
+                canvas: globalThis.document.getElementById("canvas"),
+                data,
+                autoplay: false,
+                loop: false,
+                useFrameInterpolation: false,
+            });
+            globalThis.__dot = player;
+            player.addEventListener(
+                "load",
+                () => {
+                    globalThis.__dotStatus = "loaded";
+                },
+                { once: true },
+            );
+            player.addEventListener(
+                "loadError",
+                () => {
+                    globalThis.__dotStatus = "failed:loadError";
+                },
+                { once: true },
+            );
+        }, animation);
+        await page.waitForFunction(() => globalThis.__dotStatus !== "loading", undefined, { timeout: 30000 });
+        const loadStatus = await page.evaluate(() => globalThis.__dotStatus);
+        assert.equal(loadStatus, "loaded", `dotLottie load failed: ${loadStatus}`);
+        return await use(page);
+    } finally {
+        await browser?.close();
+    }
+}
+
+/** Renders one frame of the loaded dotLottie animation; `setFrame` paints synchronously.
+ * @param page Page returned by withDotLottiePlayer.
+ * @param frame Zero-based animation frame.
+ * @returns Decoded PNG of the canvas.
+ */
+export async function renderDotLottieFrame(page, frame) {
+    await page.evaluate((index) => globalThis.__dot.setFrame(index), frame);
+    return PNG.sync.read(await page.locator("#canvas").screenshot({ omitBackground: false }));
 }
 
 /** Renders the exported animation offline and compares all frames.
