@@ -184,6 +184,8 @@ element to frame 1 (frames 1-2 held the original pose, `startFrame 1`); author t
 
 Start a new probe from `server/verification/probe-session.mjs` (`runProbe`: client, call log, no-documents gate, own-document close, `expectUnchanged`, summary.json) and `server/verification/pixel-compare.mjs` (`compareRegions`: gate on `interior`, which excludes the 1px outline band; `full` is informational); the fixture, readback and render stay in the probe.
 
+Instance alpha in a probe fixture comes from `d.selection = [el]; d.setInstanceAlpha(50)`: writing `colorMode`/`colorAlphaPercent` reads back `advanced` and the exporter omits it as `color-effect`. A published CreateJS PNG has a transparent background, so composite both images over white before `compareRegions`; otherwise a translucent fill reads as an outline band (runs `verification-runs/nested-clip-alpha-canvas-20261127T012500Z` and `verification-runs/flat-clip-alpha-as3-20261127T015557Z` hit this).
+
 To rerun a probe after changing the comparison or converter, copy its `probe.mjs` into a new empty `verification-runs/<name>-rerun-<UTC>/` (the run dir comes from `import.meta.url`, so nothing needs editing), run `npm run check:probe-scripts -- <dir>/`, then cite the rerun next to the original run.
 
 When documenting an Animate behaviour before a real-Animate probe, mark it `unverified:` and close it only with a passing run directory.
