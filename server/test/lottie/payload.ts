@@ -88,6 +88,24 @@ export async function withRangeStart(
 }
 
 /**
+ * Runs one scenario whose new-feature condition is absent and asserts its rows equal the HEAD output,
+ * so a change proves its non-triggering inputs are unchanged. The META line is skipped because the
+ * disposable path differs per run; every other row must match exactly.
+ * @param scenario Builds the JSFL payload for the unchanged input.
+ * @param headRows Rows the exporter wrote for that input before the change, without META.
+ * @returns The payload.
+ */
+export async function assertUnchangedFromHead(
+    scenario: () => Promise<unknown> | unknown,
+    headRows: string[],
+): Promise<string> {
+    const payload = String(await scenario());
+    const rows = payload.split("\n").filter((row) => !row.startsWith("META|"));
+    assert.deepEqual(rows, headRows, "a non-triggering scenario stays identical to its HEAD output");
+    return payload;
+}
+
+/**
  * Calls export_lottie with a fake Runner that returns a canned extraction payload.
  * @param flaPath Absolute saved-document path, or an empty string when unsaved.
  * @param args Tool arguments.

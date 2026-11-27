@@ -30,6 +30,7 @@
 - **Tolerance changes**: a test for a changed tolerance or threshold fails when the old value is restored (check by restoring it once), uses inputs just inside and just outside the bound (not an exact-zero residual), and covers every implementation of the same bound (JSFL and `convert`).
 - **Range operations**: a test for an operation over a frame/layer range includes a case with an element strictly between the endpoints (the fake's default fixtures only have keyframes at the ends). Likewise, a feature emitting per-frame keyed data includes a case where element or vertex count changes between frames.
 - **Instance and group claims**: a test that claims group or instance output asserts the `I`/`G` rows directly and that the span reports no omission or bake diagnostic (`tween`, `tween-baked`); per-frame `O` hold keys alone do not prove the row was taken, because the flattened path writes them too.
+- **Span and run edges**: a change that handles the edge of a span or run ships VM tests for the minimum lengths (1, 2 and 3 frames) and for a requested range start or end that coincides with the span edge, not only a representative mid-range case.
 
 ## Which rules a change touches
 
@@ -41,7 +42,7 @@ Name these in a lane brief; the rule text above is the single source.
 | Lottie JSFL frame/span/range logic (`export-lottie.jsfl`, `extraction.jsfl`, `tween-bake.jsfl`, `tween-group.jsfl`) | 23, 26, 27 |
 | Wire row format (JSFL output or `convert`) | 7 |
 | Tool file, TS server code | 5, 6, 11, 14, 15, 16 |
-| `server/test/**` | 9, 16, 23, 26, 27, 29 |
+| `server/test/**` | 9, 16, 23, 26, 27, 29, 30 |
 | Smoke fixtures and runners (`server/verification/**`) | 24, 25 |
 | Docs, ADRs, `GLOSSARY.md`, `TOOLS*.md` | 19, 20, 21, 22 |
 | Reviewing Animate/AIR behavior | 17, 18 |

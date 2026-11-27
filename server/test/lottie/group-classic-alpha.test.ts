@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { animationOf, bakedDiagnostics, rotation, runGroupExport, verticesAt } from "./group-helpers.js";
-import { withRangeStart } from "./payload.js";
+import { assertUnchangedFromHead, withRangeStart } from "./payload.js";
 
 /**
  * Reads the stage shape layer that holds a baked tween's opacity keys.
@@ -781,10 +781,13 @@ test("Lottie export omits an end swap whose only old frame is the span terminal"
     );
 });
 
-test("Lottie export bakes a non-alpha MovieClip tween followed by a different item", async () => {
-    // HEAD behavior: the tail hold is another item, so commitGroupSpans fails and the span bakes.
-    // Only an alpha end swap may shorten the group's coverage.
-    const run = await runGroupExport({
+/**
+ * Runs the non-alpha MovieClip scenario whose tail holds a different item; the differential check
+ * proves this non-triggering input is unchanged.
+ * @returns The harness run.
+ */
+const runNonAlphaTailScenario = () =>
+    runGroupExport({
         symbols: [
             {
                 name: "Move",
@@ -803,20 +806,32 @@ test("Lottie export bakes a non-alpha MovieClip tween followed by a different it
             },
         ],
         parentFrameCount: 6,
-        tweenSpan: { start: 0, end: 3, ease: 0, matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)) },
+        tweenSpan: {
+            start: 0,
+            end: 3,
+            ease: 0,
+            matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)),
+        },
     });
-    assert.equal(run.error, undefined, String(run.error));
-    const rows = rowText(run.result);
-    assert.deepEqual(
-        rows.filter((row) => row.startsWith("D|")),
-        // The item change fails the hold run; the fallback then bakes the span on its compact path.
-        [0, 1, 2].map((frame) => `D|${frame}|Move|tween-baked|classic`),
-        rows.join(";"),
-    );
-    assert.equal(
-        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
-        false,
-        rows.join(";"),
+
+test("Lottie export bakes a non-alpha MovieClip tween followed by a different item", async () => {
+    // HEAD behavior: the tail hold is another item, so commitGroupSpans fails and the span bakes.
+    // Only an alpha end swap may shorten the group's coverage; the rows below are the pre-change
+    // output for the same input, so this proves a non-triggering scenario stayed unchanged.
+    const square = "20,20;80,20;80,80;20,80";
+    await assertUnchangedFromHead(
+        async () => (await runNonAlphaTailScenario()).result,
+        [
+            "D|0|Move|tween-baked|classic",
+            `S|0|0|Move|#123456|1|${square}||||||0`,
+            "D|1|Move|tween-baked|classic",
+            `S|1|0|Move|#123456|1|${square}||||||0`,
+            "D|2|Move|tween-baked|classic",
+            `S|2|0|Move|#123456|1|${square}||||||0`,
+            `S|3|0|Move|#123456|1|${square}||||||0`,
+            "S|4|0|Move|#123456|1|10,20;70,20;70,80;10,80||||||0",
+            `S|5|0|Move|#123456|1|${square}||||||0`,
+        ],
     );
 });
 
