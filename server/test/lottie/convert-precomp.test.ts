@@ -380,7 +380,7 @@ test("convert converts a symbol's inner E and G spans in its own timeline", () =
             "S|3|0|Tween|16711680|1|30,0;40,0;40,10;30,10",
             "E|0|3|0|0",
             "S|0|1|Spin|16711680|1|0,0;10,0;10,10;0,10",
-            "G|0|3|1|0|0|0|0|0|0|1|1|30|0|90|1|1",
+            "G|0|3|1|0|0|0|0|0|0|1|1|30|0|90|1|1|Layer",
         ].join("\n"),
     );
     const asset = result.animation.assets[0];
@@ -415,7 +415,7 @@ test("convert converts a symbol's inner E and G spans in its own timeline", () =
 test("convert applies a G span on an instance slot to the precomp layer transform", () => {
     const result = spanAnimation([
         "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0|100",
-        "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1",
+        "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1|sym",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
     ]);
@@ -449,7 +449,7 @@ test("convert applies a non-rotating G span to a precomp layer with constant rot
     // the eased position exact, and rotation stays one value.
     const result = spanAnimation([
         "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0|100",
-        "G|0|5|0|0|0|0|30|40|0|1|1|50|40|0|1|1",
+        "G|0|5|0|0|0|0|30|40|0|1|1|50|40|0|1|1|sym",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
     ]);
@@ -482,7 +482,7 @@ test("convert refuses a slot shared by a contour and an instance", () => {
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
                 "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0|100",
-                "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1",
+                "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1|sym",
                 "A|sym|Sym|1|0|0",
                 "S|0|0|Other|16711680|1|0,0;10,0;10,10;0,10",
             ]),
@@ -515,7 +515,7 @@ test("convert shifts a symbol asset by its viewport offset and compensates the i
 test("convert shifts a G-animated instance anchor by the symbol viewport offset", () => {
     const result = spanAnimation([
         "I|0|sym|Sym|loop|0|0|10|1|0|0|1|0|0|100",
-        "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1",
+        "G|0|5|0|0|10|20|30|40|0|1|1|50|60|90|1|1|sym",
         "A|sym|Sym|1|20|10",
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
     ]);

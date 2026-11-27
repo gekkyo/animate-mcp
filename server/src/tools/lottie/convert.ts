@@ -580,7 +580,12 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
         if (shapeSlots.some(({ key }) => key === instanceSlot)) {
             throw new Error(`Animate returned both a contour and a symbol instance in Lottie slot ${instanceSlot}.`);
         }
-        const span = scope.groupSpans.find((candidate) => candidate.slot === instanceSlot);
+        // A group span belongs to the item it was recorded for: an end-keyframe item swap starts a
+        // second run in the same slot, and that run must not inherit the old item's transform.
+        const instanceSpans = scope.groupSpans
+            .filter((candidate) => candidate.slot === instanceSlot && candidate.item === instance.symbol)
+            .sort((left, right) => left.start - right.start);
+        const span = instanceSpans[0];
         let layerTransform: LottieLayer["ks"] = instanceTransform(
             instance.matrix,
             symbol.offsetX,
@@ -617,10 +622,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 s: { a: 1, k: motionTransformProperty(byProperty.get("s")!) },
             };
         } else if (span) {
-            const spans = scope.groupSpans
-                .filter((candidate) => candidate.slot === instanceSlot)
-                .sort((a, b) => a.start - b.start);
-            const animated = groupedTransform(spans, instanceSlot);
+            const animated = groupedTransform(instanceSpans, instanceSlot);
             // The pivot and eased position keys of a G span are a layer transform; no extra mapping.
             // Rotation keys stay one-value arrays, the shape lottie-web reads for layer transforms.
             layerTransform = {

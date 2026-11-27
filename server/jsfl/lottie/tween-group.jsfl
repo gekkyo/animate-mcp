@@ -121,7 +121,8 @@ function groupSpanEndpoints(frames, start, end, ease, customEase, total, multiFr
     for (var endpointFrame = start; endpointFrame <= end; endpointFrame += end - start) {
         var endpoint = frames[endpointFrame], el = endpoint && endpoint.elements.length === 1 && endpoint.elements[0];
         if (!el || !groupTargetFits(el.libraryItem, multiFrame)) return "classic";
-        // A span that swaps its item before the terminal keyframe cannot share one static symbol.
+        // A span that swaps its item before its last frame cannot share one static symbol; the end
+        // keyframe itself is excluded for an end swap (tween-bake passes the old item's last frame).
         if (endpointItem === null) endpointItem = el.libraryItem.name;
         else if (el.libraryItem.name !== endpointItem) return "classic;group=item";
         endpoints.push(groupTransform(el.matrix));
@@ -423,9 +424,11 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
         }
     }
     var lastSpan = candidates[candidates.length - 1];
+    // Only an end-keyframe item swap ends the group early; every other layer covers the whole range.
+    var coverageEnd = lastSpan.endSwap ? lastSpan.end : to;
     var tailFirst = lastSpan.end + 1;
-    if (tailFirst <= to) {
-        var tailFailure = recordHold(tailFirst, to, lastSpan.multiFrame === true, lastSpan.last,
+    if (tailFirst <= coverageEnd) {
+        var tailFailure = recordHold(tailFirst, coverageEnd, lastSpan.multiFrame === true, lastSpan.last,
             lastSpan.alphaMovieClip === true, "tail");
         if (tailFailure) return tailFailure;
     }
@@ -449,6 +452,7 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
         span.anchorY = anchor.y;
         span.readFrame = from;
         span.scope = scope;
+        span.coverageEnd = coverageEnd;
         state.groupSpans.push(span);
     }
     // A hold is a degenerate span (start == end): the G row carries its pivot world position and
@@ -464,7 +468,7 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
             multiFrame: false, anchorX: anchor.x, anchorY: anchor.y, readFrame: from, scope: scope });
     }
     state.groupStarts[bakeKey(scope, layerIndex, from)] = true;
-    for (var suppressFrame = from + 1; suppressFrame <= to; suppressFrame++) {
+    for (var suppressFrame = from + 1; suppressFrame <= coverageEnd; suppressFrame++) {
         state.groupSuppress[bakeKey(scope, layerIndex, suppressFrame)] = true;
     }
     return null;
@@ -495,7 +499,9 @@ function cancelGroupLayer(state, scope, layerIndex, detail, from, to) {
     for (var groupIndex = state.groupSpans.length - 1; groupIndex >= 0; groupIndex--) {
         var span = state.groupSpans[groupIndex];
         if (span.scope !== scope || span.layer !== layerIndex) continue;
-        for (var spanFrame = span.start; spanFrame < span.end; spanFrame++) {
+        // An end-swap span owns frame N-1 too (its stored end is N-1, and frame N is the new item).
+        var spanLimit = span.end + (span.endSwap ? 1 : 0);
+        for (var spanFrame = span.start; spanFrame < spanLimit; spanFrame++) {
             state.bakeResults[bakeKey(scope, layerIndex, spanFrame)] =
                 span.alphaMovieClip ? "movieclip-alpha" : reason;
         }

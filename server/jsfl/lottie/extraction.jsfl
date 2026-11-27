@@ -666,8 +666,13 @@ function groupInstanceRuns(state, scopeKey, layerIndex, from) {
     if (!spans.length || spans[0].multiFrame !== true) return null;
     var to = toFor(state, scopeKey), symbolType = String(spans[0].symbolType || "");
     // commitGroupSpans' hold checks require the same instance on every exported frame outside the
-    // spans, so a MovieClip's appearance has no gap inside [from, to] and one run can cover it.
-    if (symbolType === SYMBOL_MOVIE_CLIP) return [{ start: from, end: to + 1, symbolType: symbolType }];
+    // spans, so a MovieClip's appearance has no gap inside [from, to] and one run can cover it. An
+    // end-keyframe item swap stores a coverage end before the new item's frame, so the new item's
+    // own row starts through the ordinary instance path.
+    if (symbolType === SYMBOL_MOVIE_CLIP) {
+        var coverageEnd = spans[0].coverageEnd === undefined ? to : spans[0].coverageEnd;
+        return [{ start: from, end: coverageEnd + 1, symbolType: symbolType }];
+    }
     var starts = (scopeKeyframes[scopeMapKey(scopeKey)] || {})[layerIndex] || [];
     var bounds = [from];
     for (var startIndex = 0; startIndex < starts.length; startIndex++) {

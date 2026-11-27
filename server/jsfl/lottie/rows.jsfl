@@ -246,8 +246,10 @@ function emitScopeSpans(state, scopeKey, slots) {
         var group = groupSpans[groupIndex], groupSlot = slots[bakeKey(scopeKey, group.layer, group.readFrame)];
         // A degenerate span (start == end) is a hold key: first and last carry the same pose.
         var a = group.first, b = group.last;
+        // The trailing item lets the converter attach a span to the run of that item only (an
+        // end-keyframe item swap starts a second run in the same slot).
         output.push("G|" + group.start + "|" + group.end + "|" + groupSlot + "|" + group.ease + "|" +
             [group.anchorX, group.anchorY, a.worldX, a.worldY, a.rotation, a.sx, a.sy,
-                b.worldX, b.worldY, b.rotation, b.sx, b.sy].join("|"));
+                b.worldX, b.worldY, b.rotation, b.sx, b.sy].join("|") + "|" + wireName(group.item));
     }
 }

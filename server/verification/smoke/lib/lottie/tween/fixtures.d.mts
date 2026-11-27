@@ -117,6 +117,10 @@ export type TweenFixture = {
             libraryItem?: string;
         }>;
         spans?: Array<{ start: number; end: number; ease: number; rotateMode?: string; times?: number }>;
+        /** Library item swapped onto the last span's terminal keyframe (end-keyframe criterion). */
+        endSwapItem?: string;
+        /** Instance alpha percent set on the swapped terminal-keyframe item. */
+        endSwapAlpha?: number;
     }>;
     regions: TweenRegion[];
     groupRotations: Array<{ start?: number; end?: number; rotations?: number[] }>;

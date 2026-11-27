@@ -576,6 +576,250 @@ test("Lottie export groups two adjacent MovieClip alpha spans in one slot", asyn
     );
 });
 
+/**
+ * Runs the end-keyframe item-swap scenario: EndA holds the span and its last frame N holds EndB.
+ * @param options Scenario overrides.
+ * @param options.customEase Whether the span uses a custom ease.
+ * @param options.ease Numeric Classic ease (defaults to 0).
+ * @param options.end Last span frame (defaults to 6).
+ * @param options.startFrame 1-based first exported frame, with `endFrame`.
+ * @param options.endFrame 1-based last exported frame.
+ * @param options.matrices Per-frame span matrices (defaults to a constant rotation).
+ * @param options.convertedAlphaPercents Per-frame converted alpha readback.
+ * @returns The harness run.
+ */
+const runEndSwapExport = (
+    options: {
+        customEase?: boolean;
+        ease?: number;
+        end?: number;
+        startFrame?: number;
+        endFrame?: number;
+        matrices?: Array<{ a: number; b: number; c: number; d: number; tx: number; ty: number }>;
+        convertedAlphaPercents?: number[];
+    } = {},
+) => {
+    const end = options.end ?? 6;
+    return runGroupExport({
+        symbols: [
+            { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+            {
+                name: "EndB",
+                onStage: false,
+                itemType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+        ],
+        parentFrameCount: end + 1,
+        ...(options.startFrame === undefined ? {} : { startFrame: options.startFrame, endFrame: options.endFrame }),
+        tweenSpan: {
+            start: 0,
+            end,
+            ease: options.ease ?? 0,
+            ...(options.customEase ? { customEase: true } : {}),
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: options.convertedAlphaPercents ?? [100, 88, 75, 63, 50, 38, 25],
+            endLibraryItem: "EndB",
+            matrices: options.matrices ?? Array.from({ length: end + 1 }, () => rotation(0, 10, 0)),
+        },
+    });
+};
+
+test("Lottie export splits rows at a MovieClip alpha span's end-keyframe item swap", async () => {
+    // Ticket 01 probe: frame N (the end keyframe) belongs to the new item, so the old item's
+    // half-open row ends at N-1 and the new item starts its own row at N through the plain path.
+    const run = await runEndSwapExport();
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    const instances = rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|"));
+    assert.deepEqual(
+        instances.map((fields) => [fields[2], fields[6], fields[7]]),
+        [
+            ["EndA", "0", "6"],
+            ["EndB", "6", "7"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        instances.map((fields) => Number(fields[14])),
+        [100, 25],
+        "the old row keeps the start alpha and the new item its keyframe alpha",
+    );
+    // The old item's span ends at its last visible frame; the new item's keyframe N owns frame N.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [["0", "5"]],
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50", "O|5|0|38"],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), []);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
+    const layers = animationOf(run.result).layers.filter(({ ty }) => ty === 0);
+    assert.equal(layers.length, 2, rows.join(";"));
+    // The old G transform must not leak onto the new item's static row.
+    assert.equal(layers.find(({ nm }) => nm === "EndB")?.ks.p.a, 0);
+});
+
+test("Lottie export splits an end-swap row when the range starts inside the span", async () => {
+    const { payload } = await withRangeStart(
+        async (startFrame, endFrame) => {
+            const run = await runEndSwapExport({ startFrame, endFrame });
+            assert.equal(run.error, undefined, String(run.error));
+            return run.result;
+        },
+        2,
+        6,
+    );
+    const rows = rowText(payload);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 8)),
+        [
+            ["EndA", "EndA", "movieclip", "1", "0", "5"],
+            ["EndB", "EndB", "movieclip", "0", "5", "6"],
+        ],
+        rows.join(";"),
+    );
+    // The old item's G span ends on its own last frame (the swap frame is the new item's).
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [["0", "5"]],
+        rows.join(";"),
+    );
+    // O rows stay scope-absolute: the clipped range starts at frame 1 (1-based 2).
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50", "O|5|0|38"],
+    );
+    assert.deepEqual(bakedDiagnostics(payload, "EndA"), []);
+});
+
+test("Lottie export keeps the movieclip-alpha omission for an end swap without groupable easing", async () => {
+    const run = await runEndSwapExport({ customEase: true });
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        [0, 1, 2, 3, 4, 5].map((frame) => `D|${frame}|EndA|tween|movieclip-alpha`),
+    );
+    assert.equal(
+        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+});
+
+test("Lottie export omits every old-item frame when an end-swap group fit fails", async () => {
+    // Ease 100 over a linear move: the group model misses by far, so every frame the old item owns
+    // (through N-1) must be omitted; a leftover "group" result would flatten frame N-1.
+    const run = await runEndSwapExport({
+        ease: 100,
+        matrices: Array.from({ length: 7 }, (_, frame) => ({
+            a: 1,
+            b: 0,
+            c: 0,
+            d: 1,
+            tx: 60 + frame * (320 / 6),
+            ty: 25,
+        })),
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        [0, 1, 2, 3, 4, 5].map((frame) => `D|${frame}|EndA|tween|movieclip-alpha`),
+    );
+    assert.equal(
+        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+    assert.equal(
+        rows.some((row) => /^[SO]\|[0-5]\|/.test(row)),
+        false,
+        rows.join(";"),
+    );
+});
+
+test("Lottie export omits an end swap whose old item keeps fewer than two frames", async () => {
+    // spanEnd - spanStart === 1 cannot form a G span (its terminal is not past the start frame).
+    const run = await runEndSwapExport({
+        end: 2,
+        convertedAlphaPercents: [100, 75, 25],
+        matrices: Array.from({ length: 3 }, () => rotation(0, 10, 0)),
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        ["D|0|EndA|tween|movieclip-alpha", "D|1|EndA|tween|movieclip-alpha"],
+    );
+    assert.equal(
+        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+});
+
+test("Lottie export omits an end swap whose only old frame is the span terminal", async () => {
+    // Range 1-based 6..7 starts on N-1: the old span would end exactly on the range start, which a
+    // G row cannot express, so the span is omitted instead of failing the export.
+    const run = await runEndSwapExport({ startFrame: 6, endFrame: 7 });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        ["D|5|EndA|tween|movieclip-alpha"],
+    );
+    assert.equal(
+        rows.some((row) => row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+});
+
+test("Lottie export bakes a non-alpha MovieClip tween followed by a different item", async () => {
+    // HEAD behavior: the tail hold is another item, so commitGroupSpans fails and the span bakes.
+    // Only an alpha end swap may shorten the group's coverage.
+    const run = await runGroupExport({
+        symbols: [
+            {
+                name: "Move",
+                itemType: "movie clip",
+                symbolType: "movie clip",
+                stageEndFrame: 3,
+                contents: [["shape"], ["shape"]],
+            },
+            {
+                name: "Other",
+                itemType: "movie clip",
+                symbolType: "movie clip",
+                stageStartFrame: 4,
+                stageLayer: 0,
+                contents: [["shape"], ["shape"]],
+            },
+        ],
+        parentFrameCount: 6,
+        tweenSpan: { start: 0, end: 3, ease: 0, matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)) },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        // The item change fails the hold run; the fallback then bakes the span on its compact path.
+        [0, 1, 2].map((frame) => `D|${frame}|Move|tween-baked|classic`),
+        rows.join(";"),
+    );
+    assert.equal(
+        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+});
+
 test("Lottie export omits an alpha tween on a MovieClip whose frame count is unreadable", async () => {
     const run = await runGroupExport({
         symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"]], frameCount: null }],

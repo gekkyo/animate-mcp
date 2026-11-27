@@ -165,7 +165,7 @@ test("every frame-carrying row type is read in scope-local frames", () => {
             read: (p) => p.opacityCurves[0],
         },
         { name: "E", row: "E|2|4|1|50", read: (p) => p.easeSpans[0] },
-        { name: "G", row: "G|2|4|2|50|0|0|10|20|0|100|100|30|40|0|100|100", read: (p) => p.groupSpans[0] },
+        { name: "G", row: "G|2|4|2|50|0|0|10|20|0|100|100|30|40|0|100|100|Layer", read: (p) => p.groupSpans[0] },
         { name: "D", row: "D|2|Layer|tween-baked|motion", read: (p) => p.diagnostics[0] },
     ];
     const expected: Record<string, unknown> = {
@@ -186,6 +186,7 @@ test("every frame-carrying row type is read in scope-local frames", () => {
             end: 2,
             slot: "2:0",
             ease: 50,
+            item: "Layer",
             anchor: { x: 0, y: 0 },
             startTransform: { x: 10, y: 20, rotation: 0, scaleX: 100, scaleY: 100 },
             endTransform: { x: 30, y: 40, rotation: 0, scaleX: 100, scaleY: 100 },
@@ -355,7 +356,7 @@ test("protocol parses symbol-scope tween spans in symbol-local frames", () => {
             "A|outer|OuterSymbol|6|12.5|7",
             "S|0|0|OuterLayer|255|1|0,0;20,0;20,10;0,10",
             "E|0|3|0|25",
-            "G|3|5|0|0|5|6|10|20|0|1|1|30|40|90|2|0.5",
+            "G|3|5|0|0|5|6|10|20|0|1|1|30|40|90|2|0.5|OuterLayer",
             "D|1|OuterLayer|tween-baked|classic",
         ].join("\n"),
         false,
@@ -367,6 +368,7 @@ test("protocol parses symbol-scope tween spans in symbol-local frames", () => {
             end: 5,
             slot: "0:0",
             ease: 0,
+            item: "OuterLayer",
             anchor: { x: 5, y: 6 },
             startTransform: { x: 10, y: 20, rotation: 0, scaleX: 1, scaleY: 1 },
             endTransform: { x: 30, y: 40, rotation: 90, scaleX: 2, scaleY: 0.5 },
@@ -441,7 +443,7 @@ test("protocol rejects malformed symbol definitions, instances and scoped rows",
     // Symbol rows use symbol-local frames and the symbol's own timeline length.
     assert.throws(() => run([symbol, "S|4|0|OuterLayer|255|1|0,0;20,0;20,10;0,10"]), /outside the timeline/);
     assert.throws(() => run([symbol, "E|0|4|0|0"]), /invalid Lottie ease span/);
-    assert.throws(() => run([symbol, "G|0|4|0|0|0|0|0|0|0|1|1|9|0|0|1|1"]), /invalid Lottie group span/);
+    assert.throws(() => run([symbol, "G|0|4|0|0|0|0|0|0|0|1|1|9|0|0|1|1|OuterLayer"]), /invalid Lottie group span/);
     assert.throws(() => run([symbol, "D|0|OuterLayer|tween-baked|"]), /invalid diagnostic/);
 });
 
@@ -470,16 +472,16 @@ test("protocol accepts a group span starting before the requested range", () => 
     // META: 8 timeline frames, requested 2..5. A row frame before 2 is accepted only for G, and only
     // when its terminal reaches past the range start.
     const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|2|5";
-    const parsed = parseExtraction(`${meta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    const parsed = parseExtraction(`${meta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer`, false);
     assert.equal(parsed.groupSpans[0].start, -2);
     assert.equal(parsed.groupSpans[0].end, 3);
     for (const row of [
         // The terminal equals the range start, so the span lies entirely before the range.
-        "G|0|2|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5",
+        "G|0|2|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer",
         // Compact spans need both endpoints inside the range.
         "E|0|3|2|0",
         // A negative absolute frame is never a valid span start.
-        "G|-1|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5",
+        "G|-1|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer",
     ]) {
         assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /outside the requested frame range/, row);
     }
@@ -487,13 +489,14 @@ test("protocol accepts a group span starting before the requested range", () => 
 
 test("protocol parses and validates group transform rows", () => {
     const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|4|0|3";
-    const parsed = parseExtraction(`${meta}\nG|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    const parsed = parseExtraction(`${meta}\nG|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer`, false);
     assert.deepEqual(parsed.groupSpans, [
         {
             start: 0,
             end: 3,
             slot: "2:0",
             ease: 25,
+            item: "Layer",
             anchor: { x: 10, y: 20 },
             startTransform: { x: 30, y: 40, rotation: 0, scaleX: 1, scaleY: 1 },
             endTransform: { x: 50, y: 60, rotation: 90, scaleX: 2, scaleY: 0.5 },
@@ -501,34 +504,35 @@ test("protocol parses and validates group transform rows", () => {
     ]);
     for (const row of [
         "G|0|3|2|25|10|20|30|40|0|1|1|50|60|90|2",
-        "G|0|3|2|101|10|20|30|40|0|1|1|50|60|90|2|1",
-        "G|0|1|2|0|10|20|30|40|0|1|1|50|60|90|2|1",
+        "G|0|3|2|101|10|20|30|40|0|1|1|50|60|90|2|1|Layer",
+        "G|0|1|2|0|10|20|30|40|0|1|1|50|60|90|2|1|Layer",
     ]) {
         assert.throws(() => parseExtraction(`${meta}\n${row}`, false), /invalid Lottie group span/);
     }
     // A degenerate G row (terminal === start) is an explicit hold key at that frame.
-    const hold = parseExtraction(`${meta}\nG|2|2|2|0|10|20|30|40|0|1|1|30|40|0|1|1`, false);
+    const hold = parseExtraction(`${meta}\nG|2|2|2|0|10|20|30|40|0|1|1|30|40|0|1|1|Layer`, false);
     assert.deepEqual(hold.groupSpans[0], {
         start: 2,
         end: 2,
         slot: "2:0",
         ease: 0,
+        item: "Layer",
         anchor: { x: 10, y: 20 },
         startTransform: { x: 30, y: 40, rotation: 0, scaleX: 1, scaleY: 1 },
         endTransform: { x: 30, y: 40, rotation: 0, scaleX: 1, scaleY: 1 },
     });
     assert.throws(
-        () => parseExtraction(`${meta}\nG|2|1|2|0|10|20|30|40|0|1|1|30|40|0|1|1`, false),
+        () => parseExtraction(`${meta}\nG|2|1|2|0|10|20|30|40|0|1|1|30|40|0|1|1|Layer`, false),
         /invalid Lottie group span/,
     );
     // A span may end after the exported range but must stay inside the timeline.
     const clippedMeta = "META|/tmp/movie.fla|movie.fla|24|550|400|8|0|3";
-    const clipped = parseExtraction(`${clippedMeta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false);
+    const clipped = parseExtraction(`${clippedMeta}\nG|0|5|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer`, false);
     assert.equal(clipped.groupSpans[0].end, 5);
     // E is asymmetric on purpose: a compact path is two keys, so its terminal must be exported.
     assert.throws(() => parseExtraction(`${clippedMeta}\nE|0|5|2|25`, false), /invalid Lottie ease span/);
     assert.throws(
-        () => parseExtraction(`${clippedMeta}\nG|0|8|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5`, false),
+        () => parseExtraction(`${clippedMeta}\nG|0|8|2|25|10|20|30|40|0|1|1|50|60|90|2|0.5|Layer`, false),
         /invalid Lottie group span/,
     );
 });

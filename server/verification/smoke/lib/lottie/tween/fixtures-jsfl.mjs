@@ -610,11 +610,16 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
         // MovieClip, so the hold pseudo-span shares an instance row with its `tm`.
         tween_hold_g3: { layers: [[[0, 0, 40, 20]]], frames: 3 },
         tween_hold_mc3: { layers: [[[0, 0, 40, 20]]], frames: 3, itemType: "movie clip" },
+        // The item swapped in at an alpha span's end keyframe; a different length proves the row.
+        tween_hold_mc5: { layers: [[[0, 0, 40, 20]]], frames: 5, itemType: "movie clip" },
     };
     const itemNames = new Set();
     for (const spec of specs) {
         if (spec.item && spec.item !== "tween_box") {
             itemNames.add(spec.item);
+        }
+        if (spec.endSwapItem) {
+            itemNames.add(spec.endSwapItem);
         }
         for (const key of spec.keys ?? []) {
             if (key.libraryItem) {
@@ -639,6 +644,33 @@ export function buildTweenFixtureCode(pathURI, stage, fixture) {
                             doc.selection = [timeline.layers[index].frames[keySpec.frame].elements[0]];
                             doc.swapElement(keySpec.libraryItem);
                         }
+`
+        : "";
+    // An end-keyframe item swap authors the new item on the span's terminal key: the probe
+    // (docs/animate-quirks.md) swapped first and set the alpha on the swapped instance after.
+    const endSwapCode = specs.some((spec) => spec.endSwapItem)
+        ? `                    if (spec.endSwapItem) {
+                        var swapSpec = spec.spans[spec.spans.length - 1];
+                        timeline.currentLayer = index;
+                        timeline.currentFrame = swapSpec.end;
+                        var swapTarget = timeline.layers[index].frames[swapSpec.end].elements[0];
+                        if (!swapTarget || !swapTarget.libraryItem ||
+                            String(swapTarget.libraryItem.name) === String(spec.endSwapItem)) {
+                            throw new Error(spec.layer + " end swap target differs");
+                        }
+                        doc.selectNone();
+                        doc.selection = [swapTarget];
+                        doc.swapElement(spec.endSwapItem);
+                        doc.selectNone();
+                        var swappedTarget = timeline.layers[index].frames[swapSpec.end].elements[0];
+                        if (!swappedTarget || !swappedTarget.libraryItem ||
+                            String(swappedTarget.libraryItem.name) !== String(spec.endSwapItem)) {
+                            throw new Error(spec.layer + " end swap readback differs");
+                        }
+                        if (spec.endSwapAlpha !== undefined) {
+                            setElementAlpha(swappedTarget, spec.endSwapAlpha, spec.layer + " end swap");
+                        }
+                    }
 `
         : "";
     const colorCode = specs.some((spec) => (spec.colorFrames ?? []).length > 0)
@@ -918,7 +950,7 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                             setElementAlpha(keyElement, keySpec.alpha, spec.layer + " key " + keySpec.frame);
                         }
 ${swapCode}                    }
-                    for (var tweenSpanIndex = 0; tweenSpanIndex < spec.spans.length; tweenSpanIndex++) {
+${endSwapCode}                    for (var tweenSpanIndex = 0; tweenSpanIndex < spec.spans.length; tweenSpanIndex++) {
                         var spanSpec = spec.spans[tweenSpanIndex];
                         timeline.currentLayer = index;
                         timeline.createMotionTween(spanSpec.start, spanSpec.end);

@@ -77,7 +77,13 @@ function isConvex(vertices: [number, number][]): boolean {
 
 test("convert omits a gradient slot that also carries a group tween", () => {
     const result = convert(
-        extractionWithRows("/tmp/movie.fla", [row(0), row(1), row(2), "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1"], 0, 2, 3),
+        extractionWithRows(
+            "/tmp/movie.fla",
+            [row(0), row(1), row(2), "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer"],
+            0,
+            2,
+            3,
+        ),
     );
     // The Lottie path would need the gradient transform and the tween group transform at once.
     assert.deepEqual(result.diagnostics, [

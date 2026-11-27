@@ -137,6 +137,18 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             var alphaClipKind = alphaSpan ? movieClipAlphaKind(spanFrame) : null;
             if (alphaClipKind === "unreadable" || (alphaClipKind === "multi" && !stageScope)) continue;
             var alphaMovieClip = alphaClipKind === "multi";
+            // Ticket 01 probe: the end keyframe belongs to the item it holds there, so an item swap
+            // at N leaves the old item's row ending at N-1 and starts the new item's row at N.
+            var alphaEndSwap = false;
+            if (alphaMovieClip) {
+                var swapEndEl = spanLayerInfo.frames[spanIndex].elements.length === 1 &&
+                    spanLayerInfo.frames[spanIndex].elements[0];
+                var swapStartEl = spanFrame.elements && spanFrame.elements.length === 1 && spanFrame.elements[0];
+                alphaEndSwap = !!(swapEndEl && swapStartEl && swapEndEl.libraryItem && swapStartEl.libraryItem &&
+                    swapEndEl.libraryItem.name !== swapStartEl.libraryItem.name);
+            }
+            // The row path reads the span's own last frame; frame N belongs to the new item.
+            var spanEnd = alphaEndSwap ? spanIndex - 1 : spanIndex;
             var result = kind, ease = spanFrame.tweenEasing;
             // The Animate probe confirmed the flags for shared and position-only custom curves.
             var customEase = spanFrame.hasCustomEase === true || spanFrame.useSingleEaseCurve === false;
@@ -184,11 +196,13 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             // the full span so every exported frame shows the full-export pose. The compact E path
             // still needs both endpoints inside the range below. An alpha span flattens instead, so
             // its per-frame opacity keys and transform ride the same baked layer.
+            // A span whose own frames are one or none (an end swap leaves spanEnd at N-1) cannot form
+            // a G span, and its terminal must sit past the range start to be read at all.
             if ((!alphaSpan || alphaMovieClip) && result === "classic" && (customEase || typeof ease === "number") &&
-                spanIndex - spanStart > 1) {
+                spanEnd - spanStart > 1 && spanEnd > from) {
                 var beforeRange = spanStart < from;
                 var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
-                var endEl = spanLayerInfo.frames[spanIndex].elements.length === 1 && spanLayerInfo.frames[spanIndex].elements[0];
+                var endEl = spanLayerInfo.frames[spanEnd].elements.length === 1 && spanLayerInfo.frames[spanEnd].elements[0];
                 // Anchor-only Classic metadata can sit on a raw shape element, which has no matrix.
                 var endpoints = startEl && endEl && startEl.matrix && endEl.matrix;
                 var startAngle = endpoints ? Math.atan2(startEl.matrix.b, startEl.matrix.a) * 180 / Math.PI : 0;
@@ -227,7 +241,7 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                 else if (total !== null && Math.abs(total) > 0.001) {
                     // A pre-range span is admitted as a row even for a compact target, matching the
                     // non-rotating branch below so its playhead carries the range-start offset.
-                    var rotateTarget = instanceSpanTarget(state, spanLayerInfo.frames, spanIndex, startEl, stageScope,
+                    var rotateTarget = instanceSpanTarget(state, spanLayerInfo.frames, spanEnd, startEl, stageScope,
                         beforeRange);
                     // Recorded slice: a multi-frame target admits only an auto/zero-turn span (the
                     // live-probed rotation; docs/adr/0008). Auto with a nonzero turn count or another
@@ -237,14 +251,14 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                         (rotateMode !== "auto" || turns !== 0)) {
                         result = "rotation-mode";
                     } else {
-                        result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
+                        result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanEnd,
                             ease, customEase, total, rotateTarget ? "rotation" : "shape", startEl);
                     }
-                } else if (instanceSpanTarget(state, spanLayerInfo.frames, spanIndex, startEl, stageScope, beforeRange)) {
+                } else if (instanceSpanTarget(state, spanLayerInfo.frames, spanEnd, startEl, stageScope, beforeRange)) {
                     // A non-rotating span on a nested Graphic or a stage MovieClip keeps one shared
                     // precomp instead of flattening the target per frame; the compact E path stays
                     // only for the single E-compactable placement (see keepsCompactPath).
-                    result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanIndex,
+                    result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanEnd,
                         ease, customEase, 0, "instance", startEl);
                 } else if (spanStart >= from && spanIndex <= to) {
                     var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
@@ -253,7 +267,10 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                 }
             }
             if (alphaMovieClip && result === "group") {
-                layerGroups[layerGroups.length - 1].alphaMovieClip = true;
+                var groupCandidate = layerGroups[layerGroups.length - 1];
+                groupCandidate.alphaMovieClip = true;
+                // Marks the last frame that belongs to the old item: frame N starts the new item's row.
+                groupCandidate.endSwap = alphaEndSwap;
             }
             // A MovieClip whose alpha span cannot take the row/G path is omitted rather than
             // flattened with a frozen playhead; a specific conversion failure keeps its reason.
@@ -283,7 +300,10 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                             groupReason = "classic";
                         }
                     }
-                    for (var groupFrame = groupSpan.start; groupFrame < groupSpan.end; groupFrame++) {
+                    // An end swap's frame N-1 is inside the old span but outside [start, end);
+                    // include it so no old frame keeps the committed "group" result.
+                    var groupLimit = groupSpan.end + (groupSpan.endSwap ? 1 : 0);
+                    for (var groupFrame = groupSpan.start; groupFrame < groupLimit; groupFrame++) {
                         bakeResults[bakeKey(scope, spanLayer, groupFrame)] = groupReason;
                     }
                 }

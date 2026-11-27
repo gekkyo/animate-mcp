@@ -687,6 +687,39 @@ export const CLASSIC_FIXTURES = {
         groupRotations: [],
         includeShapeMotion: false,
     },
+    // A Classic alpha span whose end keyframe carries another MovieClip: the old item's row ends
+    // at N-1 and the new item starts its own row at N (ticket 02, probe in docs/animate-quirks.md).
+    "alpha-end-swap": {
+        stageHeight: 80,
+        specs: [
+            {
+                layer: "smoke_alpha_end_swap",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 25,
+                alphaStart: 100,
+                alphaEnd: 25,
+                spans: [{ start: 0, end: 10, ease: 0 }],
+                keys: [{ frame: 10 }],
+                endSwapItem: "tween_hold_mc5",
+                endSwapAlpha: 25,
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_alpha_end_swap",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "group",
+                alphaHoldKeys: true,
+                // The old item's row covers frames 0-9; frame 10 is the new item's own static row.
+                alphaKeyAt: [{ frame: 0, value: 100 }],
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
     // Custom/per-property Classic alpha easing: the exporter bakes per frame rather than writing a
     // curve. Authoring uses frame.setCustomEase (the Ticket 04 probe's API).
     "alpha-ease": {

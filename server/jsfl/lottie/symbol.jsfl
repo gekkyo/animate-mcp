@@ -153,7 +153,17 @@ function instanceOrigin(state, layer, layerIndex, frameIndex, itemName, movieCli
  * @returns The run's instance, frame ends and playback origin, or null when the layer stays baked.
  */
 function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, allowMovieClip, scopeKey) {
-    var motionTransformFrames = state.motionTransformFrames;
+    var motionTransformFrames = state.motionTransformFrames, groupStarts = state.groupStarts,
+        groupSuppress = state.groupSuppress;
+    /**
+     * Tells whether another row (a committed group run) already reads this frame's slot.
+     * @param index Zero-based scope frame.
+     * @returns True when the frame belongs to a grouped run.
+     */
+    function groupFrame(index) {
+        var key = bakeKey(scopeKey, layerIndex, index);
+        return !!(groupStarts[key] || groupSuppress[key]);
+    }
     var itemName = instance.libraryItem ? instance.libraryItem.name : "";
     var symbolType = instanceBehavior(instance);
     var movieClip = symbolType === SYMBOL_MOVIE_CLIP;
@@ -162,6 +172,8 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
     // instance row would share a slot with a contour and the converter would refuse the export.
     // Blank frames only bound the run; the layer reserves their slot (see extractScope).
     for (var probe = from; probe <= to; probe++) {
+        // A grouped run owns its frames' slots; a row after an item swap starts past them.
+        if (groupFrame(probe)) continue;
         var probeFrame = layer.frames[probe];
         if (!probeFrame) continue;
         var probeElements = probeFrame.elements;
@@ -177,7 +189,7 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
      * @returns The frame's instance, or null when the slot is not a static symbol element.
      */
     function readSlot(index) {
-        if (index < from || index > to) return null;
+        if (index < from || index > to || groupFrame(index)) return null;
         if (motionTransformFrames[bakeKey(scopeKey, layerIndex, index)] !== undefined) return null;
         var frame = layer.frames[index];
         if (!frame || !frame.elements || frame.elements.length !== 1) return null;

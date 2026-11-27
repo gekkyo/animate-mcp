@@ -132,8 +132,8 @@ test("five instances of one symbol share a precomp at or below 13% of the baked 
         hierarchyRows.push(`I|${index}|sym|Instance${index}|loop|0|0|${frameCount}|1|0|0|1|0|${index * 80}|100`);
     }
     hierarchyRows.push(
-        "G|0|59|0|0|0|0|0|0|0|1|1|118|0|15|1|1",
-        "G|0|59|2|0|0|0|0|0|0|1|1|177|0|30|1|1",
+        "G|0|59|0|0|0|0|0|0|0|1|1|118|0|15|1|1|sym",
+        "G|0|59|2|0|0|0|0|0|0|1|1|177|0|30|1|1|sym",
         "A|sym|Sym|1|0|0",
         "S|0|0|Layer|16711680|1|0,0;40,0;40,20;0,20",
     );

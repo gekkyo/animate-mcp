@@ -15,7 +15,7 @@ test("convert emits a G span as a local path inside an animated transform group"
     const result = animation([
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
         "S|2|0|Layer|16711680|1|20,30;30,30;30,40;20,40",
-        "G|0|2|0|25|10|20|30|40|0|1|1|40|50|90|2|0.5",
+        "G|0|2|0|25|10|20|30|40|0|1|1|40|50|90|2|0.5|Layer",
     ]);
     const group = result.animation.layers[0].shapes?.find((item): item is LottieGroup => item.ty === "gr");
     assert.ok(group?.it);
@@ -123,8 +123,8 @@ test("convert merges multiple and partial G spans into one animated transform", 
     // Adjacent spans share their endpoint key: N spans produce N+1 keys for one layer.
     const adjacent = run(6, [
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1|Layer",
     ]);
     const shared = keysOf(adjacent);
     assert.deepEqual(summary(shared.position), [
@@ -141,8 +141,8 @@ test("convert merges multiple and partial G spans into one animated transform", 
     // `e === s` would still ramp toward the next span's pose.
     const partial = run(8, [
         "S|2|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|2|4|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-        "G|5|7|0|0|0|0|20|0|0|1|1|30|0|0|1|1",
+        "G|2|4|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+        "G|5|7|0|0|0|0|20|0|0|1|1|30|0|0|1|1|Layer",
     ]);
     assert.deepEqual(summary(keysOf(partial).position), [
         { t: 0, s: [0, 0], e: [0, 0] },
@@ -156,8 +156,8 @@ test("convert merges multiple and partial G spans into one animated transform", 
     // Each span continues the previous unwrapped rotation so the shared key cannot spin backwards.
     const wrapped = run(6, [
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|0|2|0|0|0|0|0|0|350|1|1|10|0|370|1|1",
-        "G|2|5|0|0|0|0|10|0|10|1|1|30|0|30|1|1",
+        "G|0|2|0|0|0|0|0|0|350|1|1|10|0|370|1|1|Layer",
+        "G|2|5|0|0|0|0|10|0|10|1|1|30|0|30|1|1|Layer",
     ]);
     assert.deepEqual(summary(keysOf(wrapped).rotation), [
         { t: 0, s: [350], e: [370] },
@@ -166,7 +166,11 @@ test("convert merges multiple and partial G spans into one animated transform", 
     ]);
 
     // A span may end past the exported range; its terminal key still drives the visible frames.
-    const clipped = run(8, ["S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10", "G|0|5|0|0|0|0|0|0|0|1|1|50|90|0|1|1"], 3);
+    const clipped = run(
+        8,
+        ["S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10", "G|0|5|0|0|0|0|0|0|0|1|1|50|90|0|1|1|Layer"],
+        3,
+    );
     assert.deepEqual(summary(keysOf(clipped).position), [
         { t: 0, s: [0, 0], e: [50, 90] },
         { t: 5, s: [50, 90] },
@@ -177,8 +181,8 @@ test("convert prefers the next span's source pose on a shared adjacent key", () 
     const result = spanAnimation([
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
         // The spans disagree by 0.4 px at the shared frame, inside the 0.5 px group tolerance.
-        "G|0|2|0|0|0|0|0|0|0|1|1|10.4|0|0|1|1",
-        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10.4|0|0|1|1|Layer",
+        "G|2|5|0|0|0|0|10|0|0|1|1|30|0|0|1|1|Layer",
     ]);
     const position = groupedTransformKeys(result).position;
     assert.deepEqual(
@@ -198,17 +202,21 @@ test("convert refuses adjacent spans whose shared frame disagrees beyond group t
      * @returns Converted animation, or throws for an inconsistent row set.
      */
     const disagreeing = (second: string) =>
-        spanAnimation(["S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10", "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1", second]);
+        spanAnimation([
+            "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
+            "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+            second,
+        ]);
     // 2 px breaks the 0.5 px position tolerance; 2 degrees breaks the 1 degree rotation one.
-    assert.throws(() => disagreeing("G|2|5|0|0|0|0|12|0|0|1|1|30|0|0|1|1"), /disagree at shared frame 2/);
-    assert.throws(() => disagreeing("G|2|5|0|0|0|0|10|0|2|1|1|30|0|2|1|1"), /disagree at shared frame 2/);
+    assert.throws(() => disagreeing("G|2|5|0|0|0|0|12|0|0|1|1|30|0|0|1|1|Layer"), /disagree at shared frame 2/);
+    assert.throws(() => disagreeing("G|2|5|0|0|0|0|10|0|2|1|1|30|0|2|1|1|Layer"), /disagree at shared frame 2/);
     // Anchors differ by 1 px, so the spans cannot share the layer-wide pivot fit.
     assert.throws(
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-                "G|2|5|0|0|1|0|10|0|0|1|1|30|0|0|1|1",
+                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+                "G|2|5|0|0|1|0|10|0|0|1|1|30|0|0|1|1|Layer",
             ]),
         /different pivots/,
     );
@@ -219,7 +227,7 @@ test("convert rejects a slot that carries both compact and group spans", () => {
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1",
+                "G|0|5|0|0|0|0|0|0|0|1|1|30|0|0|1|1|Layer",
                 "E|0|5|0|0",
             ]),
         /both ease and group spans/,
@@ -230,8 +238,8 @@ test("convert unwraps a span start to the shortest local join across the 180-deg
     // The first span ends at 170; the second starts at the same pose written as -170, so it joins at 190.
     const wrapped = spanAnimation([
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|0|3|0|0|0|0|0|0|170|1|1|10|0|170|1|1",
-        "G|6|9|0|0|0|0|-170|0|-170|1|1|20|0|-150|1|1",
+        "G|0|3|0|0|0|0|0|0|170|1|1|10|0|170|1|1|Layer",
+        "G|6|9|0|0|0|0|-170|0|-170|1|1|20|0|-150|1|1|Layer",
     ]);
     const rotation = groupedTransformKeys(wrapped).rotation;
     assert.deepEqual(
@@ -247,8 +255,8 @@ test("convert unwraps a span start to the shortest local join across the 180-deg
     for (const start of [180, -180]) {
         const result = spanAnimation([
             "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-            "G|0|3|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-            `G|6|9|0|0|0|0|${start}|0|${start}|1|1|20|0|${start}|1|1`,
+            "G|0|3|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+            `G|6|9|0|0|0|0|${start}|0|${start}|1|1|20|0|${start}|1|1|Layer`,
         ]);
         const key = groupedTransformKeys(result).rotation[2];
         assert.deepEqual([key.t, key.s, key.e], [6, [180], [180]]);
@@ -261,8 +269,8 @@ test("convert holds a gap pose until the next span's key", () => {
             "META|/tmp/movie.fla|movie.fla|24|550|400|11|0|10",
             "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
             // Two half turns with a gap: 0->40, held, then 100->130.
-            "G|0|4|0|0|0|0|0|0|0|1|1|40|0|40|1|1",
-            "G|7|10|0|0|0|0|20|0|100|1|1|30|0|130|1|1",
+            "G|0|4|0|0|0|0|0|0|0|1|1|40|0|40|1|1|Layer",
+            "G|7|10|0|0|0|0|20|0|100|1|1|30|0|130|1|1|Layer",
         ].join("\n"),
     );
     const group = result.animation.layers[0].shapes?.find((item): item is LottieGroup => item.ty === "gr");
@@ -286,10 +294,10 @@ test("convert holds a gap pose until the next span's key", () => {
 test("convert writes an explicit off-pose hold key between spans", () => {
     const result = spanAnimation([
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
         // A degenerate G row: one pose held on frame 3, 40 px and 15 deg away from either span.
-        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
-        "G|4|6|0|0|0|0|100|0|30|1|1|130|0|60|1|1",
+        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
+        "G|4|6|0|0|0|0|100|0|30|1|1|130|0|60|1|1|Layer",
     ]);
     const transform = groupedTransformKeys(result);
     assert.deepEqual(
@@ -321,8 +329,8 @@ test("convert writes an explicit off-pose hold key between spans", () => {
 test("convert writes a tail hold key after the last span", () => {
     const result = spanAnimation([
         "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+        "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+        "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
     ]);
     const transform = groupedTransformKeys(result);
     assert.deepEqual(
@@ -353,8 +361,8 @@ test("convert rejects malformed hold rows", () => {
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40.1|0|15|1.3|1.3",
+                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40.1|0|15|1.3|1.3|Layer",
             ]),
         /hold span with different endpoint poses/,
     );
@@ -363,21 +371,21 @@ test("convert rejects malformed hold rows", () => {
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "G|0|6|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+                "G|0|6|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
             ]),
         /hold span inside a tween span/,
     );
     // A hold cannot share a span endpoint either.
     for (const hold of [
-        "G|0|0|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
-        "G|2|2|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+        "G|0|0|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
+        "G|2|2|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
     ]) {
         assert.throws(
             () =>
                 spanAnimation([
                     "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                    "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
+                    "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
                     hold,
                 ]),
             /hold span inside a tween span/,
@@ -388,9 +396,9 @@ test("convert rejects malformed hold rows", () => {
         () =>
             spanAnimation([
                 "S|0|0|Layer|16711680|1|0,0;10,0;10,10;0,10",
-                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1",
-                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
-                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3",
+                "G|0|2|0|0|0|0|0|0|0|1|1|10|0|0|1|1|Layer",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
+                "G|3|3|0|0|0|0|40|0|15|1.3|1.3|40|0|15|1.3|1.3|Layer",
             ]),
         /duplicate hold spans/,
     );
