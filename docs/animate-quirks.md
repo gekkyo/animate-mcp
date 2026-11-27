@@ -182,7 +182,7 @@ element to frame 1 (frames 1-2 held the original pose, `startFrame 1`); author t
 
 ## Probing an unknown Animate API
 
-Start a new probe from `server/verification/probe-session.mjs` (`runProbe`: client, call log, no-documents gate, own-document close, `expectUnchanged`, summary.json) and `server/verification/pixel-compare.mjs` (`compareRegions`: gate on `interior`, which excludes the 1px outline band; `full` is informational); the fixture, readback and render stay in the probe.
+Start a new probe from `server/verification/probe-session.mjs` (`runProbe`: client, call log, no-documents gate, own-document close, `expectUnchanged`, summary.json) and `server/verification/pixel-compare.mjs` (`compareRegions`: gate on `interior`, which excludes the 1px outline band; partial alpha from either image joins that band, so a translucent fill's color is only checked by the informational `full` stats, with the 15% band share (`MAX_BAND_FRACTION`) as the only guard); the fixture, readback and render stay in the probe.
 
 Instance alpha in a probe fixture comes from `d.selection = [el]; d.setInstanceAlpha(50)`: writing `colorMode`/`colorAlphaPercent` reads back `advanced` and the exporter omits it as `color-effect`. A published CreateJS PNG has a transparent background, so composite that expected PNG over white before `compareRegions`; pass the rendered PNG with its own alpha (the difference composites it internally, and dotLottie's seam coverage joins the band only with true alpha). Otherwise a translucent fill reads as an outline band (runs `verification-runs/nested-clip-alpha-canvas-20261127T012500Z` and `verification-runs/flat-clip-alpha-as3-20261127T015557Z` hit this).
 
