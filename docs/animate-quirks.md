@@ -188,6 +188,8 @@ Instance alpha in a probe fixture comes from `d.selection = [el]; d.setInstanceA
 
 `runProbe` refuses a run dir holding anything but `probe.mjs`/`probe.log`: redirect stdout outside the dir, and start every retry in a new empty dir because a failed run leaves `summary.json`. Authoring a Motion span on a second layer needs `t.setSelectedLayers(layer, true)` and `t.setSelectedFrames(0,1)` before `createMotionObject`; the span's per-frame readback reports the same base x on every frame, so check movement from `exportPNG` captures (evidence: `verification-runs/motion-parent-alpha-child-as3-20261127T035649Z`).
 
+A Motion span authored inside a symbol: `setMotionObjectXML` without an `Alpha_Amount` channel resets the inner instance alpha to 0 (write a constant `Alpha_Amount` channel, e.g. 50→50), and Animate's `exportPNG` frame 1 is blank for such a span, so compare frames 6 and 11 (evidence `verification-runs/motion-in-symbol-alpha-as3-20261127T041021Z`).
+
 To rerun a probe after changing the comparison or converter, copy its `probe.mjs` into a new empty `verification-runs/<name>-rerun-<UTC>/` (the run dir comes from `import.meta.url`, so nothing needs editing), run `npm run check:probe-scripts -- <dir>/`, then cite the rerun next to the original run.
 
 When documenting an Animate behaviour before a real-Animate probe, mark it `unverified:` and close it only with a passing run directory.
