@@ -14,9 +14,10 @@ export const PLAYER_SHA256 = "2eb762973aec914d981f426123040bfac9d26217239605e225
  * @param playerBytes Pinned local lottie-web bundle.
  * @param browserPath Local Chrome executable.
  * @param use Callback receiving the loaded page and the player's reported version.
+ * @param renderer lottie-web renderer, `svg` (default) or `canvas`.
  * @returns The callback's result, after the browser is closed.
  */
-export async function withLottiePlayer(animation, playerBytes, browserPath, use) {
+export async function withLottiePlayer(animation, playerBytes, browserPath, use, renderer = "svg") {
     let browser;
     try {
         browser = await chromium.launch({ headless: true, executablePath: browserPath });
@@ -30,11 +31,14 @@ export async function withLottiePlayer(animation, playerBytes, browserPath, use)
             `<div id="stage" style="width:${animation.w}px;height:${animation.h}px;background:white"></div>`,
         );
         await page.addScriptTag({ content: playerBytes.toString("utf8") });
+        await page.evaluate((name) => {
+            globalThis.__lottieRenderer = name;
+        }, renderer);
         await page.evaluate((data) => {
             globalThis.__lottieStatus = "loading";
             const instance = globalThis.lottie.loadAnimation({
                 container: globalThis.document.getElementById("stage"),
-                renderer: "svg",
+                renderer: globalThis.__lottieRenderer,
                 loop: false,
                 autoplay: false,
                 animationData: data,
