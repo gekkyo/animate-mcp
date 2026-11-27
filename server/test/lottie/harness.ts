@@ -116,6 +116,7 @@ type TweenSpanFixture = {
  * @param options.copySceneIndex Copy document's active scene index (defaults to `sceneIndex`).
  * @param options.cleanupError Whether copy cleanup raises an error.
  * @param options.closeError Whether closing the disposable copy throws.
+ * @param options.closeDirtiesOriginal Whether closing the disposable copy marks the original as modified.
  * @param options.closeKeepsDocument Whether closing returns without closing the document.
  * @param options.closeReplacesCopyWithUnsavedEntry Whether closing leaves a pathless entry with the copy's name.
  * @param options.closeKeepsActiveWithoutListing Whether closing removes the copy from the list but leaves it active.
@@ -270,6 +271,8 @@ export async function runExportLottieJsfl(options: {
     copySceneIndex?: number;
     cleanupError?: boolean;
     closeError?: boolean;
+    /** Marks the original modified when the copy closes, to model export changing the source. */
+    closeDirtiesOriginal?: boolean;
     /** Whether closing the copy returns without closing the document. */
     closeKeepsDocument?: boolean;
     /** Whether closing replaces the copy with a pathless list entry carrying the copy's name. */
@@ -1174,6 +1177,9 @@ export async function runExportLottieJsfl(options: {
                 closeAttempted = true;
                 if (options.closeError) {
                     throw new Error("copy close failed");
+                }
+                if (options.closeDirtiesOriginal) {
+                    originalDirty = true;
                 }
                 if (options.closeKeepsDocument) {
                     return;

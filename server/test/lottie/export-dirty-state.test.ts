@@ -60,6 +60,21 @@ test("Lottie export samples a stage Motion span on the copy and leaves the origi
     );
 });
 
+test("Lottie export fails when the original becomes modified during the export", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Move" }],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [rotation(0, 10, 0), rotation(30, 50, 10), rotation(60, 100, 20)],
+        },
+        closeDirtiesOriginal: true,
+    });
+    assert.match(String(run.error), /changed the original document state/);
+});
+
 test("Lottie export samples a symbol Motion span without a Classic span on the copy", async () => {
     const run = await runGroupExport({
         symbols: [
