@@ -190,6 +190,7 @@ export async function runRenderSection(ctx) {
     for (let y = 300; y < 380; y++) {
         for (let x = 0; x < 100; x++) {
             const offset = (y * animateAlpha.width + x) * 4;
+            // 50% alpha is 127 in an Animate PNG (verification-runs/flat-clip-alpha-as3-20261127T015557Z).
             // Only the 50% instance draws translucent pixels here; skip empty, opaque and edge pixels of others.
             const alpha = animateAlpha.data[offset + 3];
             if (alpha < 120 || alpha > 135) {
