@@ -186,6 +186,8 @@ Start a new probe from `server/verification/probe-session.mjs` (`runProbe`: clie
 
 Instance alpha in a probe fixture comes from `d.selection = [el]; d.setInstanceAlpha(50)`: writing `colorMode`/`colorAlphaPercent` reads back `advanced` and the exporter omits it as `color-effect`. A published CreateJS PNG has a transparent background, so composite both images over white before `compareRegions`; otherwise a translucent fill reads as an outline band (runs `verification-runs/nested-clip-alpha-canvas-20261127T012500Z` and `verification-runs/flat-clip-alpha-as3-20261127T015557Z` hit this).
 
+`runProbe` refuses a run dir holding anything but `probe.mjs`/`probe.log`: redirect stdout outside the dir, and start every retry in a new empty dir because a failed run leaves `summary.json`. Authoring a Motion span on a second layer needs `t.setSelectedLayers(layer, true)` and `t.setSelectedFrames(0,1)` before `createMotionObject`; the span's per-frame readback reports the same base x on every frame, so check movement from `exportPNG` captures (evidence: `verification-runs/motion-parent-alpha-child-as3-20261127T035649Z`).
+
 To rerun a probe after changing the comparison or converter, copy its `probe.mjs` into a new empty `verification-runs/<name>-rerun-<UTC>/` (the run dir comes from `import.meta.url`, so nothing needs editing), run `npm run check:probe-scripts -- <dir>/`, then cite the rerun next to the original run.
 
 When documenting an Animate behaviour before a real-Animate probe, mark it `unverified:` and close it only with a passing run directory.
