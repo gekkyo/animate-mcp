@@ -200,7 +200,9 @@ export async function runProbe({ runDir, summary = {}, client: injectedClient },
     try {
         const unexpected = (await readdir(runDir)).filter((name) => !["probe.mjs", "probe.log"].includes(name));
         if (unexpected.length) {
-            throw new Error(`Refusing to run in ${runDir}: unexpected entries ${unexpected.join(", ")}`);
+            throw new Error(
+                `Refusing to run in ${runDir}: unexpected entries ${unexpected.join(", ")}; use a new empty run dir (a failed run leaves summary.json) and redirect stdout outside it`,
+            );
         }
         Object.assign(summary, { runDir, node: process.version });
         if (injectedClient) {
