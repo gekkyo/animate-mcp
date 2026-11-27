@@ -57,21 +57,21 @@ function convertedAlphaValues(frames, start, end) {
 }
 
 /**
- * Tells whether a span's target is a MovieClip whose playback would freeze on the flattened
- * per-frame path (each converted keyframe reads inner frame 0). A frame count Animate did not
- * return is treated as unsafe, so the span keeps the conventional omission.
+ * Classifies a span's target when it is a MovieClip whose playback would freeze on the flattened
+ * per-frame path (each converted keyframe reads inner frame 0).
  * @param keyFrame Span start keyframe, or undefined.
- * @returns True when the keyframe holds one MovieClip instance with an unreadable or
- *     more-than-one-frame timeline.
+ * @returns "multi" for a readable multi-frame clip, "unreadable" when Animate returned no usable
+ *     frame count, else null.
  */
-function keyTargetsMultiFrameMovieClip(keyFrame) {
+function movieClipAlphaKind(keyFrame) {
     var keyElements = keyFrame && keyFrame.elements ? keyFrame.elements : [];
-    if (keyElements.length !== 1 || !symbolElement(keyElements[0])) return false;
+    if (keyElements.length !== 1 || !symbolElement(keyElements[0])) return null;
     var element = keyElements[0];
-    if (instanceBehavior(element) !== SYMBOL_MOVIE_CLIP) return false;
+    if (instanceBehavior(element) !== SYMBOL_MOVIE_CLIP) return null;
     var item = element.libraryItem;
-    if (!item || !item.timeline) return true;
-    return Number(item.timeline.frameCount) !== 1;
+    var frameCount = item && item.timeline ? Number(item.timeline.frameCount) : NaN;
+    if (!isFinite(frameCount) || Math.floor(frameCount) !== frameCount) return "unreadable";
+    return frameCount > 1 ? "multi" : null;
 }
 
 /**
@@ -132,9 +132,11 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                 }
                 continue;
             }
-            // A multi-frame or unreadable-frame-count MovieClip target would show its first inner
-            // frame on every flattened keyframe, so keep the tween omission instead of a frozen clip.
-            if (alphaSpan && keyTargetsMultiFrameMovieClip(spanFrame)) continue;
+            // Only a stage MovieClip with a readable multi-frame timeline keeps the row path; an
+            // unreadable frame count or a nested clip keeps the conservative omission.
+            var alphaClipKind = alphaSpan ? movieClipAlphaKind(spanFrame) : null;
+            if (alphaClipKind === "unreadable" || (alphaClipKind === "multi" && !stageScope)) continue;
+            var alphaMovieClip = alphaClipKind === "multi";
             var result = kind, ease = spanFrame.tweenEasing;
             // The Animate probe confirmed the flags for shared and position-only custom curves.
             var customEase = spanFrame.hasCustomEase === true || spanFrame.useSingleEaseCurve === false;
@@ -182,7 +184,7 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             // the full span so every exported frame shows the full-export pose. The compact E path
             // still needs both endpoints inside the range below. An alpha span flattens instead, so
             // its per-frame opacity keys and transform ride the same baked layer.
-            if (!alphaSpan && result === "classic" && (customEase || typeof ease === "number") &&
+            if ((!alphaSpan || alphaMovieClip) && result === "classic" && (customEase || typeof ease === "number") &&
                 spanIndex - spanStart > 1) {
                 var beforeRange = spanStart < from;
                 var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
@@ -250,6 +252,13 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                     else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
                 }
             }
+            if (alphaMovieClip && result === "group") {
+                layerGroups[layerGroups.length - 1].alphaMovieClip = true;
+            }
+            // A MovieClip whose alpha span cannot take the row/G path is omitted rather than
+            // flattened with a frozen playhead; a specific conversion failure keeps its reason.
+            if (alphaMovieClip && result !== "group" && result !== "alpha-readback" &&
+                result !== "convert-failed" && result !== "not-keyframed") result = "movieclip-alpha";
             for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
                 bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
             }
@@ -263,7 +272,9 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                 for (var groupIndex = 0; groupIndex < layerGroups.length; groupIndex++) {
                     var groupSpan = layerGroups[groupIndex];
                     var groupReason = groupFailure;
-                    if (groupSpan.instanceTarget && groupSpan.end <= to) {
+                    if (groupSpan.alphaMovieClip) {
+                        groupReason = "movieclip-alpha";
+                    } else if (groupSpan.instanceTarget && groupSpan.end <= to) {
                         groupReason = easeFallback(spanLayerInfo.frames, groupSpan.start, groupSpan.end,
                             groupSpan.ease, groupSpan.customEase);
                         if (!groupReason) {

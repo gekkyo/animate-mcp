@@ -616,7 +616,8 @@ export function assertAlphaCurve(animation, region) {
  */
 export function assertAlphaHoldKeys(animation, regions) {
     const holdRegions = regions.filter(({ alphaHoldKeys }) => alphaHoldKeys);
-    // A Classic alpha span flattens to a shape layer with animated opacity.
+    // A Classic alpha span flattens to a shape layer with animated opacity, or rides an instance
+    // row's layer opacity (a groupable stage MovieClip alpha span).
     const layers = animation.layers.filter(({ ks }) => ks?.o?.a === 1);
     assert.equal(layers.length, holdRegions.length, "one animated opacity layer per Classic alpha band");
     for (const layer of layers) {
@@ -626,8 +627,42 @@ export function assertAlphaHoldKeys(animation, regions) {
             "Classic alpha exports hold keys, not a Bézier opacity curve",
         );
         assert.ok(keys.length >= 2 && keys.length <= TWEEN_FRAME_COUNT, "Classic alpha key count");
-        assert.equal(keys[0].s[0], 100, "the fade starts at full opacity");
-        assert.equal(keys[keys.length - 1].s[0], 25, "the fade ends at 25%");
+    }
+    const keyedRegions = holdRegions.filter(({ alphaKeyAt }) => alphaKeyAt);
+    if (keyedRegions.length) {
+        // Bands whose first/last key is a lead, tail or later static alpha key state their values.
+        // A hold key covers every frame until the next key, so compare the value at the frame; each
+        // band's frames must match exactly one exported layer (order and name are not stable).
+        /** Reads a hold-key opacity at one frame.
+         * @param keys Exported opacity hold keys.
+         * @param frame Zero-based frame.
+         * @returns Opacity percent at that frame, or undefined before the first key.
+         */
+        const opacityAt = (keys, frame) => keys.reduce((value, key) => (key.t <= frame ? key.s[0] : value), undefined);
+        for (const region of keyedRegions) {
+            const matches = layers.filter((layer) =>
+                region.alphaKeyAt.every(({ frame, value }) => {
+                    const actual = opacityAt(layer.ks.o.k, frame);
+                    return actual !== undefined && Math.abs(actual - value) < 0.01;
+                }),
+            );
+            assert.equal(matches.length, 1, `${region.layer} opacity keys match exactly one exported layer`);
+            for (const layer of matches) {
+                for (let frame = 0; frame < TWEEN_FRAME_COUNT; frame++) {
+                    assert.notEqual(
+                        opacityAt(layer.ks.o.k, frame),
+                        undefined,
+                        `${region.layer} opacity covers frame ${frame}`,
+                    );
+                }
+            }
+        }
+    } else {
+        for (const layer of layers) {
+            const keys = layer.ks.o.k;
+            assert.equal(keys[0].s[0], 100, "the fade starts at full opacity");
+            assert.equal(keys[keys.length - 1].s[0], 25, "the fade ends at 25%");
+        }
     }
     const everyFrame = holdRegions.some(({ alphaFrameKeys }) => alphaFrameKeys);
     if (everyFrame) {

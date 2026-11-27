@@ -521,7 +521,7 @@ export const CLASSIC_FIXTURES = {
         includeShapeMotion: false,
     },
     // Classic alpha spans: the two ticket-02 bands (alpha 100 -> 25 with and without a numeric
-    // ease) plus a multi-frame MovieClip target that must stay on the tween omission. A separate
+    // ease); the alpha-guard fixture below covers MovieClip instance-row opacity holds. A separate
     // small document keeps the stage-read load low (docs/animate-quirks.md).
     alpha: {
         stageHeight: 160,
@@ -574,10 +574,8 @@ export const CLASSIC_FIXTURES = {
         groupRotations: [],
         includeShapeMotion: false,
     },
-    // Ticket 02 guard premise: a multi-frame MovieClip target keeps the tween omission rather than
-    // a flattened per-frame pose (the existing MovieClip probe shows the clip does not restart at
-    // a tween keyframe). A separate one-layer document keeps its sparse terminal keyframe out of
-    // the alpha hold-key bands.
+    // A stage multi-frame MovieClip keeps its playhead on the instance row while Classic alpha
+    // interpolations use per-frame opacity holds.
     "alpha-guard": {
         stageHeight: 80,
         specs: [
@@ -601,13 +599,89 @@ export const CLASSIC_FIXTURES = {
                 top: 0,
                 bottom: 70,
                 type: "motion",
-                reason: "classic",
-                omittedFrames: Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => frame),
-                expectedDiagnostics: Array.from({ length: TWEEN_FRAME_COUNT - 1 }, (_, frame) => ({
-                    frame,
-                    kind: "tween",
-                    reason: "",
-                })),
+                reason: "group",
+                alphaHoldKeys: true,
+            },
+        ],
+        groupRotations: [],
+        includeShapeMotion: false,
+    },
+    // Static alpha keys around a Classic alpha span: a later static key after the fade, and a lead/
+    // tail hold. Each keeps its own O hold value while the span's converted fade rides the same
+    // instance row; the fixture asserts both alphas and the span shape in Animate's readback.
+    "alpha-holds": {
+        stageHeight: 160,
+        specs: [
+            {
+                layer: "smoke_alpha_static_tail",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 25,
+                alphaStart: 100,
+                alphaEnd: 40,
+                spans: [{ start: 0, end: 9, ease: 0 }],
+                keys: [
+                    { frame: 9, x: 380, y: 25, alpha: 25 },
+                    { frame: 10, alpha: 40 },
+                ],
+            },
+            {
+                layer: "smoke_alpha_lead_tail",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 95,
+                alphaStart: 40,
+                alphaEnd: 40,
+                spans: [{ start: 2, end: 9, ease: 0 }],
+                keys: [
+                    { frame: 2, alpha: 100 },
+                    { frame: 9, x: 380, y: 95, alpha: 25 },
+                    { frame: 10, alpha: 40 },
+                ],
+            },
+        ],
+        regions: [
+            {
+                layer: "smoke_alpha_static_tail",
+                top: 0,
+                bottom: 70,
+                type: "motion",
+                reason: "group",
+                readback: {
+                    startType: "motion",
+                    duration: 9,
+                    middleType: "motion",
+                    middleStart: 0,
+                    endType: "none",
+                },
+                alphaHoldKeys: true,
+                alphaKeyAt: [
+                    { frame: 0, value: 100 },
+                    { frame: 9, value: 25 },
+                    { frame: 10, value: 40 },
+                ],
+            },
+            {
+                layer: "smoke_alpha_lead_tail",
+                top: 70,
+                bottom: 140,
+                type: "motion",
+                reason: "group",
+                readback: {
+                    startType: "none",
+                    duration: 2,
+                    middleType: "motion",
+                    middleStart: 2,
+                    endType: "none",
+                },
+                alphaHoldKeys: true,
+                alphaKeyAt: [
+                    { frame: 0, value: 40 },
+                    { frame: 1, value: 40 },
+                    { frame: 2, value: 100 },
+                    { frame: 9, value: 25 },
+                    { frame: 10, value: 40 },
+                ],
             },
         ],
         groupRotations: [],

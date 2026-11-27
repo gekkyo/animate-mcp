@@ -3,6 +3,49 @@ import { test } from "node:test";
 import type { LottieAnimatedTransform, LottieContour, LottieGroup } from "../../src/tools/lottie/model.js";
 import { animation, checkedConvert, seconds, shapeItems, shapeTransform, spanAnimation } from "./convert-helpers.js";
 
+test("convert zeros a partially visible MovieClip after its raised remap opacity keys", () => {
+    const result = animation([
+        "I|0|clip|Clip|movieclip|0|0|2|1|0|0|1|0|0|100|0,3",
+        "O|0|0|100",
+        "O|1|0|75",
+        "A|clip|ClipSymbol|4|0|0",
+        "S|0|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|1|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|2|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|3|0|Inner|255|1|0,0;20,0;20,10;0,10",
+    ]);
+    const instance = result.animation.layers.find(({ ty }) => ty === 0);
+    assert.ok(instance);
+    assert.deepEqual(instance.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], h: 1 },
+            { t: 1, s: [75], h: 1 },
+            { t: 2, s: [0] },
+        ],
+    });
+});
+
+test("convert zeros a constant-alpha MovieClip after its raised remap opacity", () => {
+    const result = animation([
+        "I|0|clip|Clip|movieclip|0|0|2|1|0|0|1|0|0|50|0,3",
+        "A|clip|ClipSymbol|4|0|0",
+        "S|0|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|1|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|2|0|Inner|255|1|0,0;20,0;20,10;0,10",
+        "S|3|0|Inner|255|1|0,0;20,0;20,10;0,10",
+    ]);
+    const instance = result.animation.layers.find(({ ty }) => ty === 0);
+    assert.ok(instance);
+    assert.deepEqual(instance.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [50], h: 1 },
+            { t: 2, s: [0] },
+        ],
+    });
+});
+
 test("convert emits one shared precomp asset per symbol and a precomp layer per instance", () => {
     const result = animation([
         "I|0|outer|Outer|loop|0|0|3|1|0|0|1|50|100|100",

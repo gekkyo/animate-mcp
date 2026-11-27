@@ -632,6 +632,28 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                 s: animated.s,
             };
         }
+        /**
+         * Checks whether an opacity key/curve stays inside this instance's visible exposure.
+         * @param start First opacity frame.
+         * @param end Last opacity frame.
+         * @returns Whether the opacity is wholly within the visible range.
+         */
+        const inVisibleRange = (start: number, end: number) =>
+            start >= instance.visibleStart && end < instance.visibleEnd;
+        const instanceOpacities = scope.opacities.filter(
+            ({ slot, frame }) => slot === instance.index && inVisibleRange(frame, frame),
+        );
+        if (instanceOpacities.length > 0) {
+            layerTransform.o = opacityProperty(
+                instanceOpacities,
+                scope.opacityCurves.filter(
+                    ({ slot, start, end }) => slot === instance.index && inVisibleRange(start, end),
+                ),
+                instance.index,
+                scope.frames,
+                frameCount,
+            );
+        }
         const remap = playbackRemap(instance, symbol.frames.length, frameCount, document.frameRate);
         // The layer's `op` only clips parent-comp visibility, so keep it above every symbol frame
         // the remap can reach on a visible frame (in frames; the remap itself stores seconds).
@@ -645,13 +667,15 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
         if (op > instance.visibleEnd && instance.visibleEnd < frameCount) {
             // A raised op must not reveal the instance past its exposure; the parent comp does not
             // end there, so hold the instance alpha until the visible end and zero afterwards.
-            layerTransform.o = {
-                a: 1,
-                k: [
-                    { t: 0, s: [instance.alpha], h: 1 },
-                    { t: instance.visibleEnd, s: [0] },
-                ],
-            };
+            const opacity = layerTransform.o;
+            const keys: { t: number; s: number[]; h?: number }[] = Array.isArray(opacity.k)
+                ? (opacity.k as { t: number; s: number[]; h?: number }[])
+                : [{ t: 0, s: [opacity.k as number] }];
+            if (keys.length > 0) {
+                keys[keys.length - 1].h = 1;
+            }
+            keys.push({ t: instance.visibleEnd, s: [0] });
+            layerTransform.o = { a: 1, k: keys };
         }
         emitted.push({
             index: instance.index,

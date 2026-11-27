@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { animationOf, bakedDiagnostics, rotation, runGroupExport, verticesAt } from "./group-helpers.js";
+import { withRangeStart } from "./payload.js";
 
 /**
  * Reads the stage shape layer that holds a baked tween's opacity keys.
@@ -160,6 +161,7 @@ test("Lottie export bakes alpha with a no-color-effect endpoint in both directio
         tweenSpan: {
             start: 0,
             end: 3,
+            ease: 0,
             startColorMode: "none",
             endColorMode: "alpha",
             endColorAlphaPercent: 25,
@@ -335,9 +337,62 @@ test("Lottie export follows non-linear converted Classic alpha reads for numeric
     }
 });
 
-test("Lottie export omits an alpha tween on a multi-frame MovieClip instead of freezing it", async () => {
+test("Lottie export keeps a multi-frame MovieClip alpha tween on an instance row with group and opacity keys", async () => {
     const run = await runGroupExport({
-        symbols: [{ name: "Clip", itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] }],
+        symbols: [
+            {
+                name: "Clip",
+                itemType: "movie clip",
+                symbolType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+        ],
+        parentFrameCount: 4,
+        tweenSpan: {
+            start: 0,
+            end: 3,
+            ease: 0,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: [100, 75, 50, 25],
+            matrices: Array.from({ length: 4 }, (_, frame) => rotation(0, 10 + frame * 10, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(1, 9)),
+        [["0", "Clip", "Clip", "movieclip", "0", "0", "4", "1"]],
+        rows.join(";"),
+    );
+    assert.ok(
+        rows.some((row) => row.startsWith("G|")),
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|75", "O|2|0|50", "O|3|0|25"],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "Clip"), []);
+    const instance = animationOf(run.result).layers.find(({ ty }) => ty === 0);
+    assert.ok(instance, "the MovieClip remains a precomp instance");
+    assert.deepEqual(instance.ks.o, {
+        a: 1,
+        k: [
+            { t: 0, s: [100], h: 1 },
+            { t: 1, s: [75], h: 1 },
+            { t: 2, s: [50], h: 1 },
+            { t: 3, s: [25], h: 1 },
+        ],
+    });
+    assert.deepEqual(run.convertCalls, [[0, 0, 3]]);
+});
+
+test("Lottie export diagnoses a multi-frame MovieClip alpha span without groupable easing", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Clip", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] }],
         parentFrameCount: 4,
         tweenSpan: {
             start: 0,
@@ -347,21 +402,177 @@ test("Lottie export omits an alpha tween on a multi-frame MovieClip instead of f
             endColorMode: "alpha",
             endColorAlphaPercent: 25,
             convertedAlphaPercents: [100, 75, 50, 25],
-            matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)),
+            matrices: Array.from({ length: 4 }, (_, frame) => rotation(0, 10 + frame * 10, 0)),
         },
     });
-    assert.equal(run.error, undefined, String(run.error));
     const rows = rowText(run.result);
-    // The pre-conversion guard keeps the old omission: no baked rows and no frozen clip frames.
-    assert.deepEqual(run.convertCalls, []);
     assert.deepEqual(
         rows.filter((row) => row.startsWith("D|")),
-        ["D|0|Clip|tween|", "D|1|Clip|tween|", "D|2|Clip|tween|"],
+        [0, 1, 2].map((frame) => `D|${frame}|Clip|tween|movieclip-alpha`),
     );
-    assert.equal(bakedDiagnostics(run.result, "Clip").length, 0);
+    assert.equal(
+        rows.some((row) => row.startsWith("I|")),
+        false,
+    );
+    assert.equal(
+        rows.some((row) => /^S\|[012]\|/.test(row)),
+        false,
+    );
+});
+
+test("Lottie export keeps a range-clipped MovieClip alpha span's O rows in absolute frames", async () => {
+    // The shared helper runs the scenario at a non-zero 1-based start and decodes it, so a row
+    // written in 0-based frames fails in `convert`; every row kind goes through the same check.
+    let run: Awaited<ReturnType<typeof runGroupExport>> | undefined;
+    const { payload, animation } = await withRangeStart(async (startFrame, endFrame) => {
+        run = await runGroupExport({
+            symbols: [
+                {
+                    name: "Clip",
+                    itemType: "movie clip",
+                    symbolType: "movie clip",
+                    contents: [["shape"], ["shape"], ["shape"]],
+                },
+            ],
+            parentFrameCount: 5,
+            startFrame,
+            endFrame,
+            tweenSpan: {
+                start: 0,
+                end: 4,
+                ease: 0,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 20,
+                convertedAlphaPercents: [100, 80, 60, 40, 20],
+                matrices: Array.from({ length: 5 }, () => rotation(0, 10, 0)),
+            },
+        });
+        return run.result;
+    });
+    assert.ok(run);
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(payload);
+    // O rows carry the scope's absolute frame, so the converter can place them in the clipped range.
     assert.deepEqual(
         rows.filter((row) => row.startsWith("O|")),
-        ["O|3|0|25"],
+        ["O|1|0|80", "O|2|0|60", "O|3|0|40"],
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(5, 9)),
+        [["1", "0", "3", "1"]],
+    );
+    assert.ok(
+        animation.layers.some(({ ty }) => ty === 0),
+        "the clip stays a precomp instance",
+    );
+});
+
+test("Lottie export holds an MC alpha tween through its later static alpha key", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Clip", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] }],
+        parentFrameCount: 4,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            ease: 0,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: [100, 60, 25],
+            matrices: [rotation(0, 0, 0), rotation(0, 10, 0), rotation(0, 20, 0)],
+        },
+        stageColorModes: { 3: "alpha" },
+        stageAlphaPercents: { 3: 40 },
+    });
+    const rows = rowText(run.result);
+    assert.equal(rows.filter((row) => row.startsWith("I|")).length, 1, rows.join(";"));
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|60", "O|2|0|25", "O|3|0|40"],
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "2"],
+            ["3", "3"],
+        ],
+    );
+});
+
+test("Lottie export groups a lead alpha hold in front of a MovieClip alpha span", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Clip", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] }],
+        parentFrameCount: 5,
+        tweenSpan: {
+            start: 2,
+            end: 4,
+            ease: 0,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: [100, 75, 50],
+            matrices: [rotation(0, 0, 0), rotation(0, 20, 0), rotation(0, 40, 0)],
+        },
+        stageColorModes: { 0: "alpha", 1: "alpha" },
+        stageAlphaPercents: { 0: 40, 1: 40 },
+    });
+    const rows = rowText(run.result);
+    assert.equal(rows.filter((row) => row.startsWith("I|")).length, 1, rows.join(";"));
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|40", "O|1|0|40", "O|2|0|100", "O|3|0|75", "O|4|0|25"],
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [["2", "4"]],
+    );
+});
+
+test("Lottie export groups two adjacent MovieClip alpha spans in one slot", async () => {
+    const run = await runGroupExport({
+        symbols: [{ name: "Clip", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] }],
+        parentFrameCount: 5,
+        tweenSpans: [
+            {
+                start: 0,
+                end: 2,
+                ease: 0,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 50,
+                convertedAlphaPercents: [100, 75, 50],
+                matrices: [rotation(0, 0, 0), rotation(0, 10, 0), rotation(0, 20, 0)],
+            },
+            {
+                start: 2,
+                end: 4,
+                ease: 0,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 50,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 25,
+                convertedAlphaPercents: [50, 40, 25],
+                matrices: [rotation(0, 20, 0), rotation(0, 30, 0), rotation(0, 40, 0)],
+            },
+        ],
+    });
+    const rows = rowText(run.result);
+    assert.equal(rows.filter((row) => row.startsWith("I|")).length, 1, rows.join(";"));
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|75", "O|2|0|50", "O|3|0|40", "O|4|0|25"],
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "2"],
+            ["2", "4"],
+        ],
     );
 });
 

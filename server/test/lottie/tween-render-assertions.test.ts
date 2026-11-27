@@ -346,6 +346,74 @@ test("the Classic alpha hold-key guard rejects curves and frame gaps", () => {
     );
 });
 
+test("the Classic alpha hold-key guard matches lead, tail and later static keys", () => {
+    /** Builds one exported instance layer's opacity holds.
+     * @param pairs Frame and opacity percent of each explicit key.
+     * @returns Lottie layer stub.
+     */
+    const layer = (pairs: Array<[number, number]>) => ({
+        ks: { o: { a: 1, k: pairs.map(([frame, value]) => ({ t: frame, s: [value], h: 1 })) } },
+    });
+    // Frame 9 is the span terminal (25); frame 10 is the static key after the span.
+    const tail = layer([
+        [0, 100],
+        [1, 92],
+        [2, 83],
+        [3, 75],
+        [4, 67],
+        [5, 58],
+        [6, 50],
+        [7, 42],
+        [8, 33],
+        [9, 25],
+        [10, 40],
+    ]);
+    // Frames 0-1 are the lead hold 40, the span runs 2..9, and 10 is the tail static key. Frame 1
+    // has no key of its own: the key at 0 holds it, so the check reads the value at the frame.
+    const lead = layer([
+        [0, 40],
+        [2, 100],
+        [3, 89],
+        [4, 79],
+        [5, 68],
+        [6, 57],
+        [7, 46],
+        [8, 36],
+        [9, 25],
+        [10, 40],
+    ]);
+    const regions = [
+        region({
+            alphaHoldKeys: true,
+            alphaKeyAt: [
+                { frame: 0, value: 100 },
+                { frame: 9, value: 25 },
+                { frame: 10, value: 40 },
+            ],
+        }),
+        region({
+            alphaHoldKeys: true,
+            alphaKeyAt: [
+                { frame: 0, value: 40 },
+                { frame: 1, value: 40 },
+                { frame: 2, value: 100 },
+                { frame: 9, value: 25 },
+                { frame: 10, value: 40 },
+            ],
+        }),
+    ];
+    assertAlphaHoldKeys({ layers: [tail, lead] }, regions);
+    assert.throws(() => assertAlphaHoldKeys({ layers: [tail, tail] }, regions), /match exactly one/);
+    assert.throws(
+        () =>
+            assertAlphaHoldKeys({ layers: [tail, lead] }, [
+                regions[0],
+                region({ alphaHoldKeys: true, alphaKeyAt: [{ frame: 10, value: 60 }] }),
+            ]),
+        /match exactly one/,
+    );
+});
+
 test("the Motion transform guard rejects a per-frame hold-key bake", () => {
     const curveKeys = [
         { t: 0, s: [140, 110, 0], o: { x: 0.1, y: 0.25 }, i: { x: 0, y: 0 } },

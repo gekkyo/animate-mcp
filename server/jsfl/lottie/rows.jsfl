@@ -44,7 +44,7 @@ function moviePlayheadRun(state, item, elapsed, count, scriptPlans) {
 function registerInstance(state, instance, scopeKey, layerIndex, elementIndex, slot, elapsed, visibleStart, visibleEnd,
     layerName) {
     var emittedInstances = state.emittedInstances, movieScriptPlans = state.movieScriptPlans,
-        output = state.output;
+        output = state.output, classicAlphas = state.classicAlphas;
     var item = instance.libraryItem;
     var key = scopeKey + "|" + layerIndex + "|" + elementIndex + "|" + visibleStart;
     var existing = emittedInstances[key];
@@ -83,6 +83,28 @@ function registerInstance(state, instance, scopeKey, layerIndex, elementIndex, s
         firstFrame + "|" + visibleStart + "|" + visibleEnd + "|" + matrix.a + "|" + matrix.b + "|" +
         matrix.c + "|" + matrix.d + "|" + matrix.tx + "|" + matrix.ty + "|" + alpha +
         (playheads ? "|" + playheads.join(",") : ""));
+    if (playback.playback === "movieclip") {
+        var alphaLayer = layerFor(state, scopeKey, layerIndex), rangeStart = fromFor(state, scopeKey);
+        var alphaValues = [], alphaVaries = false;
+        for (var alphaOffset = 0; alphaOffset < visibleEnd - visibleStart; alphaOffset++) {
+            var alphaFrame = rangeStart + visibleStart + alphaOffset;
+            var convertedAlpha = classicAlphas[bakeKey(scopeKey, layerIndex, alphaFrame)];
+            var alphaElements = alphaLayer.frames[alphaFrame] && alphaLayer.frames[alphaFrame].elements;
+            var frameAlpha = convertedAlpha !== undefined
+                ? convertedAlpha : instanceAlpha(alphaElements && alphaElements[0]);
+            if (frameAlpha === null) frameAlpha = alpha;
+            alphaValues.push(frameAlpha);
+            if (frameAlpha !== alpha) alphaVaries = true;
+        }
+        // A row carries one alpha, so a Classic fade or a later static alpha key needs one hold
+        // key per visible frame; the O row carries the scope's absolute frame like a flattened one.
+        if (alphaVaries) {
+            for (var alphaValueIndex = 0; alphaValueIndex < alphaValues.length; alphaValueIndex++) {
+                output.push("O|" + (rangeStart + visibleStart + alphaValueIndex) + "|" + slot + "|" +
+                    alphaValues[alphaValueIndex]);
+            }
+        }
+    }
     // A swapped layer item starts its own run with its own visible range; the two runs never share
     // a frame, so both keep the layer's stacking index. Giving the second run a free index instead
     // would land it on another layer's contour slot, which the converter refuses.

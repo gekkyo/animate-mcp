@@ -320,17 +320,20 @@ function adjacentSpansAgree(previous, next) {
  * @param itemName Library item name the frames must keep.
  * @param multiFrame Whether the target is an admitted multi-frame instance row.
  * @param defaultPose Decomposed pose of the neighbouring span endpoint.
+ * @param allowAlpha Whether an alpha color effect may sit in the run (an alpha-keyed MovieClip
+ *     carries its fade on the instance's O rows, so the hold stays a transform key).
  * @returns The run's first-frame pose/matrix and whether every frame matches the span pose, or
  *     the first frame that breaks the run.
  */
-function readHoldRun(frames, first, last, itemName, multiFrame, defaultPose) {
+function readHoldRun(frames, first, last, itemName, multiFrame, defaultPose, allowAlpha) {
     var expected = null, expectedMatrix = null, matchesDefault = true;
     for (var frameIndex = first; frameIndex <= last; frameIndex++) {
         var frame = frames[frameIndex];
         var element = frame && frame.elements.length === 1 && frame.elements[0];
         var item = element && element.libraryItem;
         if (!item || item.name !== itemName || !groupTargetFits(item, multiFrame)) return { fail: frameIndex };
-        if (element.colorMode && element.colorMode !== "none") return { fail: frameIndex };
+        if (element.colorMode && element.colorMode !== "none" &&
+            !(allowAlpha && element.colorMode === "alpha")) return { fail: frameIndex };
         var actual = groupTransform(element.matrix);
         if (!actual) return { fail: frameIndex };
         if (!holdPosesAgree(actual, defaultPose)) matchesDefault = false;
@@ -394,11 +397,12 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
      * @param holdLast Last hold frame.
      * @param multiFrame Whether the neighbouring target is an admitted multi-frame instance row.
      * @param defaultPose Span endpoint pose the implicit hold would use.
+     * @param allowAlpha Whether the neighbouring span is an alpha-keyed MovieClip row.
      * @param kind Diagnostic kind (`lead`, `gap` or `tail`).
      * @returns Null when handled, else the bake reason.
      */
-    function recordHold(holdFirst, holdLast, multiFrame, defaultPose, kind) {
-        var run = readHoldRun(layerFrames, holdFirst, holdLast, itemName, multiFrame, defaultPose);
+    function recordHold(holdFirst, holdLast, multiFrame, defaultPose, allowAlpha, kind) {
+        var run = readHoldRun(layerFrames, holdFirst, holdLast, itemName, multiFrame, defaultPose, allowAlpha);
         if (run.fail !== undefined) return "classic;group=hold:" + kind + "@" + (run.fail + 1);
         if (!run.matchesDefault) {
             holdKeys.push({ frame: holdFirst, matrix: run.matrix, transform: run.transform });
@@ -414,14 +418,15 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
         if (holdFirst <= holdLast) {
             var defaultPose = index === 0 ? candidate.first : candidates[index - 1].last;
             var failure = recordHold(holdFirst, holdLast, candidate.multiFrame === true, defaultPose,
-                index === 0 ? "lead" : "gap");
+                candidate.alphaMovieClip === true, index === 0 ? "lead" : "gap");
             if (failure) return failure;
         }
     }
     var lastSpan = candidates[candidates.length - 1];
     var tailFirst = lastSpan.end + 1;
     if (tailFirst <= to) {
-        var tailFailure = recordHold(tailFirst, to, lastSpan.multiFrame === true, lastSpan.last, "tail");
+        var tailFailure = recordHold(tailFirst, to, lastSpan.multiFrame === true, lastSpan.last,
+            lastSpan.alphaMovieClip === true, "tail");
         if (tailFailure) return tailFailure;
     }
     // Adjacent spans share one keyframe; the converter collapses that key only when both
@@ -491,7 +496,8 @@ function cancelGroupLayer(state, scope, layerIndex, detail, from, to) {
         var span = state.groupSpans[groupIndex];
         if (span.scope !== scope || span.layer !== layerIndex) continue;
         for (var spanFrame = span.start; spanFrame < span.end; spanFrame++) {
-            state.bakeResults[bakeKey(scope, layerIndex, spanFrame)] = reason;
+            state.bakeResults[bakeKey(scope, layerIndex, spanFrame)] =
+                span.alphaMovieClip ? "movieclip-alpha" : reason;
         }
         state.groupSpans.splice(groupIndex, 1);
     }

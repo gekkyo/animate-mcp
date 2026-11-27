@@ -34,6 +34,11 @@ export type TweenRegion = {
     alphaHoldKeys?: boolean;
     /** Asserts one opacity hold key for every exported frame (the non-custom alpha bands). */
     alphaFrameKeys?: boolean;
+    /**
+     * Exact opacity hold-key values at chosen frames, for bands whose first/last key is not 100/25
+     * (a lead, tail or later static alpha key). Matched against exactly one exported opacity layer.
+     */
+    alphaKeyAt?: Array<{ frame: number; value: number }>;
     /** The band's Motion instance must export p/r/s as Bézier curves, not per-frame hold keys. */
     transformCurve?: boolean;
     minRotationChecks?: number;
@@ -106,6 +111,8 @@ export type TweenFixture = {
             /** Stage position of this keyframe's instance, so a partial span can translate. */
             x?: number;
             y?: number;
+            /** Instance alpha percent on this keyframe (a static key outside the span included). */
+            alpha?: number;
             /** Swaps the keyframe instance to this library item. */
             libraryItem?: string;
         }>;
@@ -140,6 +147,8 @@ export function tweenKeysForExport(spec: TweenFixture["specs"][number]): Array<{
     scale?: number;
     x?: number;
     y?: number;
+    alpha?: number;
+    libraryItem?: string;
 }>;
 export function buildTweenFixtureCode(
     pathURI: string,

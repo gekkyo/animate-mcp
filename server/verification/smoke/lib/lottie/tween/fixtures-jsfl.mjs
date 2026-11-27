@@ -914,6 +914,9 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                         if (keySpec.scale !== undefined) { keyElement.scaleX = keySpec.scale; keyElement.scaleY = keySpec.scale; }
                         if (keySpec.x !== undefined) keyElement.x = keySpec.x;
                         if (keySpec.y !== undefined) keyElement.y = keySpec.y;
+                        if (keySpec.alpha !== undefined) {
+                            setElementAlpha(keyElement, keySpec.alpha, spec.layer + " key " + keySpec.frame);
+                        }
 ${swapCode}                    }
                     for (var tweenSpanIndex = 0; tweenSpanIndex < spec.spans.length; tweenSpanIndex++) {
                         var spanSpec = spec.spans[tweenSpanIndex];
