@@ -90,11 +90,20 @@ async function descriptorSchema(): Promise<string | undefined> {
 
 const schema = await descriptorSchema();
 
-test("AIR descriptor fixtures validate against the installed 51.3 schema", { skip: !schema }, () => {
+test("AIR descriptor fixtures validate against the installed 51.3 schema", { skip: !schema }, (context) => {
     if (!schema) {
         return;
     }
     return descriptorFixtures(fixtureRoot).then((fixtures) => {
+        // The schema imports http://www.w3.org/2001/xml.xsd; without network xmllint cannot load it.
+        try {
+            execFileSync("xmllint", ["--noout", "--schema", schema, fixtures[0]], { stdio: "pipe" });
+        } catch (error) {
+            if (/xml\.xsd|failed to load external entity/.test(String((error as { stderr?: Buffer }).stderr))) {
+                context.skip("xmllint cannot fetch the W3C xml.xsd import (offline)");
+                return;
+            }
+        }
         assert.deepEqual(
             fixtures.filter((fixture) => invalidFixtures.includes(fixture)),
             invalidFixtures,

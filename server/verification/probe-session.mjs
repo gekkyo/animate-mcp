@@ -65,7 +65,11 @@ export async function runProbe({ runDir, summary = {}, client: injectedClient },
     const runJsfl = async (code, operation) => {
         const result = await call("run_jsfl", { code });
         if (result.isError) {
-            throw new Error(`${operation}: ${result.content?.[0]?.text ?? "run_jsfl failed"}`);
+            const text = result.content?.[0]?.text ?? "run_jsfl failed";
+            const hint = /time(d)?\s?-?out/i.test(text)
+                ? " (Animate may be showing a modal dialog; ask the user to press OK and close the open document)"
+                : "";
+            throw new Error(`${operation}: ${text}${hint}`);
         }
         return result.structuredContent?.result;
     };
