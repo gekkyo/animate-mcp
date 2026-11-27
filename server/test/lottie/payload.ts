@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,6 +60,31 @@ export function firstXs(payload: unknown): number[] {
         .split("\n")
         .filter((line) => line.startsWith("S|"))
         .map((line) => Number(line.split("|")[6].split(";")[0].split(",")[0]));
+}
+
+/**
+ * Runs one extraction scenario with a 1-based start past frame 1 and decodes it, so every
+ * frame-carrying row kind is read relative to the requested range instead of frame 0: a row
+ * written in 0-based local frames makes `convert` reject it as outside the range. A new row kind
+ * gets the same check by calling this helper with its scenario.
+ * @param scenario Builds the JSFL payload for a 1-based range start and end (both inclusive).
+ * @param startFrame 1-based first exported frame; must be greater than 1.
+ * @param frameCount Number of exported frames.
+ * @returns The scenario payload and its converted animation.
+ */
+export async function withRangeStart(
+    scenario: (startFrame: number, endFrame: number) => Promise<unknown> | unknown,
+    startFrame = 2,
+    frameCount = 3,
+) {
+    assert.ok(Number.isInteger(startFrame) && startFrame > 1, "the start frame must be past frame 1");
+    const endFrame = startFrame + frameCount - 1;
+    const payload = String(await scenario(startFrame, endFrame));
+    const meta = payload.split("\n")[0].split("|");
+    assert.equal(meta[0], "META", "the scenario returns an extraction payload");
+    assert.equal(Number(meta[7]), startFrame - 1, "the payload starts at the requested 0-based frame");
+    assert.equal(Number(meta[8]), endFrame - 1, "the payload ends at the requested 0-based frame");
+    return { payload, animation: convert(payload).animation };
 }
 
 /**
