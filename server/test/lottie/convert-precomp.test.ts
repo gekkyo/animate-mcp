@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LottieAnimatedTransform, LottieContour, LottieGroup } from "../../src/tools/lottie/model.js";
-import { animation, checkedConvert, seconds, spanAnimation } from "./convert-helpers.js";
+import { animation, checkedConvert, seconds, shapeItems, shapeTransform, spanAnimation } from "./convert-helpers.js";
 
 test("convert emits one shared precomp asset per symbol and a precomp layer per instance", () => {
     const result = animation([
@@ -30,7 +30,7 @@ test("convert emits one shared precomp asset per symbol and a precomp layer per 
             [0, 0],
         ],
     };
-    assert.deepEqual(result.animation, {
+    const expected = {
         v: "5.12.2",
         fr: 24,
         ip: 0,
@@ -142,7 +142,23 @@ test("convert emits one shared precomp asset per symbol and a precomp layer per 
                 bm: 0,
             },
         ],
-    });
+    };
+    const wrappedLayer: { shapes: unknown } = expected.assets[0].layers[0];
+    const shapes = wrappedLayer.shapes;
+    wrappedLayer.shapes = [
+        {
+            ty: "gr",
+            it: shapes,
+            nm: "Group",
+            np: 3,
+            cix: 2,
+            bm: 0,
+            ix: 1,
+            mn: "ADBE Vector Group",
+            hd: false,
+        },
+    ];
+    assert.deepEqual(result.animation, expected);
     assert.deepEqual(result.diagnostics, []);
 });
 
@@ -328,7 +344,7 @@ test("convert converts a symbol's inner E and G spans in its own timeline", () =
     assert.equal(asset.id, "comp_sym");
     assert.equal(asset.layers.length, 2);
     // The compact E path keeps two symbol-local keys.
-    const tween = asset.layers[0].shapes?.find((item): item is LottieContour => item.ty === "sh");
+    const tween = shapeItems(asset.layers[0]).find((item): item is LottieContour => item.ty === "sh");
     assert.deepEqual(tween?.ks.a === 1 ? tween.ks.k.map(({ t }) => t) : [], [0, 3]);
     // The rotating G span animates its group transform in symbol-local frames.
     const spin = asset.layers[1].shapes?.find((item): item is LottieGroup => item.ty === "gr");
@@ -441,10 +457,9 @@ test("convert shifts a symbol asset by its viewport offset and compensates the i
     // The asset grows by the offset and its top-level content moves into the viewport.
     assert.equal(asset.w, 570);
     assert.equal(asset.h, 410);
-    // An ungrouped shape layer takes the shift on a wrapping group's transform, not its layer position.
+    // The wrapper transform stays neutral; the shape layer position carries the viewport shift.
     assert.equal(asset.layers[0].shapes?.[0]?.ty, "gr");
-    const groupTransform = asset.layers[0].shapes?.[0] as { it: { ty: string; p: { k: number[] } }[] };
-    assert.deepEqual(groupTransform.it.find(({ ty }) => ty === "tr")?.p.k, [20, 10]);
+    assert.deepEqual(shapeTransform(asset.layers[0])?.p.k, [20, 10]);
     assert.deepEqual(asset.layers[0].ks.p.k, [0, 0, 0]);
     // The instance anchor takes the same shift, so the rendered position is unchanged.
     const layer = result.animation.layers[0];
@@ -472,10 +487,7 @@ test("convert shifts a G-animated instance anchor by the symbol viewport offset"
             [5, [50, 60]],
         ],
     );
-    const groupTransform = result.animation.assets[0].layers[0].shapes?.[0] as {
-        it: { ty: string; p: { k: number[] } }[];
-    };
-    assert.deepEqual(groupTransform.it.find(({ ty }) => ty === "tr")?.p.k, [20, 10]);
+    assert.deepEqual(shapeTransform(result.animation.assets[0].layers[0])?.p.k, [20, 10]);
 });
 
 test("convert composes parent and child viewport offsets in a nested definition", () => {
@@ -493,9 +505,8 @@ test("convert composes parent and child viewport offsets in a nested definition"
     assert.deepEqual(outer.layers[0].ks.a.k, [20, 7, 0]);
     assert.equal(outer.w, 560);
     assert.equal(outer.h, 405);
-    // The child asset shifts its own content on a wrapping group transform.
-    const innerGroup = inner.layers[0].shapes?.[0] as { it: { ty: string; p: { k: number[] } }[] };
-    assert.deepEqual(innerGroup.it.find(({ ty }) => ty === "tr")?.p.k, [20, 7]);
+    // The child's wrapper transform stays neutral and the layer position carries its own offset.
+    assert.deepEqual(shapeTransform(inner.layers[0])?.p.k, [20, 7]);
     assert.deepEqual(inner.layers[0].ks.p.k, [0, 0, 0]);
     assert.equal(inner.w, 570);
     assert.equal(inner.h, 407);

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { convert } from "../../src/tools/lottie/convert.js";
-import type { LottieAnimatedTransform, LottieContour, LottieGroup } from "../../src/tools/lottie/model.js";
+import type {
+    LottieAnimatedTransform,
+    LottieContour,
+    LottieGroup,
+    LottieItem,
+    LottieStaticTransform,
+} from "../../src/tools/lottie/model.js";
 
 export const meta = "META|/tmp/movie.fla|movie.fla|24|550|400|3|0|2";
 
@@ -59,12 +65,34 @@ export const animation = (rows: string[]) => {
 };
 
 /**
+ * Reads the static group transform that closes a wrapped shape layer.
+ * @param layer Lottie layer.
+ * @param layer.shapes Layer shape items.
+ * @returns The static transform, if any.
+ */
+export function shapeTransform(layer: { shapes?: LottieItem[] }) {
+    return shapeItems(layer).find((item): item is LottieStaticTransform => item.ty === "tr");
+}
+
+/**
+ * Reads drawable items from the emitted shape group, or legacy top-level shapes.
+ * @param layer Lottie layer.
+ * @param layer.shapes Layer shape items.
+ * @returns Shape items without changing their structure.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: callers read parsed JSON layers and typed layers alike.
+export function shapeItems(layer: { shapes?: any[] }): any[] {
+    const only = layer.shapes?.length === 1 ? layer.shapes[0] : undefined;
+    return only?.ty === "gr" ? only.it : (layer.shapes ?? []);
+}
+
+/**
  * Reads the first layer's contour keys, requiring the contour to exist.
  * @param result Lottie conversion result.
  * @returns Contour keys.
  */
 export function contourKeys(result: ReturnType<typeof convert>) {
-    const contour = result.animation.layers[0].shapes?.find((item): item is LottieContour => item.ty === "sh");
+    const contour = shapeItems(result.animation.layers[0]).find((item): item is LottieContour => item.ty === "sh");
     assert.ok(contour?.ks);
     assert.ok(Array.isArray(contour.ks.k));
     return contour.ks.k;

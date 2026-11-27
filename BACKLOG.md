@@ -12,7 +12,7 @@ All items in this backlog are intended for completion before release. Conditiona
 
 ## Lottie export
 
-- [ ] Preserve independent playback, stacking order, and alpha for nested MovieClips.
+- [ ] Preserve independent playback, stacking order, and alpha for nested MovieClips. Static and animating-parent alpha on Graphic/MovieClip children is verified for lottie-web 5.13.0 SVG (`verification-runs/nested-clip-alpha-canvas-rerun-20261127T021828Z`); unverified: a parent Motion tween with an alpha child, lottie-web Canvas renderer, dotLottie.
 - [ ] Export nested color effects, including tint and brightness, correctly.
 - [ ] Preserve effects that cannot be represented directly, such as blur, with a bitmap fallback where appropriate; evaluate visual quality, file size, and player compatibility.
 - [ ] Make partial exports and unsupported elements hard to miss. Before the diagnostic fix, a merged shape with solid and linear-gradient interiors silently lost the visible gradient: `verification-runs/probe-gradient-20261125T013605Z-64051` observed this in one AS3 fixture. After the fix, `verification-runs/probe-gradient-fix-20261125T031305Z-52722` confirms that the solid portion remains and `non-solid-fill` reports the missing gradient in an AS3 stage shape. `verification-runs/probe-gradient-expanded-rerun-20261125T042208Z-74560` also checks an AS3 Graphic symbol structurally, Canvas stage linear-gradient/solid, radial-only and bitmap-only shapes, and AS3 stage radial/solid and bitmap-only shapes. Symbol pixels, nested or Canvas symbols, radial or bitmap fills with strokes, and other fill combinations remain unverified in Animate.

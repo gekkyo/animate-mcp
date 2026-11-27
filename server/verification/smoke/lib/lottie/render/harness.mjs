@@ -197,14 +197,25 @@ export async function captureAnimateFrames(runJsfl, pathURI, frameCount = FRAME_
  * @returns The matching Lottie layer, or undefined.
  */
 export function findShapeLayer(animation, left, top) {
-    return animation.layers.find((candidate) => {
-        const vertices = candidate.shapes?.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0]?.v;
+    const found = animation.layers.find((candidate) => {
+        const vertices = shapeItems(candidate).find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0]?.v;
         return (
             vertices &&
             Math.min(...vertices.map(([x]) => x)) === left &&
             Math.min(...vertices.map(([, y]) => y)) === top
         );
     });
+    // Callers read `shapes` as the flat item list, so hand back the unwrapped view.
+    return found && { ...found, shapes: shapeItems(found) };
+}
+
+/** Returns a shape layer's items, looking inside the single group the exporter wraps them in.
+ * @param layer Lottie shape layer.
+ * @returns The group's items, or the layer's shapes when it holds no single group.
+ */
+export function shapeItems(layer) {
+    const shapes = layer.shapes ?? [];
+    return shapes.length === 1 && shapes[0].ty === "gr" ? shapes[0].it : shapes;
 }
 
 /** Captures the dedicated stroke frame from Animate and lottie-web for band-pixel comparison.

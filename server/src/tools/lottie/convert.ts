@@ -1,6 +1,5 @@
 import { basename, extname } from "node:path";
 import type {
-    LottieGroup,
     LottieItem,
     LottieKey,
     LottieLayer,
@@ -519,9 +518,13 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                       ]
                     : []),
             ];
+            // Always end the group with its transform: lottie-web 5.13.0 SVG ignores a static layer opacity
+            // other than 100 when the shape items sit directly on the layer without a group.
+            let groupTransform: LottieItem = gradient ? gradientTransform(gradient.matrix) : identityGroupTransform();
             if (grouped) {
-                shapeItems.push(groupedTransform(groupSpans, slot));
+                groupTransform = groupedTransform(groupSpans, slot);
             }
+            shapeItems.push(groupTransform);
             emitted.push({
                 index: shapeIndex,
                 pathIndex,
@@ -539,24 +542,19 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                         s: { a: 0, k: [100, 100, 100] },
                     },
                     ao: 0,
-                    shapes: grouped
-                        ? [
-                              {
-                                  ty: "gr",
-                                  it: shapeItems,
-                                  nm: "Group",
-                                  np: shapeItems.length,
-                                  cix: 2,
-                                  bm: 0,
-                                  ix: 1,
-                                  mn: "ADBE Vector Group",
-                                  hd: false,
-                              },
-                          ]
-                        : [
-                              ...shapeItems,
-                              ...(gradient ? [gradientTransform(gradient.matrix)] : [identityGroupTransform()]),
-                          ],
+                    shapes: [
+                        {
+                            ty: "gr",
+                            it: shapeItems,
+                            nm: "Group",
+                            np: shapeItems.length,
+                            cix: 2,
+                            bm: 0,
+                            ix: 1,
+                            mn: "ADBE Vector Group",
+                            hd: false,
+                        },
+                    ],
                     ip: 0,
                     op: frameCount,
                     st: 0,
@@ -771,28 +769,14 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
                 }
                 continue;
             }
-            // lottie-web ignores a layer position on a shape layer without a group, so an
-            // ungrouped shape layer takes the shift on a wrapping group's transform instead.
-            if (!(shapes.length === 1 && shapes[0].ty === "gr")) {
-                const transform = shapes.find((item): item is LottieStaticTransform => item.ty === "tr");
-                const group: LottieGroup = {
-                    ty: "gr",
-                    it: shapes,
-                    nm: "Group",
-                    np: shapes.length,
-                    cix: 2,
-                    bm: 0,
-                    ix: 1,
-                    mn: "ADBE Vector Group",
-                    hd: false,
-                };
-                if (transform && transform.p.a === 0) {
-                    // A gradient group's position is its gradient origin, so shift it instead of
-                    // replacing it; the identity transform of a solid shape starts at [0, 0].
-                    const position = transform.p.k as number[];
-                    transform.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
-                }
-                layer.shapes = [group];
+            // A layer position on a shape layer is not reliably applied by lottie-web, so a plain
+            // (non-animated) group takes the shift on its own transform. A gradient group's position
+            // is its gradient origin, so it is shifted rather than replaced.
+            const only = shapes.length === 1 && shapes[0].ty === "gr" ? shapes[0] : undefined;
+            const transform = only?.it.find((item): item is LottieStaticTransform => item.ty === "tr");
+            if (transform && transform.p.a === 0 && layer.ks.p.a === 0) {
+                const position = transform.p.k as number[];
+                transform.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
                 continue;
             }
         }

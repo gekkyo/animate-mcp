@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { convert } from "../../src/tools/lottie/convert.js";
+import { shapeItems } from "./convert-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, stageLayerNames } from "./payload.js";
 
@@ -101,13 +102,13 @@ test("production export_lottie JSFL exports a supported static linear gradient",
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        const paint = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "gf");
         // #FF0000FF and #0000FF are both opaque, so no opacity stops are written.
         assert.deepEqual(paint.g, { p: 2, k: { a: 0, k: [0, 1, 0, 0, 1, 0, 0, 1] } });
         assert.deepEqual(paint.s, { a: 0, k: [-819.2, 0] });
         assert.deepEqual(paint.e, { a: 0, k: [819.2, 0] });
         assert.equal(paint.t, 1);
-        const transform = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "tr");
+        const transform = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "tr");
         assert.deepEqual(transform.p.k, [120, 70]);
         assert.deepEqual(transform.s.k, [12.20703125, 6.10198974609375]);
         assert.equal(transform.r.k, 0);
@@ -140,7 +141,7 @@ test("production export_lottie exports a static reflected linear gradient", asyn
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        const paint = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "gf");
         assert.equal(paint.t, 1);
         assert.deepEqual(paint.s.k, [-2457.6000000000004, 0]);
         assert.deepEqual(paint.e.k, [2457.6000000000004, 0]);
@@ -179,7 +180,7 @@ test("production export_lottie exports a static reflected gradient with an inter
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const groups = animation.layers[0].shapes.filter((item: { ty: string }) => item.ty === "gr");
+        const groups = shapeItems(animation.layers[0]).filter((item: { ty: string }) => item.ty === "gr");
         assert.equal(groups.length, 3);
         const expected = [
             { start: -2457.6000000000004, end: -819.2, middle: 127 / 255, slice: [-2375.68, -819.2] },
@@ -235,7 +236,7 @@ test("production export_lottie slices a rotated three-stop reflected gradient", 
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        assert.ok(animation.layers[0].shapes.some(({ ty }: { ty: string }) => ty === "gr"));
+        assert.ok(shapeItems(animation.layers[0]).some(({ ty }: { ty: string }) => ty === "gr"));
     } finally {
         await rm(root, { recursive: true, force: true });
     }
@@ -265,7 +266,7 @@ test("production export_lottie exports a static repeated linear gradient with ha
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         assert.deepEqual((called.result.structuredContent as { diagnostics: unknown[] }).diagnostics, []);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        const paint = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "gf");
         assert.equal(paint.t, 1);
         assert.deepEqual(paint.s.k, [-2457.6000000000004, 0]);
         assert.deepEqual(paint.e.k, [2457.6000000000004, 0]);
@@ -624,7 +625,7 @@ test("production export_lottie JSFL keeps a solid contour and diagnoses an ignor
             { frame: 2, layer: "Shapes", kind: "non-solid-fill" },
         ]);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        assert.ok(animation.layers[0].shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+        assert.ok(shapeItems(animation.layers[0]).some(({ ty }: { ty: string }) => ty === "fl"));
     } finally {
         await rm(root, { recursive: true, force: true });
     }
@@ -706,7 +707,7 @@ test("production export_lottie JSFL writes per-stop alpha and radial gradient ge
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        const paint = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "gf");
         // Two color stops (4 values each) followed by two opacity stops (2 values each).
         assert.equal(paint.g.p, 2);
         assert.equal(paint.g.k.k.length, 12);
@@ -729,7 +730,7 @@ test("production export_lottie JSFL writes per-stop alpha and radial gradient ge
     try {
         assert.equal(radialCalled.result.isError, undefined, JSON.stringify(radialCalled.result));
         const animation = JSON.parse(await readFile(join(radialDir, "movie.json"), "utf8"));
-        const paint = animation.layers[0].shapes.find((item: { ty: string }) => item.ty === "gf");
+        const paint = shapeItems(animation.layers[0]).find((item: { ty: string }) => item.ty === "gf");
         assert.equal(paint.t, 2);
         assert.deepEqual(paint.s, { a: 0, k: [0, 0] });
         assert.deepEqual(paint.e, { a: 0, k: [819.2, 0] });

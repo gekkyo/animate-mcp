@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shapeItems } from "./convert-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, extractionWithRows } from "./payload.js";
 
@@ -33,7 +34,7 @@ test("export_lottie skips unsupported elements and reports deduplicated per-fram
             { frame: 3, layer: "Layer 1", kind: "open-contour" },
         ]);
         assert.deepEqual(
-            animation.layers[0].shapes
+            shapeItems(animation.layers[0])
                 .find(({ ty }: { ty: string }) => ty === "fl")
                 .o.k.map(({ s }: { s: number[] }) => s[0]),
             [100, 0, 100, 100],
@@ -61,13 +62,13 @@ test("export_lottie composes fill alpha with visibility across frames", async ()
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
         assert.deepEqual(
-            animation.layers[0].shapes
+            shapeItems(animation.layers[0])
                 .find(({ ty }: { ty: string }) => ty === "fl")
                 .o.k.map(({ s }: { s: number[] }) => s[0]),
             [50, 100, 25, 25],
         );
         assert.deepEqual(
-            animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "fl").c.k[0].s,
+            shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "fl").c.k[0].s,
             [0, 0, 1, 1],
         );
     } finally {
@@ -94,8 +95,8 @@ test("export_lottie hides only the fill item when fill disappears between stroke
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const layer = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0];
-        const fill = layer.shapes.find(({ ty }: { ty: string }) => ty === "fl");
-        const strokeItem = layer.shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const fill = shapeItems(layer).find(({ ty }: { ty: string }) => ty === "fl");
+        const strokeItem = shapeItems(layer).find(({ ty }: { ty: string }) => ty === "st");
         assert.deepEqual(
             fill.o.k.map(({ s }: { s: number[] }) => s[0]),
             [50, 0, 25, 25],
@@ -131,9 +132,9 @@ test("export_lottie emits held stroke color and width keys beside filled and cur
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
         const strokedLayer = animation.layers[0];
-        const strokeItem = strokedLayer.shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const strokeItem = shapeItems(strokedLayer).find(({ ty }: { ty: string }) => ty === "st");
         assert.deepEqual(
-            strokedLayer.shapes.map(({ ty }: { ty: string }) => ty),
+            shapeItems(strokedLayer).map(({ ty }: { ty: string }) => ty),
             ["sh", "st", "fl", "tr"],
         );
         assert.deepEqual(strokeItem.c.k[0].s, [1, 0, 0, 1]);
@@ -148,9 +149,9 @@ test("export_lottie emits held stroke color and width keys beside filled and cur
         assert.equal(strokeItem.lc, 1);
         assert.equal(strokeItem.lj, 1);
         assert.equal(strokeItem.ml, 3);
-        const curveStroke = animation.layers[1].shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const curveStroke = shapeItems(animation.layers[1]).find(({ ty }: { ty: string }) => ty === "st");
         assert.deepEqual(
-            animation.layers[1].shapes.map(({ ty }: { ty: string }) => ty),
+            shapeItems(animation.layers[1]).map(({ ty }: { ty: string }) => ty),
             ["sh", "st", "fl", "tr"],
         );
         assert.equal(curveStroke.lc, 2);
@@ -175,13 +176,13 @@ test("export_lottie diagnoses frame-varying stroke cap, join, or miter settings 
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const stroke = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const stroke = shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "st");
         assert.deepEqual(
             stroke.w.k.map(({ s }: { s: number[] }) => s[0]),
             [4, 0, 4, 4],
         );
         assert.deepEqual(
-            animation.layers[0].shapes
+            shapeItems(animation.layers[0])
                 .find(({ ty }: { ty: string }) => ty === "fl")
                 .o.k.map(({ s }: { s: number[] }) => s[0]),
             [100, 0, 100, 100],
@@ -208,7 +209,7 @@ test("export_lottie holds the previous contour when one shape slot changes close
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const path = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k;
+        const path = shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "sh").ks.k;
         assert.deepEqual(
             path.slice(0, 3).map(({ s }: { s: { c: boolean; v: number[][] }[] }) => s[0].c),
             [true, true, true],
@@ -241,8 +242,8 @@ test("export_lottie writes multiple rectangles in Lottie stacking order", async 
         assert.equal(animation.layers.length, 2);
         assert.deepEqual(
             animation.layers.map(
-                ({ shapes }: { shapes: { ty: string; c: { k: { s: number[] }[] } }[] }) =>
-                    shapes.find(({ ty }) => ty === "fl")?.c.k[0].s,
+                (layer: { shapes: { ty: string; c: { k: { s: number[] }[] } }[] }) =>
+                    shapeItems(layer).find(({ ty }) => ty === "fl")?.c.k[0].s,
             ),
             [
                 [0, 0, 1, 1],
@@ -251,7 +252,8 @@ test("export_lottie writes multiple rectangles in Lottie stacking order", async 
         );
         assert.deepEqual(
             animation.layers.map(
-                ({ shapes }: { shapes: { ks: { k: { s: { v: number[][] }[] }[] } }[] }) => shapes[0].ks.k[0].s[0].v[0],
+                (layer: { shapes: { ks: { k: { s: { v: number[][] }[] }[] } }[] }) =>
+                    shapeItems(layer)[0].ks.k[0].s[0].v[0],
             ),
             [
                 [30, 30],

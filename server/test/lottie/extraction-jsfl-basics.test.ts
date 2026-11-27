@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shapeItems } from "./convert-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie } from "./payload.js";
 
@@ -50,7 +51,7 @@ test("production JSFL extraction rows round-trip through the Lottie parser", asy
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const stroke = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const stroke = shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "st");
         assert.deepEqual(stroke?.c.k[0].s, [1, 0, 0, 1]);
         assert.equal(stroke?.w.k[0].s[0], 4);
         assert.equal(stroke?.lc, 1);

@@ -576,7 +576,12 @@ export function assertGroupRotations(animation, groupRotations) {
  */
 export function assertCompactPath(animation, compactRegion) {
     const compactPath = animation.layers
-        .map(({ shapes }) => shapes?.find(({ ty }) => ty === "sh")?.ks.k)
+        // The exporter wraps a layer's items in one group.
+        .map(
+            ({ shapes }) =>
+                (shapes?.length === 1 && shapes[0].ty === "gr" ? shapes[0].it : shapes)?.find(({ ty }) => ty === "sh")
+                    ?.ks.k,
+        )
         .find((keys) => keys?.[0]?.s?.[0]?.v?.every(([, y]) => y > compactRegion.top && y < compactRegion.bottom));
     assert.ok(compactPath, "the compact fixture band exports a root shape path instead of an instance row");
     assert.deepEqual(

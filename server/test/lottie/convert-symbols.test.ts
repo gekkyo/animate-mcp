@@ -147,7 +147,7 @@ test("five instances of one symbol share a precomp at or below 13% of the baked 
     );
 });
 
-test("non-rotating Classic span keeps its compact path under the 1,167 B baseline", () => {
+test("non-rotating Classic span keeps its compact path under the 1,262 B baseline", () => {
     const rows = ["META|/tmp/movie.fla|movie.fla|24|550|400|60|0|59"];
     for (let frame = 0; frame < 60; frame++) {
         const x = 10 + frame * 20;
@@ -162,5 +162,6 @@ test("non-rotating Classic span keeps its compact path under the 1,167 B baselin
         [0, 59],
     );
     const bytes = Buffer.byteLength(JSON.stringify(result.animation));
-    assert.ok(bytes <= 1167, `E-row output grew to ${bytes} B`);
+    // Each shape layer now carries one gr wrapper.
+    assert.ok(bytes <= 1262, `E-row output grew to ${bytes} B`);
 });

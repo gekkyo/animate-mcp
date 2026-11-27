@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shapeItems } from "./convert-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, firstXs, stageLayerNames } from "./payload.js";
 
@@ -345,7 +346,7 @@ test("production export_lottie JSFL keeps a symbol definition's solid path and d
             { frame: 2, layer: "Inner", kind: "non-solid-fill" },
         ]);
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        assert.ok(animation.assets[0].layers[0].shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+        assert.ok(shapeItems(animation.assets[0].layers[0]).some(({ ty }: { ty: string }) => ty === "fl"));
     } finally {
         await rm(root, { recursive: true, force: true });
     }
@@ -378,7 +379,7 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const transform = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "tr");
+        const transform = shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "tr");
         assert.deepEqual(transform.p.k, [40, 50]);
         assert.deepEqual(transform.s.k, [200, 300]);
         assert.equal(transform.r.k, 90);

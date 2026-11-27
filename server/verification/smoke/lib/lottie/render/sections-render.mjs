@@ -21,6 +21,7 @@ import {
     findShapeLayer,
     inspectSymbolPlayback,
     requireToolSuccess,
+    shapeItems,
 } from "./harness.mjs";
 import { renderAndCompare } from "./player.mjs";
 
@@ -156,7 +157,7 @@ export async function runRenderSection(ctx) {
     );
     assert.ok(
         animation.layers.some((layer) =>
-            layer.shapes?.[0]?.ks.k.some((key) => key.s[0].o.some(([x, y]) => x !== 0 || y !== 0)),
+            shapeItems(layer)[0]?.ks?.k.some((key) => key.s[0].o.some(([x, y]) => x !== 0 || y !== 0)),
         ),
         "the stage Oval must export as a curved Lottie path",
     );
@@ -366,14 +367,14 @@ export async function runStrokeSection(ctx) {
         const graphAnimation = JSON.parse(await readFile(graphExport.path, "utf8"));
         const graphPaths = graphAnimation.layers.map((layer) => ({
             layer,
-            path: layer.shapes.find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0],
+            path: shapeItems(layer).find(({ ty }) => ty === "sh")?.ks?.k?.[0]?.s?.[0],
         }));
         assert.ok(
             graphPaths.every(({ path }) => path?.c === false),
             `${tag} paths remain open`,
         );
-        assert.ok(graphPaths.every(({ layer }) => layer.shapes.some(({ ty }) => ty === "st")));
-        assert.ok(graphPaths.every(({ layer }) => !layer.shapes.some(({ ty }) => ty === "fl")));
+        assert.ok(graphPaths.every(({ layer }) => shapeItems(layer).some(({ ty }) => ty === "st")));
+        assert.ok(graphPaths.every(({ layer }) => !shapeItems(layer).some(({ ty }) => ty === "fl")));
         if (tag === "open-chain") {
             assert.equal(graphPaths.length, 1, "curve-and-line chain exports as one continuous path");
             assert.equal(graphPaths[0].path.v.length, 4, "three-edge chain has four vertices");

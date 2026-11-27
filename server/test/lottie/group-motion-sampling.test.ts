@@ -3,6 +3,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shapeItems } from "./convert-helpers.js";
 import { motionTransformXml, rotation, runGroupExport, transformPose, verticesAt } from "./group-helpers.js";
 import { callExportLottie, extraction, extractionWithRows } from "./payload.js";
 
@@ -447,7 +448,9 @@ test("export_lottie decodes an easing row through the tool and writes two path k
         assert.ok(path);
         const animation = JSON.parse(await readFile(path, "utf8"));
         assert.deepEqual(
-            animation.layers[0].shapes[0].ks.k.map(({ t }: { t: number }) => t),
+            shapeItems(animation.layers[0])
+                .find(({ ty }) => ty === "sh")
+                ?.ks.k.map(({ t }: { t: number }) => t),
             [0, 2],
         );
     } finally {

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bundle } from "../../src/runtime/jsfl-bundle.js";
+import { shapeItems } from "./convert-helpers.js";
 import { callExportLottie, extraction, extractionWithRows } from "./payload.js";
 
 test("documented Animate stroke enum sets match the JSFL validation sets", async () => {
@@ -39,16 +40,18 @@ test("export_lottie writes a moving solid rectangle as hold-key Lottie beside th
         assert.equal(animation.h, 400);
         assert.equal(animation.op, 3);
         assert.deepEqual(
-            animation.layers[0].shapes[0].ks.k.slice(0, 3).map(({ t, h }: { t: number; h: number }) => ({ t, h })),
+            shapeItems(animation.layers[0])[0]
+                .ks.k.slice(0, 3)
+                .map(({ t, h }: { t: number; h: number }) => ({ t, h })),
             [
                 { t: 0, h: 1 },
                 { t: 1, h: 1 },
                 { t: 2, h: 1 },
             ],
         );
-        assert.deepEqual(animation.layers[0].shapes[0].ks.k[1].s[0].v[0], [20, 20]);
+        assert.deepEqual(shapeItems(animation.layers[0])[0].ks.k[1].s[0].v[0], [20, 20]);
         assert.deepEqual(
-            animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "fl").c.k[0].s,
+            shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "fl").c.k[0].s,
             [1, 0, 0, 1],
         );
         assert.deepEqual(called.result.structuredContent, {
@@ -77,7 +80,8 @@ test("export_lottie converts quadratic contour controls into relative cubic Lott
     );
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
-        const path = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0].shapes[0].ks.k[0].s[0];
+        const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+        const path = shapeItems(animation.layers[0])[0].ks.k[0].s[0];
         assert.deepEqual(path.v, [
             [10, 20],
             [30, 20],
@@ -105,7 +109,7 @@ test("export_lottie assigns separate layers and quadratic tangents to open paths
         assert.equal(animation.layers.length, 2);
         assert.notEqual(animation.layers[0].ind, animation.layers[1].ind);
         for (const layer of animation.layers) {
-            const path = layer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+            const path = shapeItems(layer).find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
             assert.deepEqual(path.o[0], [10, 10 / 3]);
             assert.deepEqual(path.i[1], [-10 / 3, 10 / 3]);
         }
@@ -130,7 +134,8 @@ test("export_lottie pads changing contour vertex counts per shape slot in both d
         const called = await callExportLottie(flaPath, { outputDir }, extractionWithRows(flaPath, rows, 0, 1, 2));
         try {
             assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
-            const keys = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0].shapes[0].ks.k;
+            const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
+            const keys = shapeItems(animation.layers[0])[0].ks.k;
             const shorterIndex = counts[0] < counts[1] ? 0 : 1;
             const shorterCount = counts[shorterIndex];
             const padded = keys[shorterIndex].s[0];
@@ -163,8 +168,8 @@ test("export_lottie keeps a surviving shape in its original slot when another sh
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
-        const firstPath = animation.layers[0].shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k;
-        const secondPath = animation.layers[1].shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k;
+        const firstPath = shapeItems(animation.layers[0]).find(({ ty }: { ty: string }) => ty === "sh").ks.k;
+        const secondPath = shapeItems(animation.layers[1]).find(({ ty }: { ty: string }) => ty === "sh").ks.k;
         assert.deepEqual(firstPath[1].s[0].v, firstPath[0].s[0].v);
         assert.deepEqual(secondPath[0].s[0].v, [
             [50, 20],
@@ -195,8 +200,8 @@ test("export_lottie accepts a closed curved contour with two edges", async () =>
     );
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
-        const path = JSON.parse(await readFile(join(root, "out", "movie.json"), "utf8")).layers[0].shapes[0].ks.k[0]
-            .s[0];
+        const animation = JSON.parse(await readFile(join(root, "out", "movie.json"), "utf8"));
+        const path = shapeItems(animation.layers[0])[0].ks.k[0].s[0];
         assert.deepEqual(path.v, [
             [10, 20],
             [20, 20],
@@ -235,11 +240,16 @@ test("export_lottie hides a shape layer outside the frames where its shape exist
         const animation = JSON.parse(await readFile(join(directory, "lottie", "movie.json"), "utf8"));
         const intermittentLayer = animation.layers.find(({ ind }: { ind: number }) => ind === 2);
         assert.ok(intermittentLayer);
-        assert.deepEqual(intermittentLayer.shapes.find(({ ty }: { ty: string }) => ty === "fl").o.k.slice(0, 3), [
-            { t: 0, s: [0], h: 1 },
-            { t: 1, s: [100], h: 1 },
-            { t: 2, s: [0], h: 1 },
-        ]);
+        assert.deepEqual(
+            shapeItems(intermittentLayer)
+                .find(({ ty }: { ty: string }) => ty === "fl")
+                .o.k.slice(0, 3),
+            [
+                { t: 0, s: [0], h: 1 },
+                { t: 1, s: [100], h: 1 },
+                { t: 2, s: [0], h: 1 },
+            ],
+        );
     } finally {
         await rm(directory, { recursive: true, force: true });
     }
@@ -305,10 +315,12 @@ test("export_lottie exports a 1-based inclusive range with Lottie times relative
         const animation = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8"));
         assert.equal(animation.op, 2);
         assert.deepEqual(
-            animation.layers[0].shapes[0].ks.k.slice(0, 2).map(({ t }: { t: number }) => t),
+            shapeItems(animation.layers[0])[0]
+                .ks.k.slice(0, 2)
+                .map(({ t }: { t: number }) => t),
             [0, 1],
         );
-        assert.deepEqual(animation.layers[0].shapes[0].ks.k[0].s[0].v[0], [20, 20]);
+        assert.deepEqual(shapeItems(animation.layers[0])[0].ks.k[0].s[0].v[0], [20, 20]);
         assert.deepEqual(called.result.structuredContent, {
             path: join(outputDir, "movie.json"),
             frameCount: 2,

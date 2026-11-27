@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { convert } from "../../src/tools/lottie/convert.js";
 import { gradientTransform } from "../../src/tools/lottie/properties.js";
+import { shapeItems } from "./convert-helpers.js";
 import { extractionWithRows } from "./payload.js";
 
 const gradient = "gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,extend";
@@ -98,12 +99,13 @@ test("convert shifts a symbol gradient transform by the precomp viewport offset"
         ),
     );
     const layer = result.animation.assets[0].layers[0];
-    const group = layer.shapes?.find(({ ty }) => ty === "gr");
+    const group = layer.shapes?.[0];
     assert.ok(group && group.ty === "gr");
     const items = group.it;
     const transform = items.find(({ ty }) => ty === "tr");
     assert.ok(transform && transform.ty === "tr");
     assert.deepEqual(transform.p.k, [130, 75]);
+    assert.deepEqual(layer.ks.p.k, [0, 0, 0]);
     assert.ok(items.some(({ ty }) => ty === "gf"));
 });
 
@@ -146,14 +148,14 @@ test("convert shifts a single-period three-stop slice by the precomp viewport of
         ),
     );
     const layer = result.animation.assets[0].layers[0];
-    assert.deepEqual(layer.ks.p.k, [10, 5, 0]);
+    assert.deepEqual(layer.ks.p.k, [0, 0, 0]);
     const groups = layer.shapes ?? [];
     assert.equal(groups.length, 1);
     const group = groups[0];
     assert.ok(group && group.ty === "gr");
     const transform = group.it.find((item) => item.ty === "tr");
     assert.ok(transform && transform.ty === "tr");
-    assert.deepEqual(transform.p.k, [0, 0]);
+    assert.deepEqual(transform.p.k, [10, 5]);
 });
 
 test("convert refuses malformed gradient records instead of guessing", () => {
@@ -214,7 +216,7 @@ test("convert moves gradient contour vertices into gradient-local coordinates", 
             1,
         ),
     );
-    const path = result.animation.layers[0].shapes?.find((item) => item.ty === "sh");
+    const path = shapeItems(result.animation.layers[0]).find((item) => item.ty === "sh");
     assert.ok(path && path.ty === "sh" && path.ks.a === 1);
     assert.deepEqual(path.ks.k[0].s[0].v, [
         [0, 0],
@@ -275,7 +277,7 @@ test("convert caps a repeated expansion at its actual stop count", () => {
     // The range spans 131 periods: 132 reflected stops fit, while Repeat duplicates each boundary
     // and needs 262, so only the repeat is diagnosed.
     const reflected = convert(extractionWithRows("/tmp/movie.fla", [row("reflect")], 0, 0, 1));
-    const paint = reflected.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    const paint = shapeItems(reflected.animation.layers[0]).find(({ ty }) => ty === "gf");
     assert.equal(paint?.ty === "gf" ? paint.g.p : 0, 132);
     const repeated = convert(extractionWithRows("/tmp/movie.fla", [row("repeat")], 0, 0, 1));
     assert.deepEqual(repeated.diagnostics, [{ frame: 1, layer: "Shapes", kind: "non-solid-fill" }]);
@@ -472,7 +474,7 @@ test("convert keeps a two-stop reflection as one expanded gradient", () => {
         ),
     );
     assert.deepEqual(result.diagnostics, []);
-    const shapes = result.animation.layers[0].shapes ?? [];
+    const shapes = shapeItems(result.animation.layers[0]);
     assert.equal(shapes.filter(({ ty }) => ty === "gr").length, 0);
     const paint = shapes.find(({ ty }) => ty === "gf");
     assert.ok(paint && paint.ty === "gf");
@@ -492,7 +494,7 @@ test("convert keeps a three-stop Extend gradient as one native gradient", () => 
         ),
     );
     assert.deepEqual(result.diagnostics, []);
-    const shapes = result.animation.layers[0].shapes ?? [];
+    const shapes = shapeItems(result.animation.layers[0]);
     assert.equal(shapes.filter(({ ty }) => ty === "gr").length, 0);
     const paint = shapes.find(({ ty }) => ty === "gf");
     assert.ok(paint && paint.ty === "gf");
@@ -884,9 +886,11 @@ test("convert rejects a non-finite precomp viewport shift", () => {
                 extractionWithRows(
                     "/tmp/movie.fla",
                     [
-                        "I|0|sym|Sym|loop|0|0|1|1|0|0|1|0|0|100",
-                        "A|sym|Sym|1|1e308|0",
-                        "S|0|0|Inner|gf,1,#FF0000;#0000FF,0;255,1;0;0;1;1e308;0,extend|1|-1000,20;1000,20;1000,80;-1000,80",
+                        "I|0|outer|Outer|loop|0|0|1|1|0|0|1|0|0|100",
+                        "A|outer|Outer|1|1e308|0",
+                        "I|0|inner|Inner|loop|0|0|1|1|0|0|1|1e308|0|100",
+                        "A|inner|Inner|1|0|0",
+                        "S|0|0|Inner|#FF0000|1|0,0;10,0;10,10;0,10",
                     ],
                     0,
                     0,
@@ -1088,12 +1092,12 @@ test("convert keeps period expansions at the cap when a boundary rounds just out
         convert(extractionWithRows("/tmp/movie.fla", [row(overflow, min, max)], 0, 0, 1));
     // 128 periods end at 208896: the doubles land a few ulps outside the boundaries.
     const repeated = convertRow("repeat", "-819.2000000000002", "208896.00000000003");
-    const repeatPaint = repeated.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    const repeatPaint = shapeItems(repeated.animation.layers[0]).find(({ ty }) => ty === "gf");
     assert.equal(repeatPaint?.ty === "gf" ? repeatPaint.g.p : 0, 256);
     assert.deepEqual(repeated.diagnostics, []);
     // 255 reflected periods end at 416972.8; the upper quotient rounds to 255.00000000000003.
     const reflected = convertRow("reflect", "-819.2", "416972.80000000005");
-    const reflectPaint = reflected.animation.layers[0].shapes?.find(({ ty }) => ty === "gf");
+    const reflectPaint = shapeItems(reflected.animation.layers[0]).find(({ ty }) => ty === "gf");
     assert.equal(reflectPaint?.ty === "gf" ? reflectPaint.g.p : 0, 256);
     assert.deepEqual(reflected.diagnostics, []);
 });
@@ -1240,7 +1244,7 @@ test("convert applies the shared 1e-3 gradient shear bound", () => {
             ),
         ).animation;
     // u=(1,0), v=(c,1): the relative cross term is c, so these straddle the 1e-3 bound.
-    assert.ok(withMatrix("1;0;0.0005;1;0;0").layers[0].shapes?.some(({ ty }) => ty === "gf"));
+    assert.ok(shapeItems(withMatrix("1;0;0.0005;1;0;0").layers[0]).some(({ ty }) => ty === "gf"));
     assert.throws(() => withMatrix("1;0;0.002;1;0;0"), /sheared or degenerate/);
     assert.throws(() => withMatrix("-1;0;0;1;0;0"), /mirrored/);
 });
@@ -1286,10 +1290,10 @@ test("convert diagnoses a slot that switches from Reflect to Repeat", () => {
 
 test("convert hides a gradient during an empty slot frame", () => {
     const result = convert(extractionWithRows("/tmp/movie.fla", [row(0), row(2)], 0, 2, 3));
-    const paint = result.animation.layers[0].shapes?.find((item) => item.ty === "gf");
+    const paint = shapeItems(result.animation.layers[0]).find((item) => item.ty === "gf");
     assert.ok(paint && paint.ty === "gf" && paint.o.a === 1);
     assert.deepEqual(
-        paint.o.k.map((key) => key.s),
+        paint.o.k.map((key: { s: number[] }) => key.s),
         [[100], [0], [100], [100]],
     );
 });

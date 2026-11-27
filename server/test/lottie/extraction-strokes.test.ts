@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { shapeItems } from "./convert-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie } from "./payload.js";
 
@@ -423,11 +424,11 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const layer = JSON.parse(await readFile(join(outputDir, "movie.json"), "utf8")).layers[0];
-        const path = layer.shapes.find(({ ty }: { ty: string }) => ty === "sh");
+        const path = shapeItems(layer).find(({ ty }: { ty: string }) => ty === "sh");
         assert.equal(path.ks.k[0].s[0].c, false);
-        const strokeItem = layer.shapes.find(({ ty }: { ty: string }) => ty === "st");
+        const strokeItem = shapeItems(layer).find(({ ty }: { ty: string }) => ty === "st");
         assert.equal(strokeItem?.lc, 3);
-        assert.ok(!layer.shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+        assert.ok(!shapeItems(layer).some(({ ty }: { ty: string }) => ty === "fl"));
     } finally {
         await rm(root, { recursive: true, force: true });
         await rm(called.directory, { recursive: true, force: true });
@@ -443,7 +444,7 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
     try {
         assert.equal(curveExport.result.isError, undefined, JSON.stringify(curveExport.result));
         const curveLayer = JSON.parse(await readFile(join(curveOutput, "movie.json"), "utf8")).layers[0];
-        const path = curveLayer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+        const path = shapeItems(curveLayer).find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
         assert.equal(path.c, false);
         assert.equal(path.v.length, 2);
         assert.deepEqual(path.o, [
@@ -454,8 +455,8 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
             [0, 0],
             [-30, -33.333333333333336],
         ]);
-        assert.ok(curveLayer.shapes.some(({ ty }: { ty: string }) => ty === "st"));
-        assert.ok(!curveLayer.shapes.some(({ ty }: { ty: string }) => ty === "fl"));
+        assert.ok(shapeItems(curveLayer).some(({ ty }: { ty: string }) => ty === "st"));
+        assert.ok(!shapeItems(curveLayer).some(({ ty }: { ty: string }) => ty === "fl"));
     } finally {
         await rm(curveRoot, { recursive: true, force: true });
         await rm(curveExport.directory, { recursive: true, force: true });
@@ -479,7 +480,7 @@ test("production export_lottie JSFL exports stroked no-fill contours and open pa
     try {
         assert.equal(reversedCurveExport.result.isError, undefined, JSON.stringify(reversedCurveExport.result));
         const curveLayer = JSON.parse(await readFile(join(curveOutput, "movie.json"), "utf8")).layers[0];
-        const path = curveLayer.shapes.find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
+        const path = shapeItems(curveLayer).find(({ ty }: { ty: string }) => ty === "sh").ks.k[0].s[0];
         assert.deepEqual(path.o[0], [10, 6.666666666666667]);
         assert.deepEqual(path.i[1], [-30, -33.333333333333336]);
     } finally {
