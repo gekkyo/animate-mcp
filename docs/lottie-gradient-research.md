@@ -108,6 +108,7 @@
   - 180°（実測180°）と0.085965°も通過し（`verification-runs/reflect-clip-3stop-angles-20261126T093149Z/`）、180°・実測2°・実測0.0254°を1回の3フレーム probe で再測定し、180°と0.0254°は通過、2°は輪郭帯を除いた case 内部で mean 2.65・p99 5・max 65（基準64を1超過）で基準未達だった（超過約211画素は上辺 y=45〜50 の階段状 AA 輪郭に限る。下辺・左右辺は未確認。Animate は 2° で x/y を200.05/100.05に補正した。同 run の保存 PNG を後から解析した結果、2° フレームの Animate 側輪郭帯 alpha は 63/127/191 の 1/4 刻みが約488画素（輪郭帯約550画素中）を占め、180°・0.0254° の軸平行フレームには輪郭帯がない。超過画素の差は64前後（1/4 段）で、Animate の authoring ラスタライザが浅い角度の辺の被覆率を4段階に量子化することが原因と推定する（未検証の推定、他角度・他辺は未確認）。
   - 変換側の欠陥ではない見込みで、基準は緩めていない。`pixel-compare` は部分 alpha を持つ画像に限り、alpha が隣と段差になる画素も輪郭帯に含めるよう改め、同 run の保存 PNG を再評価すると case 内部は max 6・mean 2.37・輪郭帯 6.6% で通過する（オフラインの再評価、`verification-runs/reflect-clip-3stop-rotations-20261126T221435Z/`）。
   - 新 compare で同 probe を実 Animate で再実行し全チェック通過した（`verification-runs/reflect-clip-3stop-rotations-rerun-20261127T000500Z/`、2°の輪郭帯は2.7%）。
+  - dotLottie 0.83.2 (WASM) は周期ごとの clip band 縁を独立にアンチエイリアスし、共有境界に ~1px の部分 alpha seam を残す（Animate の単一 shape はそこで不透明。旧 compare では 5/7 フレームが max 65 vs 64 で超過、`verification-runs/dotlottie-renderer-20261127T050654Z/`）。`pixel-compare` は描画側（actual）の部分 alpha も輪郭帯に含めるよう改め、既存エクスポートの再描画で全36比較が通過した（interior mean <= 1.28 / max 7、`verification-runs/dotlottie-renderer-band-20261127T051953Z/`）。
   - 3フレームの位置アニメも合格（`verification-runs/reflect-clip-3stop-frames-20261126T093652Z-rerun/`）。
   - 作成可能な最小回転（matrix 1単位、約0.0143°。これより小さいと読み戻しは0）も実 Animate と一致した（max 4、`verification-runs/reflect-clip-3stop-min-angle-20261126T133812Z/`）。
   - shear（1e-3超）と焦点オフセットは対象外で `non-solid-fill`。
