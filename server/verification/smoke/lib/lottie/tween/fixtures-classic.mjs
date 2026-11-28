@@ -689,8 +689,10 @@ export const CLASSIC_FIXTURES = {
     },
     // A Classic alpha span whose end keyframe carries another MovieClip: the old item's row ends
     // at N-1 and the new item starts its own row at N (ticket 02, probe in docs/animate-quirks.md).
+    // The second band eases the span (50), so the shortened span re-fits its ease for the old item's
+    // 0..9 frames instead of keeping the authored curve (alpha-ease-recompute ticket 01).
     "alpha-end-swap": {
-        stageHeight: 80,
+        stageHeight: 160,
         specs: [
             {
                 layer: "smoke_alpha_end_swap",
@@ -700,6 +702,18 @@ export const CLASSIC_FIXTURES = {
                 alphaStart: 100,
                 alphaEnd: 25,
                 spans: [{ start: 0, end: 10, ease: 0 }],
+                keys: [{ frame: 10 }],
+                endSwapItem: "tween_hold_mc5",
+                endSwapAlpha: 25,
+            },
+            {
+                layer: "smoke_alpha_end_swap_ease",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 95,
+                alphaStart: 100,
+                alphaEnd: 25,
+                spans: [{ start: 0, end: 10, ease: 50 }],
                 keys: [{ frame: 10 }],
                 endSwapItem: "tween_hold_mc5",
                 endSwapAlpha: 25,
@@ -714,7 +728,25 @@ export const CLASSIC_FIXTURES = {
                 reason: "group",
                 alphaHoldKeys: true,
                 // The old item's row covers frames 0-9; frame 10 is the new item's own static row.
-                alphaKeyAt: [{ frame: 0, value: 100 }],
+                // Both bands start at 100, so the last fade hold tells them apart: Animate's
+                // converted readback ends at 32 for ease 0 and at 29 for ease 50 (run
+                // verification-runs/lottie-render-2026-11-28T00-11-44-122Z-29241).
+                alphaKeyAt: [
+                    { frame: 0, value: 100 },
+                    { frame: 9, value: 32 },
+                ],
+            },
+            {
+                layer: "smoke_alpha_end_swap_ease",
+                top: 70,
+                bottom: 140,
+                type: "motion",
+                reason: "group",
+                alphaHoldKeys: true,
+                alphaKeyAt: [
+                    { frame: 0, value: 100 },
+                    { frame: 9, value: 29 },
+                ],
             },
         ],
         groupRotations: [],

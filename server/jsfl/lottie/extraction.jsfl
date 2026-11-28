@@ -671,7 +671,8 @@ function groupInstanceRuns(state, scopeKey, layerIndex, from) {
     // own row starts through the ordinary instance path.
     if (symbolType === SYMBOL_MOVIE_CLIP) {
         var coverageEnd = spans[0].coverageEnd === undefined ? to : spans[0].coverageEnd;
-        return [{ start: from, end: coverageEnd + 1, symbolType: symbolType }];
+        // A range that ends before the swap frame clips the old item's row to the exported range.
+        return [{ start: from, end: Math.min(coverageEnd, to) + 1, symbolType: symbolType }];
     }
     var starts = (scopeKeyframes[scopeMapKey(scopeKey)] || {})[layerIndex] || [];
     var bounds = [from];

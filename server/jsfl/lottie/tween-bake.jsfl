@@ -75,12 +75,65 @@ function movieClipAlphaKind(keyFrame) {
 }
 
 /**
+ * Recomputes a Classic ease for the shortened span an end-keyframe item swap exports.
+ * Animate eases the whole span with p(t) = t + k*t*(1-t), t = i/N; the old item only keeps
+ * frames 0..N-1, so with u = i/(N-1) the same curve is again quadratic with
+ * k' = k*c/(1+k-k*c), c = (N-1)/N (equivalently k*c*c / (c*(1+k) - k*c*c)).
+ * @param ease Span's numeric Classic ease.
+ * @param customEase Whether the span uses a custom curve, whose shape has no numeric ease.
+ * @param spanFrames Whole span length in frames (start keyframe to end keyframe).
+ * @returns The recomputed ease, or a bake reason when the ease cannot be recomputed.
+ */
+function endSwapEase(ease, customEase, spanFrames) {
+    if (customEase || typeof ease !== "number" || !isFinite(ease) || Math.abs(ease) > 100) return "unsupported-ease";
+    if (spanFrames < 2) return "unsupported-ease";
+    var spanFraction = (spanFrames - 1) / spanFrames;
+    var ratio = ease / 100;
+    // The numerator is non-negative, so a divisor that is not positive leaves k' undefined.
+    var divisor = 1 + ratio - ratio * spanFraction;
+    if (!(divisor > 0) || !isFinite(divisor)) return "unsupported-ease";
+    var recomputed = ease * spanFraction / divisor;
+    if (!isFinite(recomputed) || Math.abs(recomputed) > 100) return "unsupported-ease";
+    return recomputed;
+}
+
+/**
+ * Reads the pose of every frame the old item keeps at an end-keyframe item swap.
+ * @param frames Converted layer frames.
+ * @param start First span frame.
+ * @param end Last frame the old item owns.
+ * @param itemName Library item name the old item keeps.
+ * @param multiFrame Whether the target is an admitted multi-frame instance row.
+ * @returns Per-frame pose and matrix, or null when a frame cannot hold that item.
+ */
+function endSwapBakeFrames(frames, start, end, itemName, multiFrame) {
+    var poses = [];
+    for (var frameIndex = start; frameIndex <= end; frameIndex++) {
+        var frame = frames[frameIndex];
+        var element = frame && frame.elements.length === 1 && frame.elements[0];
+        var item = element && element.libraryItem;
+        if (!item || item.name !== itemName || !groupTargetFits(item, multiFrame)) return null;
+        // A converted alpha key reads colorMode "alpha" or "advanced"; another effect belongs to
+        // the color-effect path and must not ride a transform hold.
+        var colorMode = element.colorMode;
+        if (colorMode && colorMode !== "none" && colorMode !== "alpha" && colorMode !== "advanced") return null;
+        var transform = groupTransform(element.matrix);
+        if (!transform) return null;
+        poses.push({ frame: frameIndex, transform: transform, matrix: element.matrix });
+    }
+    return poses;
+}
+
+/**
  * Converts tween spans of one timeline to keyframes and records the conversion outcomes.
  * Spans stay unconverted when they change a brightness, tint or advanced color effect and report
  * `color-effect`, when Animate refuses the conversion, or when readback shows frames that are still
  * not keyframes. An alpha-only span converts and bakes per frame; when its converted alpha readback
  * is missing or stale, it is omitted with `alpha-readback`. An alpha span targeting a multi-frame
- * (or unreadable-frame-count) MovieClip keeps the tween omission instead of freezing the clip.
+ * (or unreadable-frame-count) MovieClip keeps its instance row; an end-keyframe item swap
+ * recomputes the ease for the old item's shortened span, and one that cannot be expressed that way
+ * (custom or unreadable ease, a rejected fit, or too few old frames for a G row) writes one hold
+ * key per old frame instead.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param spanTimeline Timeline of the disposable copy (main timeline or a Library item timeline).
  * @param scope Library item name, or an empty string for the main timeline.
@@ -152,6 +205,11 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             var result = kind, ease = spanFrame.tweenEasing;
             // The Animate probe confirmed the flags for shared and position-only custom curves.
             var customEase = spanFrame.hasCustomEase === true || spanFrame.useSingleEaseCurve === false;
+            // An end swap exports only the old item's frames start..N-1, so its ease must be
+            // recomputed for the shortened span; when that is impossible the span bakes instead.
+            var swapEase = alphaEndSwap ? endSwapEase(ease, customEase, spanIndex - spanStart) : null;
+            // A span written as per-frame hold keys instead of one G span still keeps its row.
+            var alphaBake = false;
             try {
                 spanTimeline.currentLayer = spanLayer;
                 spanTimeline.convertToKeyframes(spanStart, spanIndex);
@@ -198,10 +256,38 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             // its per-frame opacity keys and transform ride the same baked layer.
             // A span whose own frames are one or none (an end swap leaves spanEnd at N-1) cannot form
             // a G span, and its terminal must sit past the range start to be read at all.
+            var endSwapGSpan = spanEnd - spanStart > 1 && spanEnd > from;
+            if ((!alphaSpan || alphaMovieClip) && result === "classic" && alphaEndSwap && spanEnd >= from &&
+                (typeof swapEase === "string" || !endSwapGSpan)) {
+                // The shortened span cannot take one eased G segment: write one hold key per old
+                // frame from Animate's converted values, keeping the item's instance row. The reason
+                // names the blocker: an ease that cannot be recomputed, or too few old frames for a
+                // G row (a G span needs a start, a mid and an end frame). A frame that cannot carry
+                // the old item leaves the span omitted as movieclip-alpha.
+                var bakeReason = typeof swapEase === "string" ? swapEase : "classic";
+                var bakeEl = spanLayerInfo.frames[spanStart].elements.length === 1 &&
+                    spanLayerInfo.frames[spanStart].elements[0];
+                var bakeItem = bakeEl && bakeEl.libraryItem;
+                var bakeFrames = bakeItem && instanceSpanTarget(state, spanLayerInfo.frames, spanEnd, bakeEl,
+                    stageScope, spanStart < from) ?
+                    endSwapBakeFrames(spanLayerInfo.frames, spanStart, spanEnd, bakeItem.name, true) : null;
+                if (bakeFrames) {
+                    layerGroups.push({ layer: spanLayer, start: spanStart, end: spanEnd, ease: 0,
+                        customEase: false, first: bakeFrames[0].transform,
+                        last: bakeFrames[bakeFrames.length - 1].transform, item: bakeItem.name,
+                        symbolType: instanceBehavior(bakeEl), instanceTarget: true, multiFrame: true,
+                        bake: bakeFrames, bakeReason: bakeReason, alphaMovieClip: true, endSwap: true });
+                    alphaBake = true;
+                    result = bakeReason;
+                } else result = "movieclip-alpha";
+            }
             if ((!alphaSpan || alphaMovieClip) && result === "classic" && (customEase || typeof ease === "number") &&
-                spanEnd - spanStart > 1 && spanEnd > from) {
+                endSwapGSpan) {
                 var beforeRange = spanStart < from;
                 var startEl = spanLayerInfo.frames[spanStart].elements.length === 1 && spanLayerInfo.frames[spanStart].elements[0];
+                // The eased G segment uses the recomputed ease of the shortened span.
+                var segmentEase = alphaEndSwap ? swapEase : ease;
+                var segmentCustomEase = alphaEndSwap ? false : customEase;
                 var endEl = spanLayerInfo.frames[spanEnd].elements.length === 1 && spanLayerInfo.frames[spanEnd].elements[0];
                 // Anchor-only Classic metadata can sit on a raw shape element, which has no matrix.
                 var endpoints = startEl && endEl && startEl.matrix && endEl.matrix;
@@ -252,18 +338,18 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                         result = "rotation-mode";
                     } else {
                         result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanEnd,
-                            ease, customEase, total, rotateTarget ? "rotation" : "shape", startEl);
+                            segmentEase, segmentCustomEase, total, rotateTarget ? "rotation" : "shape", startEl);
                     }
                 } else if (instanceSpanTarget(state, spanLayerInfo.frames, spanEnd, startEl, stageScope, beforeRange)) {
                     // A non-rotating span on a nested Graphic or a stage MovieClip keeps one shared
                     // precomp instead of flattening the target per frame; the compact E path stays
                     // only for the single E-compactable placement (see keepsCompactPath).
                     result = addGroupSpan(layerGroups, spanLayerInfo.frames, spanLayer, spanStart, spanEnd,
-                        ease, customEase, 0, "instance", startEl);
+                        segmentEase, segmentCustomEase, 0, "instance", startEl);
                 } else if (spanStart >= from && spanIndex <= to) {
-                    var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, ease, customEase);
+                    var fallback = easeFallback(spanLayerInfo.frames, spanStart, spanIndex, segmentEase, segmentCustomEase);
                     if (fallback) result = fallback;
-                    else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: ease });
+                    else easeSpans.push({ layer: spanLayer, start: spanStart, end: spanIndex, ease: segmentEase });
                 }
             }
             if (alphaMovieClip && result === "group") {
@@ -274,7 +360,7 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
             }
             // A MovieClip whose alpha span cannot take the row/G path is omitted rather than
             // flattened with a frozen playhead; a specific conversion failure keeps its reason.
-            if (alphaMovieClip && result !== "group" && result !== "alpha-readback" &&
+            if (alphaMovieClip && !alphaBake && result !== "group" && result !== "alpha-readback" &&
                 result !== "convert-failed" && result !== "not-keyframed") result = "movieclip-alpha";
             for (var bakedFrame = spanStart; bakedFrame < spanIndex; bakedFrame++) {
                 bakeResults[bakeKey(scope, spanLayer, bakedFrame)] = result;
@@ -283,6 +369,30 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
         if (layerGroups.length) {
             var groupFailure = commitGroupSpans(groupState, scope, spanLayerInfo.frames, spanLayer, layerGroups,
                 layerTweens, from, to);
+            // An end-swap span whose own eased G fit the converted frames reject bakes per frame
+            // instead; rebuild the layer once with that span expressed as hold keys so it keeps its
+            // instance row, and report the fit failure as the bake reason. Only that span's own fit
+            // failure qualifies: a span-count, item, adjacent-span, hold-run or pivot-fit failure
+            // cannot be changed by baking one span, so it keeps the whole-layer fallback.
+            var retried = false;
+            for (var swapIndex = 0; swapIndex < layerGroups.length; swapIndex++) {
+                var swapSpan = layerGroups[swapIndex];
+                if (!groupFailure || !swapSpan.alphaMovieClip || !swapSpan.endSwap || swapSpan.bake) continue;
+                // commitGroupSpans names the candidate that missed its eased segment.
+                if (!swapSpan.fitFailure) continue;
+                var swapFrames = endSwapBakeFrames(spanLayerInfo.frames, swapSpan.start, swapSpan.end,
+                    swapSpan.item, true);
+                if (!swapFrames) continue;
+                swapSpan.bake = swapFrames;
+                swapSpan.bakeReason = groupFailure;
+                swapSpan.instanceTarget = true;
+                swapSpan.ease = 0;
+                retried = true;
+            }
+            if (retried) {
+                groupFailure = commitGroupSpans(groupState, scope, spanLayerInfo.frames, spanLayer, layerGroups,
+                    layerTweens, from, to);
+            }
             // Candidate spans bake if they cannot share one group transform, except a non-rotating
             // span on a one-frame symbol: that span took the compact E path on its own, so keep it.
             if (groupFailure) {
@@ -306,6 +416,22 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
                     for (var groupFrame = groupSpan.start; groupFrame < groupLimit; groupFrame++) {
                         bakeResults[bakeKey(scope, spanLayer, groupFrame)] = groupReason;
                     }
+                }
+            } else {
+                // A group suppresses every frame after its first exported one, so a baked span
+                // reports its reason there; its own frames keep the reason for a range that starts
+                // before the span.
+                for (var noticeIndex = 0; noticeIndex < layerGroups.length; noticeIndex++) {
+                    var noticeSpan = layerGroups[noticeIndex];
+                    if (!noticeSpan.bake) continue;
+                    for (var noticeFrame = noticeSpan.start; noticeFrame <= noticeSpan.end; noticeFrame++) {
+                        bakeResults[bakeKey(scope, spanLayer, noticeFrame)] = noticeSpan.bakeReason;
+                    }
+                    var noticeKey = bakeKey(scope, spanLayer, from);
+                    // A group suppresses every frame after its first exported frame, so that frame
+                    // is the only one extraction still reads; report the bake there even when
+                    // another span owns it, keeping the layer's failure visible.
+                    bakeResults[noticeKey] = noticeSpan.bakeReason;
                 }
             }
         }

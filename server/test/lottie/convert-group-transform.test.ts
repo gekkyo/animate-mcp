@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { convert } from "../../src/tools/lottie/convert.js";
 import type { LottieAnimatedTransform, LottieContour, LottieGroup } from "../../src/tools/lottie/model.js";
+import { groupedTransform } from "../../src/tools/lottie/properties.js";
+import type { GroupSpan } from "../../src/tools/lottie/protocol.js";
 import {
     animation,
     checkedConvert,
@@ -418,4 +420,33 @@ test("convert pads changing path vertex counts and preserves hold keys", () => {
             { t: 1, h: 1 },
         ],
     );
+});
+
+test("groupedTransform validates one hold per frame without rescanning every span", () => {
+    // A long end-swap bake writes one degenerate G row per old frame; the hold checks index the
+    // real spans once instead of scanning every span and every hold per hold. 20,000 frames is
+    // ~14 minutes at 24 fps, far past anything Animate authors, and still must finish.
+    const frameCount = 20000;
+    /**
+     * Builds one degenerate G span at a frame.
+     * @param frame Zero-based frame.
+     * @returns Hold span record.
+     */
+    const hold = (frame: number): GroupSpan => ({
+        start: frame,
+        end: frame,
+        slot: "0:0",
+        ease: 0,
+        item: "Clip",
+        anchor: { x: 0, y: 0 },
+        startTransform: { x: frame, y: frame / 2, rotation: 0, scaleX: 1, scaleY: 1 },
+        endTransform: { x: frame, y: frame / 2, rotation: 0, scaleX: 1, scaleY: 1 },
+    });
+    const transform = groupedTransform(
+        Array.from({ length: frameCount }, (_, frame) => hold(frame)),
+        "0:0",
+    );
+    assert.equal(transform.p.k.length, frameCount);
+    assert.deepEqual([transform.p.k[0].t, transform.p.k.at(-1)?.t], [0, frameCount - 1]);
+    assert.deepEqual(transform.p.k.at(-1)?.s, [frameCount - 1, (frameCount - 1) / 2]);
 });

@@ -828,8 +828,44 @@ export function groupedTransform(groupSpans: GroupSpan[], label: string): Lottie
      */
     const scaleTolerance = (value: number) => TWEEN_SCALE_TOLERANCE * Math.max(1, Math.abs(value));
     // A degenerate G row (start === end) is an explicit hold key: it carries one pose and no
-    // segment. It must not sit inside another span or duplicate another hold.
+    // segment. It must not sit inside another span or duplicate another hold. A baked end-swap
+    // span writes one hold per frame, so real spans are indexed once instead of rescanned per hold.
     const holds = groupSpans.filter((span) => span.start === span.end);
+    const realSpans = groupSpans
+        .filter((span) => span.start !== span.end)
+        .sort((left, right) => left.start - right.start);
+    // The largest terminal of every real span starting at or before an index; a hold frame is
+    // inside a span when that maximum reaches it.
+    const realSpansEnding: number[] = [];
+    let realSpanEnd = Number.NEGATIVE_INFINITY;
+    for (const span of realSpans) {
+        realSpanEnd = Math.max(realSpanEnd, span.end);
+        realSpansEnding.push(realSpanEnd);
+    }
+    /**
+     * Tells whether a real span covers one frame.
+     * @param frame Hold frame.
+     * @returns True when a span starts at or before the frame and ends at or after it.
+     */
+    const insideRealSpan = (frame: number) => {
+        let low = 0;
+        let high = realSpans.length - 1;
+        let last = -1;
+        while (low <= high) {
+            const middle = (low + high) >> 1;
+            if (realSpans[middle].start <= frame) {
+                last = middle;
+                low = middle + 1;
+            } else {
+                high = middle - 1;
+            }
+        }
+        return last >= 0 && realSpansEnding[last] >= frame;
+    };
+    const holdFrames = new Map<number, number>();
+    for (const hold of holds) {
+        holdFrames.set(hold.start, (holdFrames.get(hold.start) ?? 0) + 1);
+    }
     for (const hold of holds) {
         const { startTransform: start, endTransform: end } = hold;
         // The JSFL writes one pose into both endpoint fields, so a valid row is exactly equal; a
@@ -843,15 +879,10 @@ export function groupedTransform(groupSpans: GroupSpan[], label: string): Lottie
         if (!samePose) {
             throw new Error(`Animate returned a hold span with different endpoint poses for Lottie slot ${label}.`);
         }
-        if (
-            groupSpans.some(
-                (span) =>
-                    span !== hold && span.start !== span.end && span.start <= hold.start && hold.start <= span.end,
-            )
-        ) {
+        if (insideRealSpan(hold.start)) {
             throw new Error(`Animate returned a hold span inside a tween span for Lottie slot ${label}.`);
         }
-        if (holds.filter((other) => other.start === hold.start).length > 1) {
+        if ((holdFrames.get(hold.start) ?? 0) > 1) {
             throw new Error(`Animate returned duplicate hold spans for Lottie slot ${label}.`);
         }
     }

@@ -174,6 +174,8 @@ function groupJointAnchor(frames, candidates) {
     var xx = 0, xy = 0, yy = 0, xv = 0, yv = 0;
     for (var index = 0; index < candidates.length; index++) {
         var candidate = candidates[index];
+        // A baked span already carries each frame's pose, so it contributes no pivot residual.
+        if (candidate.bake) continue;
         var start = candidate.start, end = candidate.end, ease = candidate.ease;
         var firstMatrix = frames[start].elements[0].matrix, lastMatrix = frames[end].elements[0].matrix;
         for (var fitFrame = start + 1; fitFrame < end; fitFrame++) {
@@ -367,7 +369,9 @@ function holdPosesAgree(actual, expected) {
  * candidate, the pivot is fitted across the whole layer, and every frame outside the spans is a
  * constant hold run. A layer of non-rotating instance spans needs no pivot fit
  * (the origin is exact). Frames outside the spans are suppressed so the layer emits one local
- * shape row (or one instance row when the target is a nested symbol).
+ * shape row (or one instance row when the target is a nested symbol). A candidate marked `bake`
+ * instead writes its converted pose as one degenerate hold row per frame, which is what an
+ * end-key swap span uses when no ease can express its shortened curve.
  * @param state Span maps owned by export-lottie.jsfl (`groupSpans`, `groupStarts`, `groupSuppress`).
  * @param scope Library item name, or an empty string for the main timeline.
  * @param layerFrames Converted scope-layer frames.
@@ -443,8 +447,29 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
     var anchor = everyInstanceTarget ? { x: 0, y: 0 } : groupJointAnchor(layerFrames, candidates);
     if (anchor.reason) return anchor;
     for (var verifyIndex = 0; verifyIndex < candidates.length; verifyIndex++) {
+        // A baked span carries its converted pose per frame, so there is no eased segment to fit.
+        if (candidates[verifyIndex].bake) continue;
         var failure = groupVerifySpan(layerFrames, candidates[verifyIndex], anchor.x, anchor.y);
-        if (failure) return failure;
+        if (failure) {
+            // Name the span that missed its eased segment: the caller may replace only that span
+            // with per-frame holds, so it must tell this failure from the layer's other failures.
+            candidates[verifyIndex].fitFailure = failure;
+            return failure;
+        }
+    }
+    /**
+     * Builds one degenerate span from a pose; a start == end row is an explicit hold key.
+     * @param pose Baked or hold-run pose with its matrix.
+     * @returns Group-span record the G row and converter consume.
+     */
+    function holdSpan(pose) {
+        var first = { tx: pose.transform.tx, ty: pose.transform.ty, rotation: pose.transform.rotation,
+            sx: pose.transform.sx, sy: pose.transform.sy,
+            worldX: pose.matrix.tx + pose.matrix.a * anchor.x + pose.matrix.c * anchor.y,
+            worldY: pose.matrix.ty + pose.matrix.b * anchor.x + pose.matrix.d * anchor.y };
+        return { layer: layerIndex, start: pose.frame, end: pose.frame, ease: 0,
+            first: first, last: first, item: itemName, symbolType: "", instanceTarget: false,
+            multiFrame: false, anchorX: anchor.x, anchorY: anchor.y, readFrame: from, scope: scope };
     }
     for (var commitIndex = 0; commitIndex < candidates.length; commitIndex++) {
         var span = candidates[commitIndex];
@@ -453,19 +478,43 @@ function commitGroupSpans(state, scope, layerFrames, layerIndex, candidates, twe
         span.readFrame = from;
         span.scope = scope;
         span.coverageEnd = coverageEnd;
+        if (span.bake) {
+            // Each old frame becomes its own hold key on the item's instance row; frame N belongs
+            // to the new item, so only the exported frames of this span are written. A frame a
+            // neighbouring real span already keys cannot hold again (the converter refuses a hold
+            // inside a span), and that endpoint pose already covers it.
+            for (var poseIndex = 0; poseIndex < span.bake.length; poseIndex++) {
+                var pose = span.bake[poseIndex];
+                if (pose.frame < from || pose.frame > to) continue;
+                var covered = false;
+                for (var coverIndex = 0; coverIndex < candidates.length; coverIndex++) {
+                    var coverSpan = candidates[coverIndex];
+                    if (coverSpan === span || coverSpan.bake) continue;
+                    if (coverSpan.start <= pose.frame && pose.frame <= coverSpan.end) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (covered) continue;
+                var bakedHold = holdSpan(pose);
+                // The row scanner picks the first stored span's coverage end and target type.
+                bakedHold.coverageEnd = coverageEnd;
+                bakedHold.symbolType = span.symbolType;
+                bakedHold.instanceTarget = true;
+                bakedHold.multiFrame = span.multiFrame === true;
+                // A cancelled group omits these frames as movieclip-alpha, like a real candidate.
+                bakedHold.alphaMovieClip = true;
+                bakedHold.endSwap = span.endSwap === true;
+                state.groupSpans.push(bakedHold);
+            }
+            continue;
+        }
         state.groupSpans.push(span);
     }
     // A hold is a degenerate span (start == end): the G row carries its pivot world position and
     // the converter turns it into a plain key. It follows the real spans so layer scans see them first.
     for (var holdIndex = 0; holdIndex < holdKeys.length; holdIndex++) {
-        var hold = holdKeys[holdIndex];
-        var holdPose = { tx: hold.transform.tx, ty: hold.transform.ty, rotation: hold.transform.rotation,
-            sx: hold.transform.sx, sy: hold.transform.sy,
-            worldX: hold.matrix.tx + hold.matrix.a * anchor.x + hold.matrix.c * anchor.y,
-            worldY: hold.matrix.ty + hold.matrix.b * anchor.x + hold.matrix.d * anchor.y };
-        state.groupSpans.push({ layer: layerIndex, start: hold.frame, end: hold.frame, ease: 0,
-            first: holdPose, last: holdPose, item: itemName, symbolType: "", instanceTarget: false,
-            multiFrame: false, anchorX: anchor.x, anchorY: anchor.y, readFrame: from, scope: scope });
+        state.groupSpans.push(holdSpan(holdKeys[holdIndex]));
     }
     state.groupStarts[bakeKey(scope, layerIndex, from)] = true;
     for (var suppressFrame = from + 1; suppressFrame <= coverageEnd; suppressFrame++) {

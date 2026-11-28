@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { animationOf, bakedDiagnostics, rotation, runGroupExport, verticesAt } from "./group-helpers.js";
+import { animationOf, bakedDiagnostics, pivotFrames, rotation, runGroupExport, verticesAt } from "./group-helpers.js";
 import { assertUnchangedFromHead, withRangeStart } from "./payload.js";
 
 /**
@@ -698,23 +698,117 @@ test("Lottie export splits an end-swap row when the range starts inside the span
     assert.deepEqual(bakedDiagnostics(payload, "EndA"), []);
 });
 
-test("Lottie export keeps the movieclip-alpha omission for an end swap without groupable easing", async () => {
-    const run = await runEndSwapExport({ customEase: true });
+/**
+ * Builds the per-frame matrices of Animate's eased 0..6 Classic span.
+ * Animate eases the whole 0..6 span with p(t) = t + k*t*(1-t), t = i/6, so the old item's
+ * 0..5 frames follow p(0)..p(5/6) and the shortened span is again quadratic with
+ * e' = e*(5/6)/(1 + e/100/6): 16.12903225806452 for ease 20 and -17.241379310344826 for -20.
+ * @param k Normalized ease (ease / 100).
+ * @param last Translation of the span's end keyframe.
+ * @returns Matrix per span frame, start..end inclusive.
+ */
+const endSwapCurve = (k: number, last: number) => {
+    const positions = Array.from({ length: 6 }, (_, frame) => {
+        const t = frame / 6;
+        return Math.round((t + k * t * (1 - t)) * last * 10000) / 10000;
+    });
+    return [...positions, last].map((tx) => rotation(0, tx, 0));
+};
+
+/**
+ * Reads the single G row's fields.
+ * @param payload Raw JSFL result.
+ * @returns Split G row, or undefined without one.
+ */
+const groupRow = (payload: unknown) =>
+    rowText(payload)
+        .find((row) => row.startsWith("G|"))
+        ?.split("|");
+
+test("Lottie export recomputes an end-swap MovieClip alpha span's ease for its shortened span", async () => {
+    // The old item keeps frames 0..5, so the exported curve must be the restricted full-span
+    // curve: ease 16.12903225806452, not the authored 20 (which misses the converted frames).
+    const run = await runEndSwapExport({ ease: 20, matrices: endSwapCurve(0.2, 100) });
+    assert.equal(run.error, undefined, String(run.error));
     const rows = rowText(run.result);
+    const group = groupRow(run.result);
+    assert.ok(group, rows.join(";"));
+    assert.deepEqual([Number(group[1]), Number(group[2])], [0, 5], "the span stops at the old item's last frame");
+    assert.ok(Math.abs(Number(group[4]) - 16.12903225806452) < 1e-9, `recomputed ease ${group[4]}`);
+    assert.ok(Math.abs(Number(group[7])) < 1e-9, "the span starts at the first converted pose");
+    assert.ok(Math.abs(Number(group[12]) - 86.1111) < 1e-6, `end pose ${group[12]}`);
     assert.deepEqual(
-        rows.filter((row) => row.startsWith("D|")),
-        [0, 1, 2, 3, 4, 5].map((frame) => `D|${frame}|EndA|tween|movieclip-alpha`),
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 3)),
+        [["EndA"], ["EndB"]],
     );
-    assert.equal(
-        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
-        false,
-        rows.join(";"),
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50", "O|5|0|38"],
     );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), []);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
 });
 
-test("Lottie export omits every old-item frame when an end-swap group fit fails", async () => {
-    // Ease 100 over a linear move: the group model misses by far, so every frame the old item owns
-    // (through N-1) must be omitted; a leftover "group" result would flatten frame N-1.
+test("Lottie export recomputes a negative end-swap ease", async () => {
+    const run = await runEndSwapExport({ ease: -20, matrices: endSwapCurve(-0.2, 100) });
+    assert.equal(run.error, undefined, String(run.error));
+    const group = groupRow(run.result);
+    assert.ok(group, rowText(run.result).join(";"));
+    assert.deepEqual([Number(group[1]), Number(group[2])], [0, 5]);
+    assert.ok(Math.abs(Number(group[4]) + 17.241379310344826) < 1e-9, `recomputed ease ${group[4]}`);
+    assert.ok(Math.abs(Number(group[12]) - 80.5556) < 1e-6, `end pose ${group[12]}`);
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), []);
+});
+
+test("Lottie export bakes an end-swap MovieClip alpha span with a custom ease on its instance row", async () => {
+    // A custom ease has no numeric shape to re-fit, so every old frame becomes a hold key while
+    // the item keeps its instance row (I + tm + per-frame G and O rows) and reports tween-baked.
+    const run = await runEndSwapExport({ customEase: true });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows
+            .filter((row) => row.startsWith("I|"))
+            .map((row) => [row.split("|")[2], row.split("|")[6], row.split("|")[7]]),
+        [
+            ["EndA", "0", "6"],
+            ["EndB", "6", "7"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "0"],
+            ["1", "1"],
+            ["2", "2"],
+            ["3", "3"],
+            ["4", "4"],
+            ["5", "5"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50", "O|5|0|38"],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
+    const layers = animationOf(run.result).layers.filter(({ ty }) => ty === 0);
+    assert.deepEqual(
+        layers.map(({ nm, ip, op }) => [nm, ip, op]),
+        [
+            ["EndA", 0, 6],
+            ["EndB", 6, 7],
+        ],
+        rows.join(";"),
+    );
+    assert.equal(layers[0]?.tm?.a, 1, "the old item keeps its simulated playhead");
+});
+
+test("Lottie export bakes an end-swap span whose recomputed ease misses the converted frames", async () => {
+    // Ease 100 over a linear move: the recomputed eased segment misses the converted frames by far,
+    // so the span falls back to one hold key per old frame instead of being omitted.
     const run = await runEndSwapExport({
         ease: 100,
         matrices: Array.from({ length: 7 }, (_, frame) => ({
@@ -729,23 +823,485 @@ test("Lottie export omits every old-item frame when an end-swap group fit fails"
     assert.equal(run.error, undefined, String(run.error));
     const rows = rowText(run.result);
     assert.deepEqual(
-        rows.filter((row) => row.startsWith("D|")),
-        [0, 1, 2, 3, 4, 5].map((frame) => `D|${frame}|EndA|tween|movieclip-alpha`),
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 3)),
+        [["EndA"], ["EndB"]],
     );
-    assert.equal(
-        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
-        false,
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "0"],
+            ["1", "1"],
+            ["2", "2"],
+            ["3", "3"],
+            ["4", "4"],
+            ["5", "5"],
+        ],
         rows.join(";"),
     );
-    assert.equal(
-        rows.some((row) => /^[SO]\|[0-5]\|/.test(row)),
-        false,
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => Number(row.split("|")[7])),
+        Array.from({ length: 6 }, (_, frame) => 60 + frame * (320 / 6)),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50", "O|5|0|38"],
+    );
+    const diagnostics = bakedDiagnostics(run.result, "EndA");
+    assert.equal(diagnostics.length, 1, rows.join(";"));
+    assert.equal(diagnostics[0]?.frame, 0);
+    assert.ok(diagnostics[0]?.reason.startsWith("group-out-of-tolerance"), diagnostics[0]?.reason);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
+});
+
+test("Lottie export clips a recomputed end-swap span to a later range", async () => {
+    // Frames 1-4: the old item's G span still starts before the range (its full-span endpoints
+    // drive the visible frames), while its instance row and O rows stop at the range end.
+    const { payload } = await withRangeStart(
+        async (startFrame, endFrame) => {
+            const run = await runEndSwapExport({ ease: 20, matrices: endSwapCurve(0.2, 100), startFrame, endFrame });
+            assert.equal(run.error, undefined, String(run.error));
+            return run.result;
+        },
+        2,
+        4,
+    );
+    const rows = rowText(payload);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(5, 8)),
+        [["1", "0", "4"]],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50"],
+    );
+    const group = groupRow(payload);
+    assert.ok(group, rows.join(";"));
+    assert.deepEqual([Number(group[1]), Number(group[2])], [0, 5]);
+    assert.ok(Math.abs(Number(group[4]) - 16.12903225806452) < 1e-9, `recomputed ease ${group[4]}`);
+    assert.deepEqual(bakedDiagnostics(payload, "EndA"), []);
+});
+
+test("Lottie export bakes a custom-ease end swap inside a clipped range", async () => {
+    const { payload } = await withRangeStart(
+        async (startFrame, endFrame) => {
+            const run = await runEndSwapExport({ customEase: true, startFrame, endFrame });
+            assert.equal(run.error, undefined, String(run.error));
+            return run.result;
+        },
+        2,
+        4,
+    );
+    const rows = rowText(payload);
+    // Holds stay inside the exported frames; the group's first frame reports the bake.
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["1", "1"],
+            ["2", "2"],
+            ["3", "3"],
+            ["4", "4"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|1|0|88", "O|2|0|75", "O|3|0|63", "O|4|0|50"],
+    );
+    assert.deepEqual(bakedDiagnostics(payload, "EndA"), [{ frame: 1, reason: "unsupported-ease" }]);
+});
+
+test("Lottie export reports a baked end swap at the range start when the span starts later", async () => {
+    // Lead frames 0-1 hold the item before the span starts at 2; suppression hides the span's
+    // frames, so the bake notice must sit on the group's first exported frame.
+    const run = await runGroupExport({
+        symbols: [
+            { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+            { name: "EndB", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 7,
+        tweenSpan: {
+            start: 2,
+            end: 6,
+            customEase: true,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: [100, 88, 75, 63, 50],
+            endLibraryItem: "EndB",
+            matrices: Array.from({ length: 5 }, () => rotation(0, 10, 0)),
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows
+            .filter((row) => row.startsWith("G|") && Number(row.split("|")[1]) >= 2)
+            .map((row) => row.split("|").slice(1, 3)),
+        [
+            ["2", "2"],
+            ["3", "3"],
+            ["4", "4"],
+            ["5", "5"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+});
+
+test("Lottie export bakes a short end swap with a custom ease instead of writing an invalid G span", async () => {
+    // Frames 0-1 are the whole old span: one G segment would need start..end with a mid frame, so
+    // the span bakes one hold key per old frame instead of omitting the row.
+    const run = await runEndSwapExport({
+        end: 2,
+        customEase: true,
+        convertedAlphaPercents: [100, 75, 25],
+        matrices: Array.from({ length: 3 }, () => rotation(0, 10, 0)),
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "0"],
+            ["1", "1"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|75"],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 3)),
+        [["EndA"], ["EndB"]],
         rows.join(";"),
     );
 });
 
-test("Lottie export omits an end swap whose old item keeps fewer than two frames", async () => {
-    // spanEnd - spanStart === 1 cannot form a G span (its terminal is not past the start frame).
+test("Lottie export bakes an end-swap span on a layer that also holds a grouped span", async () => {
+    // The second span starts on the first span's end keyframe, so the grouped span already keys
+    // that frame and the baked holds start one frame later.
+    const run = await runGroupExport({
+        symbols: [
+            { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+            { name: "EndB", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 7,
+        tweenSpans: [
+            {
+                start: 0,
+                end: 2,
+                ease: 0,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 50,
+                convertedAlphaPercents: [100, 75, 50],
+                matrices: Array.from({ length: 3 }, () => rotation(0, 10, 0)),
+            },
+            {
+                start: 2,
+                end: 6,
+                customEase: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 50,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 25,
+                convertedAlphaPercents: [50, 44, 38, 31, 25],
+                endLibraryItem: "EndB",
+                matrices: Array.from({ length: 5 }, () => rotation(0, 10, 0)),
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "2"],
+            ["3", "3"],
+            ["4", "4"],
+            ["5", "5"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|75", "O|2|0|50", "O|3|0|44", "O|4|0|38", "O|5|0|31"],
+    );
+    // Suppression leaves only the layer's first frame visible, and the bake notice stays there.
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 8)),
+        [
+            ["EndA", "EndA", "movieclip", "0", "0", "6"],
+            ["EndB", "EndB", "movieclip", "0", "6", "7"],
+        ],
+    );
+});
+
+/**
+ * Builds a rotating span's per-frame matrices about one pivot.
+ * @param count Number of frames.
+ * @param stepDegrees Rotation step per frame.
+ * @param pivot Instance pivot in symbol-local coordinates.
+ * @param pivot.x Pivot x in symbol-local coordinates.
+ * @param pivot.y Pivot y in symbol-local coordinates.
+ * @param world First frame's pivot world position.
+ * @param world.x First frame's pivot world x.
+ * @param world.y First frame's pivot world y.
+ * @param stepX World x step per frame.
+ * @param startFrame First frame's rotation index.
+ * @returns Animate-style matrices.
+ */
+const turningFrames = (
+    count: number,
+    stepDegrees: number,
+    pivot: { x: number; y: number },
+    world: { x: number; y: number },
+    stepX = 10,
+    startFrame = 0,
+) =>
+    Array.from({ length: count }, (_, offset) => {
+        const radians = ((startFrame + offset) * stepDegrees * Math.PI) / 180;
+        const cos = Math.cos(radians);
+        const sin = Math.sin(radians);
+        const worldX = world.x + offset * stepX;
+        return {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            tx: worldX - (cos * pivot.x - sin * pivot.y),
+            ty: world.y - (sin * pivot.x + cos * pivot.y),
+        };
+    });
+
+test("Lottie export fits a rotating span without the baked end-swap beside it", async () => {
+    // The layer's pivot belongs to the rotating span 0-2. The baked end-swap's wild per-frame poses
+    // must stay out of the shared pivot fit and skip the eased-segment check, or the whole layer
+    // would fall back.
+    const run = await runGroupExport({
+        symbols: [
+            { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+            { name: "EndB", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 7,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: pivotFrames(3, 30) },
+            {
+                start: 2,
+                end: 6,
+                customEase: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 25,
+                convertedAlphaPercents: [100, 88, 75, 63, 50],
+                endLibraryItem: "EndB",
+                matrices: [
+                    pivotFrames(3, 30)[2],
+                    rotation(180, 500, 500),
+                    rotation(270, -400, 300),
+                    rotation(45, 900, -200),
+                    rotation(0, 0, 0),
+                ],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    const groups = rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|"));
+    assert.deepEqual(
+        groups.map((fields) => [Number(fields[1]), Number(fields[2])]),
+        [
+            [0, 2],
+            [3, 3],
+            [4, 4],
+            [5, 5],
+        ],
+        rows.join(";"),
+    );
+    // The pivot is the rotating span's, not a compromise with the baked frames.
+    assert.ok(Math.abs(Number(groups[0][5]) - 10) < 1e-6, groups[0].join(","));
+    assert.ok(Math.abs(Number(groups[0][6]) - 20) < 1e-6, groups[0].join(","));
+    // Each hold carries its converted pose.
+    assert.deepEqual(
+        groups.slice(1).map((fields) => [Number(fields[7]), Number(fields[8])]),
+        [
+            [490, 480],
+            [-380, 290],
+            [892.9289321881345, -178.78679656440357],
+        ],
+    );
+    assert.deepEqual(
+        groups.slice(1).map((fields) => Math.round(Number(fields[9]))),
+        [180, -90, 45],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
+});
+
+test("Lottie export does not retry the end swap when another span's fit fails", async () => {
+    // The rotating span 0-2 verifies only about its own pivot; the joint pivot with the end swap's
+    // different pivot misses. Baking the end swap cannot fix that other span's failure, so the
+    // layer keeps its fallback instead of hiding the failure behind a rebuild.
+    const run = await runGroupExport({
+        symbols: [
+            { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+            { name: "EndB", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 7,
+        tweenSpans: [
+            { start: 0, end: 2, ease: 0, matrices: pivotFrames(3, 30) },
+            {
+                start: 2,
+                end: 6,
+                ease: 0,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 25,
+                convertedAlphaPercents: [100, 88, 75, 63, 50],
+                endLibraryItem: "EndB",
+                matrices: [
+                    pivotFrames(3, 30)[2],
+                    ...turningFrames(3, 30, { x: 300, y: 20 }, { x: 80, y: 60 }, 10, 3),
+                    rotation(0, 0, 0),
+                ],
+            },
+        ],
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.equal(
+        rows.some((row) => row.startsWith("G|")),
+        false,
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        [0, 1, 2, 3, 4, 5].map((frame) => `D|${frame}|EndA|tween|movieclip-alpha`),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), []);
+});
+
+/**
+ * Runs a plain (no end-keyframe item swap) MovieClip alpha span; the differential check proves
+ * the end-swap work leaves this path unchanged.
+ * @returns The harness run.
+ */
+const runPlainAlphaScenario = () =>
+    runGroupExport({
+        symbols: [
+            {
+                name: "Clip",
+                itemType: "movie clip",
+                symbolType: "movie clip",
+                contents: [["shape"], ["shape"], ["shape"]],
+            },
+        ],
+        parentFrameCount: 4,
+        tweenSpan: {
+            start: 0,
+            end: 3,
+            ease: 0,
+            startColorMode: "alpha",
+            startColorAlphaPercent: 100,
+            endColorMode: "alpha",
+            endColorAlphaPercent: 25,
+            convertedAlphaPercents: [100, 75, 50, 25],
+            matrices: Array.from({ length: 4 }, (_, frame) => rotation(0, 10 + frame * 10, 0)),
+        },
+    });
+
+test("Lottie export keeps a plain MovieClip alpha span on its pre-change rows", async () => {
+    // Same input as the instance-row test above: only an end-keyframe item swap may change rows,
+    // so this plain grouped span must keep the output it had before the end-swap ease work.
+    await assertUnchangedFromHead(
+        async () => (await runPlainAlphaScenario()).result,
+        [
+            "I|0|Clip|Clip|movieclip|0|0|4|1|0|0|1|10|0|100|0,1,2,0",
+            "O|0|0|100",
+            "O|1|0|75",
+            "O|2|0|50",
+            "O|3|0|25",
+            "G|0|3|0|0|0|0|10|0|0|1|1|40|0|0|1|1|Clip",
+            "A|Clip|Clip|3|0|0",
+            "S|0|0|Inner|#123456|1|10,20;70,20;70,80;10,80||||||0",
+            "S|1|0|Inner|#123456|1|20,20;80,20;80,80;20,80||||||0",
+            "S|2|0|Inner|#123456|1|30,20;90,20;90,80;30,80||||||0",
+        ],
+    );
+});
+
+test("Lottie export bakes the shortest end-swap span that can keep its row", async () => {
+    // Three old frames (0-2) are the fewest a G span accepts, and a bake writes them as holds.
+    const run = await runEndSwapExport({
+        end: 3,
+        customEase: true,
+        convertedAlphaPercents: [100, 75, 50, 25],
+        matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)),
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "0"],
+            ["1", "1"],
+            ["2", "2"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 8)),
+        [
+            ["EndA", "EndA", "movieclip", "0", "0", "3"],
+            ["EndB", "EndB", "movieclip", "0", "3", "4"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        ["O|0|0|100", "O|1|0|75", "O|2|0|50"],
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+});
+
+test("Lottie export bakes a one-frame end swap on its instance row", async () => {
+    // The old item keeps a single frame, which no G segment can express; one hold key keeps the
+    // row and the new item's keyframe stays its own row.
+    const run = await runEndSwapExport({
+        end: 1,
+        customEase: true,
+        convertedAlphaPercents: [100, 25],
+        matrices: Array.from({ length: 2 }, () => rotation(0, 10, 0)),
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [["0", "0"]],
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 8)),
+        [
+            ["EndA", "EndA", "movieclip", "0", "0", "1"],
+            ["EndB", "EndB", "movieclip", "0", "1", "2"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 0, reason: "unsupported-ease" }]);
+});
+
+test("Lottie export bakes an end swap whose old item keeps fewer than three frames", async () => {
+    // spanEnd - spanStart === 1 cannot form a G span (its terminal is not past the start frame), so
+    // the two old frames bake as holds with the ordinary Classic reason.
     const run = await runEndSwapExport({
         end: 2,
         convertedAlphaPercents: [100, 75, 25],
@@ -754,31 +1310,41 @@ test("Lottie export omits an end swap whose old item keeps fewer than two frames
     assert.equal(run.error, undefined, String(run.error));
     const rows = rowText(run.result);
     assert.deepEqual(
-        rows.filter((row) => row.startsWith("D|")),
-        ["D|0|EndA|tween|movieclip-alpha", "D|1|EndA|tween|movieclip-alpha"],
-    );
-    assert.equal(
-        rows.some((row) => row.startsWith("I|") || row.startsWith("G|")),
-        false,
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [
+            ["0", "0"],
+            ["1", "1"],
+        ],
         rows.join(";"),
     );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("D|")),
+        ["D|0|EndA|tween-baked|classic"],
+    );
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
 });
 
-test("Lottie export omits an end swap whose only old frame is the span terminal", async () => {
+test("Lottie export bakes an end swap whose only old frame is the span terminal", async () => {
     // Range 1-based 6..7 starts on N-1: the old span would end exactly on the range start, which a
-    // G row cannot express, so the span is omitted instead of failing the export.
+    // G segment cannot express, so that one frame becomes a hold key on the old item's row.
     const run = await runEndSwapExport({ startFrame: 6, endFrame: 7 });
     assert.equal(run.error, undefined, String(run.error));
     const rows = rowText(run.result);
     assert.deepEqual(
-        rows.filter((row) => row.startsWith("D|")),
-        ["D|5|EndA|tween|movieclip-alpha"],
-    );
-    assert.equal(
-        rows.some((row) => row.startsWith("G|")),
-        false,
+        rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|").slice(1, 3)),
+        [["5", "5"]],
         rows.join(";"),
     );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(2, 8)),
+        [
+            ["EndA", "EndA", "movieclip", "1", "0", "1"],
+            ["EndB", "EndB", "movieclip", "0", "1", "2"],
+        ],
+        rows.join(";"),
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), [{ frame: 5, reason: "classic" }]);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
 });
 
 /**
