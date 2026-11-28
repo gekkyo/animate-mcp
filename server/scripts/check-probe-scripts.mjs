@@ -106,21 +106,101 @@ export async function lintProbeScripts(files, cwd = REPOSITORY) {
     return { files: files.length, errors };
 }
 
+// A template literal is JSFL when it touches the Animate DOM or declares script variables; the markers do not
+// need `fl.`, because smoke fixtures split one script across several literals (a body without `fl.` is
+// wrapped by a literal that has it). Host-side text such as error messages has none of them.
+const JSFL_MARKER = /\b(?:fl|doc|timeline|FLfile)\.[A-Za-z]|\bvar\s+\w+\s*=/;
+
 /**
- * Finds JSFL template literals (those calling `fl.`) that use `JSON.`; the JSFL runtime has no JSON.
- * @param source Probe script text.
+ * Reads one template literal that starts at a backtick, with `${...}` expressions removed.
+ * An expression can hold strings and nested template literals, so a plain backtick regex would cut it short.
+ * @param source Script text.
+ * @param start Index of the opening backtick.
+ * @returns Literal text without expressions, and the index after the closing backtick.
+ */
+function readTemplate(source, start) {
+    let text = "";
+    let index = start + 1;
+    while (index < source.length && source[index] !== "`") {
+        if (source[index] === "\\") {
+            text += source.slice(index, index + 2);
+            index += 2;
+        } else if (source[index] === "$" && source[index + 1] === "{") {
+            let depth = 1;
+            index += 2;
+            while (index < source.length && depth > 0) {
+                const char = source[index];
+                if (char === "`") {
+                    index = readTemplate(source, index).end;
+                    continue;
+                }
+                if (char === '"' || char === "'") {
+                    index++;
+                    while (index < source.length && source[index] !== char) {
+                        index += source[index] === "\\" ? 2 : 1;
+                    }
+                } else if (char === "{") {
+                    depth++;
+                } else if (char === "}") {
+                    depth--;
+                }
+                index++;
+            }
+        } else {
+            text += source[index];
+            index++;
+        }
+    }
+    return { text, end: index + 1 };
+}
+
+/**
+ * Finds JSFL template literals that use `JSON.`; the JSFL runtime has no JSON.
+ * @param source Probe or smoke fixture script text.
  * @returns One-based line numbers of offending literals.
  */
 export function findJsflJson(source) {
     const lines = [];
-    for (const match of source.matchAll(/`[^`]*`/g)) {
-        // `${JSON.stringify(...)}` runs on the host and only injects text into the script.
-        const script = match[0].replace(/\$\{[^}]*\}/g, "");
-        if (/\bfl\./.test(script) && /\bJSON\./.test(script)) {
-            lines.push(source.slice(0, match.index).split("\n").length);
+    let index = 0;
+    while (index < source.length) {
+        if (source[index] === "`") {
+            // `${JSON.stringify(...)}` runs on the host and only injects text into the script.
+            const { text, end } = readTemplate(source, index);
+            if (JSFL_MARKER.test(text) && /\bJSON\./.test(text)) {
+                lines.push(source.slice(0, index).split("\n").length);
+            }
+            index = end;
+        } else {
+            index++;
         }
     }
     return lines;
+}
+
+/**
+ * Lists the smoke fixture modules, whose JSFL literals run in Animate like a probe's.
+ * @param root Repository root.
+ * @returns Absolute .mjs paths below server/verification/smoke.
+ */
+export async function findSmokeScripts(root = REPOSITORY) {
+    const files = [];
+    /**
+     * Adds .mjs files below a directory.
+     * @param directory Directory to walk.
+     * @returns Nothing.
+     */
+    const walk = async (directory) => {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name);
+            if (entry.isDirectory()) {
+                await walk(path);
+            } else if (entry.name.endsWith(".mjs")) {
+                files.push(path);
+            }
+        }
+    };
+    await walk(join(root, "server", "verification", "smoke"));
+    return files;
 }
 
 // Helpers now exported by server/verification/probe-session.mjs and pixel-compare.mjs.
@@ -147,11 +227,12 @@ export function findDuplicatedHelpers(source) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const targets = process.argv.slice(2);
     const files = await findProbeScripts(targets.length ? targets : [], REPOSITORY);
-    if (!files.length) {
+    const smokeFiles = await findSmokeScripts();
+    if (!files.length && !smokeFiles.length) {
         console.log("Probe scripts: no probe.mjs found.");
     } else {
         const result = await lintProbeScripts(files);
-        for (const file of files) {
+        for (const file of [...files, ...smokeFiles]) {
             for (const line of findJsflJson(await readFile(file, "utf8"))) {
                 result.errors.push({
                     file: relative(REPOSITORY, file),

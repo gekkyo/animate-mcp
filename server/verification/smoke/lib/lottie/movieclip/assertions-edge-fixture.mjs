@@ -49,7 +49,7 @@ ${COLORED_CLIP_JS}
             // A five-frame clip for most probes; its drawn frames span 0..100 x 0..20.
             var edgeClipBounds = makeColoredClip("edge_mc", 5);
             if (!sameRect(edgeClipBounds, {left: 0, top: 0, right: 100, bottom: 20}, 0.01)) {
-                throw new Error("edge_mc drawn bounds differ: " + JSON.stringify(edgeClipBounds));
+                throw new Error("edge_mc drawn bounds differ: " + [edgeClipBounds.left, edgeClipBounds.top, edgeClipBounds.right, edgeClipBounds.bottom].join(","));
             }
             // A seven-frame clip: probes playback past five inner frames under the published capture.
             makeColoredClip("edge_mc_long", 7);
@@ -107,7 +107,7 @@ ${COLORED_CLIP_JS}
             assertNoStroke("mask rect", maskElement);
             var maskBounds = shapeBounds("mask rect", maskElement);
             if (!sameRect(maskBounds, maskRect, 0.01)) {
-                throw new Error("mask rect bounds differ: " + JSON.stringify(maskBounds));
+                throw new Error("mask rect bounds differ: " + [maskBounds.left, maskBounds.top, maskBounds.right, maskBounds.bottom].join(","));
             }
             // The mask layer is inserted above the clip layer, which moves down one index. JSFL does not
             // mark the layer below as masked, so set and read that type back here.
@@ -212,7 +212,7 @@ ${COLORED_CLIP_JS}
                 assertNoStroke(name + " overlay", overlayElement);
                 var overlayBounds = shapeBounds(name + " overlay", overlayElement);
                 if (!sameRect(overlayBounds, overlayRect, 0.01)) {
-                    throw new Error(name + " overlay bounds differ: " + JSON.stringify(overlayBounds));
+                    throw new Error(name + " overlay bounds differ: " + [overlayBounds.left, overlayBounds.top, overlayBounds.right, overlayBounds.bottom].join(","));
                 }
                 if (zTimeline.frameCount !== 1 || zTimeline.layers.length !== 2) {
                     throw new Error(name + " must be one frame with two layers: " + zTimeline.frameCount +
@@ -332,8 +332,9 @@ ${COLORED_CLIP_JS}
             // Both items must place the clip at the same origin and draw the same overlay rect.
             if (Math.abs(zFront.clipX - zBack.clipX) > 0.5 || Math.abs(zFront.clipY - zBack.clipY) > 0.5 ||
                 !sameRect(zFront.rect, zBack.rect, 0.01)) {
-                throw new Error("z-order overlay readback differs: " + JSON.stringify(zFront) + "/" +
-                    JSON.stringify(zBack));
+                throw new Error("z-order overlay readback differs: " + [zFront.clipX, zFront.clipY, zFront.rect.left, zFront.rect.top,
+                    zFront.rect.right, zFront.rect.bottom].join(",") + "/" + [zBack.clipX, zBack.clipY, zBack.rect.left,
+                    zBack.rect.top, zBack.rect.right, zBack.rect.bottom].join(","));
             }
             var singleProbe = placeProbe("edge_nest", "edge_nest_single_layer", 600);
             singleProbe.element.loop = "single frame";

@@ -15,7 +15,7 @@ In shared worktrees, preserve other lanes' changes: edit only files assigned to 
 
 ## Animate quirks
 
-Before implementing JSFL, AIR descriptor checks or driving real Animate, read `docs/animate-quirks.md` and any applicable feature ticket or prototype findings. A fixture's drawing state, coordinates and frame indexes are read back and asserted before the live run, since Animate often returns different values than were written. `GLOSSARY.md` and `docs/adr/` are version-controlled.
+Before implementing JSFL, designing a smoke fixture's placement/coordinates, AIR descriptor checks or driving real Animate, read `docs/animate-quirks.md` and any applicable feature ticket or prototype findings. A fixture's drawing state, coordinates and frame indexes are read back and asserted before the live run, since Animate often returns different values than were written. `GLOSSARY.md` and `docs/adr/` are version-controlled.
 
 Real-Animate smoke: prerequisites, the pre-run gates (lint, focused JSFL VM test, `smoke:replay`) and the run procedure are in `SMOKE_TESTS.md`; read it before the first live run.
 
