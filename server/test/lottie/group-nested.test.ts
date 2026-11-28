@@ -567,22 +567,6 @@ test("Lottie VM bakes a middle keyframe whose element cannot take an instance ro
     }
 });
 
-test("Lottie VM keeps a hold's elapsed playhead when the range starts inside it", async () => {
-    const run = await runGroupExport({
-        symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
-        parentFrameCount: 5,
-        tweenSpan: { start: 2, end: 4, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
-        startFrame: 2,
-        endFrame: 5,
-    });
-    assert.equal(run.error, undefined);
-    const rows = String(run.result).split("\n");
-    assert.deepEqual(instanceRanges(run.result), ["0|1", "1|3", "3|4"], rows.join(";"));
-    // The range starts one frame into the hold keyframe at frame 0, so that run already advanced to
-    // inner frame 1; the span then restarts at its own firstFrame.
-    assert.deepEqual(playheads(run.result, 4), [1, 0, 1, 0], rows.join(";"));
-});
-
 test("Lottie VM bakes a multi-frame Graphic layer whose slot switches kind", async () => {
     const run = await runGroupExport({
         symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]], shapeFrames: [0] }],
@@ -595,24 +579,4 @@ test("Lottie VM bakes a multi-frame Graphic layer whose slot switches kind", asy
     assert.ok(!rows.some((row) => row.startsWith("I|") || row.startsWith("G|")), rows.join(";"));
     assert.match(String(run.result), /D\|1\|Inner\|tween-baked\|classic/);
     assert.deepEqual(stageLayerNames(run.result), ["Rectangle"], rows.join(";"));
-});
-
-test("Lottie VM keeps a later layer's slot stable beside a multi-frame Graphic's runs", async () => {
-    const run = await runGroupExport({
-        symbols: [
-            { name: "Inner", contents: [["shape"], ["shape"], ["shape"]] },
-            { name: "Other", contents: [["shape"]] },
-        ],
-        parentFrameCount: 4,
-        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
-    });
-    assert.equal(run.error, undefined);
-    const rows = String(run.result).split("\n");
-    // Every run of the grouped layer keeps its own slot, so the later layer stays on slot 1.
-    assert.deepEqual(
-        rows.filter((row) => row.startsWith("I|")).map((row) => row.split("|").slice(0, 3).join("|")),
-        ["I|0|Inner", "I|0|Inner", "I|0|Inner", "I|1|Other"],
-        rows.join(";"),
-    );
-    assert.deepEqual(stageLayerNames(run.result), ["Inner", "Inner", "Inner", "Other"], rows.join(";"));
 });

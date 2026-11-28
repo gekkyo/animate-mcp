@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pivotFrames, playheads, rotation, runGroupExport } from "./group-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
-import { callExportLottie, firstXs } from "./payload.js";
+import { callExportLottie, firstXs, stageLayerNames } from "./payload.js";
 
 test("production export_lottie JSFL applies Graphic loop, play-once and single-frame firstFrame rules", async () => {
     const contents = Array.from({ length: 8 }, () => ["shape" as const]);
@@ -385,4 +386,180 @@ test("production export_lottie JSFL keeps an ineligible partially exposed Graphi
     assert.equal(sheared.error, undefined);
     assert.doesNotMatch(String(sheared.result), /^I\|/m);
     assert.deepEqual(firstXs(sheared.result), [20, 30, 40]);
+});
+
+// Canonical Instance run / Slot cases (ticket instance-run-test-seam/01). A case declares harness
+// input and the expected I rows; the builder runs the production JSFL in the VM (which also decodes
+// the payload through `convert`, so a slot or kind collision fails here) and reads the wire rows.
+type RunOptions = Parameters<typeof runGroupExport>[0];
+
+/**
+ * Lists a payload's I rows as `slot|item|playback|firstFrame|visibleStart|visibleEnd`.
+ * @param payload Raw JSFL result.
+ * @returns One string per instance row, in row order.
+ */
+const instanceRows = (payload: unknown) =>
+    String(payload)
+        .split("\n")
+        .filter((line) => line.startsWith("I|"))
+        .map((line) => {
+            const fields = line.split("|");
+            return [fields[1], fields[2], fields[4], fields[5], fields[6], fields[7]].join("|");
+        });
+
+/**
+ * Runs one declared case and compares its I rows.
+ * @param options Harness input.
+ * @param expected Expected `slot|item|playback|firstFrame|start|end` rows.
+ * @returns The run, for extra assertions.
+ */
+async function expectRuns(options: RunOptions, expected: string[]) {
+    const run = await runGroupExport(options);
+    assert.equal(run.error, undefined, String(run.error));
+    assert.deepEqual(instanceRows(run.result), expected, String(run.result));
+    return run;
+}
+
+const identity = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+
+test("Instance run (a): an item swap on one layer starts its own run on the same slot", async () => {
+    await expectRuns(
+        {
+            parentFrameCount: 5,
+            symbols: [
+                { name: "First", itemType: "movie clip", stageLayer: 0, stageEndFrame: 2, contents: [["shape"]] },
+                { name: "Second", itemType: "movie clip", stageLayer: 0, stageStartFrame: 3, contents: [["shape"]] },
+            ],
+        },
+        // A MovieClip keeps one run across keyframes, so only the item change splits it here.
+        ["0|First|movieclip|0|0|3", "0|Second|movieclip|0|3|5"],
+    );
+});
+
+test("Instance run (b): a partially exposed layer reserves its slot for the layer above and below", async () => {
+    await expectRuns(
+        {
+            parentFrameCount: 5,
+            symbols: [
+                { name: "Late", stageStartFrame: 2, stageEndFrame: 4, contents: [["shape"]] },
+                { name: "Full", contents: [["shape"]] },
+            ],
+        },
+        ["1|Full|loop|0|0|5", "0|Late|loop|0|2|5"],
+    );
+});
+
+test("Instance run (c): a Graphic restarts its run and playhead at each keyframe", async () => {
+    await expectRuns(
+        { parentFrameCount: 8, symbols: [{ name: "Loop", contents: [["a"], ["b"], ["c"]], keyframes: [6] }] },
+        ["0|Loop|loop|0|0|6", "0|Loop|loop|0|6|8"],
+    );
+});
+
+test("Instance run (d): a moved MovieClip continues its playhead across the keyframe", async () => {
+    await expectRuns(
+        {
+            parentFrameCount: 8,
+            symbols: [{ name: "Move", itemType: "movie clip", contents: [["a"], ["b"], ["c"]], keyframes: [4] }],
+            stageMatrices: Object.fromEntries([4, 5, 6, 7].map((frame) => [String(frame), { ...identity, tx: 50 }])),
+        },
+        ["0|Move|movieclip|0|0|4", "0|Move|movieclip|1|4|8"],
+    );
+});
+
+test("Instance run (e): a matrix drift under 1e-6 per frame never gives two rows one frame", async () => {
+    // tx 0 / 7.5e-7 / 1.5e-6: neighbours agree within 1e-6 but the ends do not. sameInstance is not
+    // transitive, so a run must be compared frame to frame (it used to compare with the run's start
+    // and produced the overlapping rows [0,2) and [1,3)).
+    const tx = [0, 7.5e-7, 1.5e-6];
+    await expectRuns(
+        {
+            parentFrameCount: 3,
+            symbols: [{ name: "Drift", itemType: "movie clip", contents: [["a"], ["b"], ["c"]] }],
+            stageMatrices: Object.fromEntries(tx.map((value, frame) => [String(frame), { ...identity, tx: value }])),
+        },
+        ["0|Drift|movieclip|0|0|3"],
+    );
+    // A real step past the tolerance still splits.
+    await expectRuns(
+        {
+            parentFrameCount: 3,
+            symbols: [{ name: "Drift", itemType: "movie clip", contents: [["a"], ["b"], ["c"]] }],
+            stageMatrices: Object.fromEntries(
+                [0, 0, 0.00001].map((value, frame) => [String(frame), { ...identity, tx: value }]),
+            ),
+        },
+        ["0|Drift|movieclip|0|0|2", "0|Drift|movieclip|2|2|3"],
+    );
+});
+
+test("Instance run (f): the grouped path writes the same I rows as the ungrouped path", async () => {
+    // A span whose poses never move still admits the layer to the group path; its rows must match
+    // the plain run of the same input apart from the per-keyframe split a Graphic tween adds.
+    const symbols = [{ name: "Same", itemType: "movie clip", contents: [["a"], ["b"], ["c"]] }];
+    const plain = await expectRuns({ parentFrameCount: 4, symbols }, ["0|Same|movieclip|0|0|4"]);
+    const grouped = await expectRuns(
+        {
+            parentFrameCount: 4,
+            symbols,
+            tweenSpan: { start: 0, end: 3, ease: 0, matrices: Array.from({ length: 4 }, () => rotation(0, 10, 0)) },
+        },
+        ["0|Same|movieclip|0|0|4"],
+    );
+    assert.deepEqual(instanceRows(grouped.result), instanceRows(plain.result));
+});
+
+test("Instance run: after a slot drift retry no cached run leaks and a second run gives the same rows", async () => {
+    // The grouped layer cancels with slot drift and is retried baked; its probe/run caches belong to
+    // the discarded attempt, so no I or G row of it may survive, and the output is reproducible.
+    const frames = pivotFrames(11, 15);
+    const parked = { ...frames[3], tx: frames[3].tx + 40 };
+    const options: RunOptions = {
+        symbols: [
+            { name: "CoverA", stageLayer: 0 },
+            { name: "Move", stageLayer: 1 },
+            { name: "CoverB", stageLayer: 0, stageStartFrame: 3 },
+        ],
+        parentFrameCount: 11,
+        tweenSpan: { layer: 1, start: 3, end: 10, ease: 0, matrices: frames.slice(3, 11) },
+        stageMatrices: { 0: parked, 1: parked, 2: parked },
+    };
+    const first = await runGroupExport(options);
+    const second = await runGroupExport(options);
+    assert.equal(first.error, undefined, String(first.error));
+    const rows = String(first.result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("G|")), rows.join(";"));
+    assert.ok(!instanceRows(first.result).some((row) => row.split("|")[1] === "Move"), rows.join(";"));
+    assert.equal(String(first.result), String(second.result));
+});
+
+test("Instance run: a hold's elapsed playhead survives a range that starts inside it (moved from group-nested)", async () => {
+    const run = await expectRuns(
+        {
+            symbols: [{ name: "Inner", contents: [["shape"], ["shape"], ["shape"]] }],
+            parentFrameCount: 5,
+            tweenSpan: { start: 2, end: 4, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+            startFrame: 2,
+            endFrame: 5,
+        },
+        ["0|Inner|loop|1|0|1", "0|Inner|loop|0|1|3", "0|Inner|loop|0|3|4"],
+    );
+    // The range starts one frame into the hold keyframe at frame 0, so that run already advanced to
+    // inner frame 1; the span then restarts at its own firstFrame.
+    assert.deepEqual(playheads(run.result, 4), [1, 0, 1, 0], String(run.result));
+});
+
+test("Instance run: every run of one layer keeps its slot so a later layer stays on the next one (moved from group-nested)", async () => {
+    const run = await expectRuns(
+        {
+            symbols: [
+                { name: "Inner", contents: [["shape"], ["shape"], ["shape"]] },
+                { name: "Other", contents: [["shape"]] },
+            ],
+            parentFrameCount: 4,
+            tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+        },
+        ["0|Inner|loop|0|0|1", "0|Inner|loop|0|1|3", "0|Inner|loop|0|3|4", "1|Other|loop|0|0|4"],
+    );
+    assert.deepEqual(stageLayerNames(run.result), ["Inner", "Inner", "Inner", "Other"], String(run.result));
 });

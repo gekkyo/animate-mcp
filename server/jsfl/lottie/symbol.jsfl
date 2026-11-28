@@ -229,18 +229,22 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
     }
     var first = readSlot(frameIndex);
     if (!first) return null;
-    var start = frameIndex, end = frameIndex, previous, next;
+    // Neighbours are compared frame to frame: sameInstance has a tolerance, so it is not transitive,
+    // and comparing every frame with the run's first frame let two runs overlap on one slot.
+    var start = frameIndex, end = frameIndex, previous, next, startInstance = first, endInstance = first;
     // A Graphic restarts from its firstFrame on a keyframe, so its run stays inside the keyframe
     // that holds the current frame; a MovieClip keeps the item's own playback across keyframes.
     var limit = movieClip ? from : Math.max(from, Number(layer.frames[frameIndex].startFrame || 0));
     while (start > limit) {
         previous = readSlot(start - 1);
-        if (!previous || !sameInstance(first, previous)) break;
+        if (!previous || !sameInstance(startInstance, previous)) break;
+        startInstance = previous;
         start--;
     }
     while (end < to) {
         next = readSlot(end + 1);
-        if (!next || !sameInstance(first, next) || (!movieClip && startsKeyframe(end + 1))) break;
+        if (!next || !sameInstance(endInstance, next) || (!movieClip && startsKeyframe(end + 1))) break;
+        endInstance = next;
         end++;
     }
     // A moved MovieClip is still the same playing instance, so its playhead counts from the frame
