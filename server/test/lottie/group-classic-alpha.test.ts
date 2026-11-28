@@ -1630,3 +1630,232 @@ test("Lottie export reads a Classic alpha span when the range starts inside it",
         ],
     );
 });
+
+// Canonical end-swap shapes (ticket end-swap-test-seam/01). Each case declares an input and the
+// expected outcome; the builder runs the production JSFL in the VM and decodes its wire rows, so no
+// row is written by hand. Smoke-side assertions (server/verification/smoke) stay separate.
+type EndSwapInput = {
+    /** Span length N: the old item keeps frames 0..N-1 and the end keyframe N holds the new item. */
+    end: number;
+    /** Authored numeric Classic ease (percent); ignored for a custom ease. */
+    ease?: number;
+    custom?: boolean;
+    /** 1-based exported range. */
+    range?: [number, number];
+    /** Position move of the end keyframe, in px; the converted frames follow the authored ease. */
+    move?: { dx: number; dy: number };
+    /** Alpha of the end keyframe (default 25); converted frames fall linearly from 100. */
+    endAlpha?: number;
+};
+
+type EndSwapExpect = {
+    /** `G` is one eased segment; `bake` is one degenerate G row per old frame. */
+    path: "G" | "bake";
+    /** Zero-based [start, end] of each G row. */
+    gRows: [number, number][];
+    /** Instance rows as [item, visibleStart, visibleEnd]. */
+    instances: [string, number, number][];
+    /** O rows (absolute frame, slot, alpha). */
+    opacity: string[];
+    /** Baked diagnostics on the old item; empty for a G path. */
+    diagnostics: { frame: number; reason: string }[];
+    /** Recomputed ease of the G row. */
+    gEase?: number;
+    /** Moving case: end minus start world position of the G row. */
+    gMove?: { dx: number; dy: number };
+};
+
+/**
+ * Runs one end-swap input through the production JSFL.
+ * @param input Scenario input.
+ * @returns The harness run.
+ */
+const runEndSwapInput = (input: EndSwapInput) => {
+    const k = (input.ease ?? 0) / 100;
+    const endAlpha = input.endAlpha ?? 25;
+    /**
+     * Eased position progress of the authored span at one frame.
+     * @param frame Span frame.
+     * @returns Progress from 0 to 1.
+     */
+    const progress = (frame: number) => {
+        const t = frame / input.end;
+        return input.custom ? t : t + k * t * (1 - t);
+    };
+    return runEndSwapExport({
+        end: input.end,
+        ...(input.custom ? { customEase: true } : { ease: input.ease ?? 0 }),
+        ...(input.range ? { startFrame: input.range[0], endFrame: input.range[1] } : {}),
+        convertedAlphaPercents: Array.from({ length: input.end + 1 }, (_, frame) =>
+            Math.round(100 - (100 - endAlpha) * (frame / input.end)),
+        ),
+        matrices: Array.from({ length: input.end + 1 }, (_, frame) =>
+            rotation(
+                0,
+                Math.round((input.move?.dx ?? 0) * progress(frame) * 10000) / 10000,
+                Math.round((input.move?.dy ?? 0) * progress(frame) * 10000) / 10000,
+            ),
+        ),
+    });
+};
+
+/**
+ * Asserts one end-swap outcome against the decoded wire rows.
+ * @param input Scenario input.
+ * @param expected Expected outcome.
+ * @returns Nothing; assertions throw.
+ */
+async function assertEndSwap(input: EndSwapInput, expected: EndSwapExpect) {
+    const run = await runEndSwapInput(input);
+    assert.equal(run.error, undefined, String(run.error));
+    const rows = rowText(run.result);
+    const gRows = rows.filter((row) => row.startsWith("G|")).map((row) => row.split("|"));
+    assert.deepEqual(
+        gRows.map((fields) => [Number(fields[1]), Number(fields[2])]),
+        expected.gRows,
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows
+            .filter((row) => row.startsWith("I|"))
+            .map((row) => {
+                const fields = row.split("|");
+                return [fields[2], Number(fields[6]), Number(fields[7])];
+            }),
+        expected.instances,
+        rows.join(";"),
+    );
+    assert.deepEqual(
+        rows.filter((row) => row.startsWith("O|")),
+        expected.opacity,
+    );
+    assert.deepEqual(bakedDiagnostics(run.result, "EndA"), expected.diagnostics);
+    assert.ok(!rows.some((row) => row.includes("movieclip-alpha")), rows.join(";"));
+    if (expected.path === "G" && expected.gEase !== undefined) {
+        assert.ok(Math.abs(Number(gRows[0][4]) - expected.gEase) < 1e-6, `G ease ${gRows[0][4]}`);
+    }
+    if (expected.gMove) {
+        assert.ok(Math.abs(Number(gRows[0][12]) - Number(gRows[0][7]) - expected.gMove.dx) < 1e-3, gRows[0].join("|"));
+        assert.ok(Math.abs(Number(gRows[0][13]) - Number(gRows[0][8]) - expected.gMove.dy) < 1e-3, gRows[0].join("|"));
+    }
+}
+
+/**
+ * Lists the O rows of consecutive old frames on slot 0.
+ * @param alphas Alpha per old frame.
+ * @returns O row text.
+ */
+const oldFramesOpacity = (alphas: number[]) => alphas.map((alpha, frame) => `O|${frame}|0|${alpha}`);
+
+test("end-swap (a): a numeric ease is recomputed for the shortened span and stays one G row", () =>
+    assertEndSwap(
+        { end: 6, ease: 20 },
+        {
+            path: "G",
+            gRows: [[0, 5]],
+            instances: [
+                ["EndA", 0, 6],
+                ["EndB", 6, 7],
+            ],
+            opacity: oldFramesOpacity([100, 88, 75, 63, 50, 38]),
+            diagnostics: [],
+            // 20 * (5/6) / (1 + 0.2 - 0.2 * 5/6)
+            gEase: 16.12903225806452,
+        },
+    ));
+
+test("end-swap (b): a custom ease bakes one G row per old frame with unsupported-ease", () =>
+    assertEndSwap(
+        { end: 6, custom: true },
+        {
+            path: "bake",
+            gRows: [0, 1, 2, 3, 4, 5].map((frame) => [frame, frame]),
+            instances: [
+                ["EndA", 0, 6],
+                ["EndB", 6, 7],
+            ],
+            opacity: oldFramesOpacity([100, 88, 75, 63, 50, 38]),
+            diagnostics: [{ frame: 0, reason: "unsupported-ease" }],
+        },
+    ));
+
+test("end-swap (c): an old item with two frames or fewer bakes instead of writing a G span", async () => {
+    await assertEndSwap(
+        { end: 2 },
+        {
+            path: "bake",
+            gRows: [
+                [0, 0],
+                [1, 1],
+            ],
+            instances: [
+                ["EndA", 0, 2],
+                ["EndB", 2, 3],
+            ],
+            opacity: oldFramesOpacity([100, 63]),
+            diagnostics: [{ frame: 0, reason: "classic" }],
+        },
+    );
+    await assertEndSwap(
+        { end: 1, custom: true },
+        {
+            path: "bake",
+            gRows: [[0, 0]],
+            instances: [
+                ["EndA", 0, 1],
+                ["EndB", 1, 2],
+            ],
+            // A single hold key needs no per-frame opacity row.
+            opacity: [],
+            diagnostics: [{ frame: 0, reason: "unsupported-ease" }],
+        },
+    );
+});
+
+test("end-swap (d): an old terminal on the range start bakes its one frame as a hold", () =>
+    assertEndSwap(
+        { end: 6, range: [6, 7] },
+        {
+            path: "bake",
+            gRows: [[5, 5]],
+            instances: [
+                ["EndA", 0, 1],
+                ["EndB", 1, 2],
+            ],
+            // The only exported old frame carries the static start alpha on its I row.
+            opacity: [],
+            diagnostics: [{ frame: 5, reason: "classic" }],
+        },
+    ));
+
+test("end-swap (e): a range that ends before the swap clamps the old row's visible end", () =>
+    assertEndSwap(
+        { end: 6, ease: 20, range: [1, 4] },
+        {
+            path: "G",
+            // The span keeps its full-span endpoints; only the row and opacity stop at the range end.
+            gRows: [[0, 5]],
+            instances: [["EndA", 0, 4]],
+            opacity: oldFramesOpacity([100, 88, 75, 63]),
+            diagnostics: [],
+            gEase: 16.12903225806452,
+        },
+    ));
+
+test("end-swap (f): a moving eased span writes the recomputed ease on the G position keys", () =>
+    assertEndSwap(
+        { end: 10, ease: 50, move: { dx: 300, dy: 30 }, endAlpha: 40 },
+        {
+            path: "G",
+            gRows: [[0, 9]],
+            instances: [
+                ["EndA", 0, 10],
+                ["EndB", 10, 11],
+            ],
+            opacity: oldFramesOpacity([100, 94, 88, 82, 76, 70, 64, 58, 52, 46]),
+            diagnostics: [],
+            // 50 * 0.9 / (1 + 0.5 - 0.5 * 0.9); the end pose is the move scaled by p(0.9) = 0.945.
+            gEase: 42.857142857142854,
+            gMove: { dx: 283.5, dy: 28.35 },
+        },
+    ));

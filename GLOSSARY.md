@@ -106,6 +106,8 @@ _Avoid_: segment, range (a range is the exported frame range)
 
 **Group transform**: a Lottie vector group (`gr`) with a shared animated transform (`tr`), used for eligible rotating Classic tween spans instead of baking every frame. Its path remains in symbol-local coordinates; the transform animates position, rotation, and scale. One group can carry several or partial spans on a layer: adjacent spans share an endpoint key, a gap holds with `h: 1`, and an off-pose hold run gets its own degenerate `G` hold key (a moving or color-effect run bakes).
 
+**End-swap**: a Classic alpha span on a MovieClip whose end keyframe N holds a different item. The old item owns frames start..N-1 and the new item starts its own static row at N. A numeric ease is recomputed for the shortened span (`k' = k*c/(1+k-k*c)`, `c = (N-1)/N`) and stays one `G` row, including position keys when the span moves; a custom ease, a failed fit, an old item with two frames or fewer, or an old terminal on the range start bakes one hold key per old frame on the same instance row (`tween-baked`). A range ending before N clamps the old row's visible end. Canonical tests: the `end-swap (a)`-`(f)` cases in `server/test/lottie/group-classic-alpha.test.ts`.
+
 **Pivot**: the local point `c` that a rotating Classic tween moves along an eased straight world-space path. The group transform uses `c` as its anchor and its world position as the animated position; the exporter solves `c` from converted frame matrices.
 
 **`G` row**: the JSFL-to-Server wire record for an eligible group transform, one row per span. It carries the span, shape slot, numeric ease, local pivot `c`, and both endpoint world positions, rotations, and scales.
