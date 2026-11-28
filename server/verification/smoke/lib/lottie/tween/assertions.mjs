@@ -330,6 +330,10 @@ export function assertTweenReadback(tweenReadback, fixture) {
         endAlphaPercent,
         customEaseRead,
         singleEaseRead,
+        startX,
+        startY,
+        endX,
+        endY,
     ] of tweenRows) {
         const region = fixture.regions.find((entry) => entry.layer === layer);
         assert.ok(region, `unknown fixture ${layer}`);
@@ -396,6 +400,15 @@ export function assertTweenReadback(tweenReadback, fixture) {
             assert.ok(
                 Math.abs(Number(endAlphaPercent) - spec.alphaEnd) <= 0.001,
                 `${layer} end alpha reads ${endAlphaPercent}, expected ${spec.alphaEnd}`,
+            );
+        }
+        const moveKey = spec?.keys?.find(({ dx, dy }) => dx !== undefined || dy !== undefined);
+        if (moveKey) {
+            // The relative move must read back as authored, or the curve assertion measures nothing.
+            assert.ok(
+                Math.abs(Number(endX) - Number(startX) - (moveKey.dx ?? 0)) <= 0.5 &&
+                    Math.abs(Number(endY) - Number(startY) - (moveKey.dy ?? 0)) <= 0.5,
+                `${layer} reads back its authored move (${moveKey.dx ?? 0}, ${moveKey.dy ?? 0}): start (${startX}, ${startY}), end (${endX}, ${endY})`,
             );
         }
         if (spec?.customEase !== undefined) {
@@ -678,6 +691,81 @@ export function assertAlphaHoldKeys(animation, regions) {
     }
 }
 
+/** Reads the end-swap move readback of one band from the tween readback rows.
+ * @param tweenReadback Tab-delimited readback rows, one per tween layer.
+ * @param layer Band layer name.
+ * @returns Start and end registration points, or undefined when the row lacks them.
+ */
+export function readMovePositions(tweenReadback, layer) {
+    const row = tweenReadback
+        .trim()
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .find((fields) => fields[1] === layer);
+    const values = row?.slice(18, 22).map(Number);
+    return values?.length === 4 && values.every(Number.isFinite)
+        ? { startX: values[0], startY: values[1], endX: values[2], endY: values[3] }
+        : undefined;
+}
+
+/** Asserts a moving end-swap band exports its re-fitted position ease on the instance `p` key.
+ * With N the span length (end keyframe minus start), the old item keeps frames 0..N-1, so the key spans
+ * frames 0..N-1 with the ease `k' = k*c/(1+k-k*c)`, `c = (N-1)/N` (the same rule as tween-bake.jsfl
+ * `endSwapEase`), and the end pose is the authored move scaled by the original eased progress `c`.
+ * @param animation Lottie JSON document.
+ * @param region Band with `endSwapMoveCurve`.
+ * @param positions Start and end registration points read back from Animate.
+ * @returns Nothing.
+ */
+export function assertEndSwapMoveCurve(animation, region, positions) {
+    assert.ok(positions, `${region.layer} readback carries its start and end positions`);
+    const { ease, spanFrames } = region.endSwapMoveCurve;
+    const k = ease / 100;
+    const c = (spanFrames - 1) / spanFrames;
+    const refitted = (k * c) / (1 + k - k * c);
+    // Only the moving band's instance row keys a changing position; the other bands hold still.
+    const moving = animation.layers.filter(
+        ({ ty, ks }) =>
+            ty === 0 &&
+            ks?.p?.a === 1 &&
+            ks.p.k.length >= 2 &&
+            ks.p.k.some(
+                ({ s }, index) => index > 0 && s.some((value, axis) => Math.abs(value - ks.p.k[0].s[axis]) > 0.5),
+            ),
+    );
+    assert.equal(moving.length, 1, `${region.layer} exports exactly one instance row with a moving position`);
+    const keys = moving[0].ks.p.k;
+    assert.equal(keys.length, 2, `${region.layer} position keeps one eased segment`);
+    assert.equal(keys[0].t, 0, `${region.layer} position starts at the range start`);
+    assert.equal(keys[1].t, spanFrames - 1, `${region.layer} position stops at the old item's last frame`);
+    /**
+     * Compares two handle coordinates.
+     * @param {number} actual Exported value.
+     * @param {number} expected Expected value.
+     * @returns {boolean} Whether they agree within 1e-3.
+     */
+    const near = (actual, expected) => Math.abs(actual - expected) <= 1e-3;
+    assert.ok(
+        near(keys[0].o.x, 1 / 3) && near(keys[0].o.y, (1 + refitted) / 3),
+        `${region.layer} out handle (${keys[0].o.x}, ${keys[0].o.y}) is not the re-fitted ease ${(refitted * 100).toFixed(3)}`,
+    );
+    assert.ok(
+        near(keys[0].i.x, 2 / 3) && near(keys[0].i.y, (2 + refitted) / 3),
+        `${region.layer} in handle (${keys[0].i.x}, ${keys[0].i.y}) is not the re-fitted ease ${(refitted * 100).toFixed(3)}`,
+    );
+    assert.ok(Math.abs(keys[0].o.y - (1 + k) / 3) > 0.01, `${region.layer} must not keep the authored ease ${ease}`);
+    // The original curve p(t) = t + k t (1 - t) at the old item's last frame (t = c) fixes the end pose.
+    const eased = c + k * c * (1 - c);
+    const moveX = positions.endX - positions.startX;
+    const moveY = positions.endY - positions.startY;
+    const actualX = keys[1].s[0] - keys[0].s[0];
+    const actualY = keys[1].s[1] - keys[0].s[1];
+    assert.ok(
+        Math.abs(actualX - moveX * eased) <= 0.5 && Math.abs(actualY - moveY * eased) <= 0.5,
+        `${region.layer} end pose moves (${actualX}, ${actualY}), expected (${moveX * eased}, ${moveY * eased})`,
+    );
+}
+
 /** Asserts one band's Motion instance exports p/r/s as Bézier curves rather than hold keys.
  * @param animation Lottie JSON document.
  * @param region Fixture region flagged `transformCurve`.
@@ -893,6 +981,9 @@ export async function runTweenComparison({
     const alphaHoldRegions = fixture.regions.filter(({ alphaHoldKeys }) => alphaHoldKeys);
     if (alphaHoldRegions.length > 0) {
         assertAlphaHoldKeys(tweenAnimation, alphaHoldRegions);
+    }
+    for (const region of fixture.regions.filter(({ endSwapMoveCurve }) => endSwapMoveCurve)) {
+        assertEndSwapMoveCurve(tweenAnimation, region, readMovePositions(tweenReadback, region.layer));
     }
     const transformCurveRegion = fixture.regions.find(({ transformCurve }) => transformCurve);
     if (transformCurveRegion) {

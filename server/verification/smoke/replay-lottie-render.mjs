@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import {
     assertCompactPath,
+    assertEndSwapMoveCurve,
     assertGroupRotations,
     assertTweenComparison,
     assertTweenDiagnostics,
     assertTweenReadback,
     buildTweenRecord,
     measureInk,
+    readMovePositions,
 } from "./lib/lottie/tween/assertions.mjs";
 import { TWEEN_FIXTURES, TWEEN_FRAME_COUNT } from "./lib/lottie/tween/fixtures.mjs";
 import { resolveRunDir } from "./lib/run-selection.mjs";
@@ -150,8 +152,10 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
     // or diagnostic for it, so assert only the layers its readback rows name; an unknown recorded
     // layer still fails the row count and unknown-fixture checks.
     let view = fixture;
+    let recordedReadback = null;
     if (await exists(readbackPath)) {
         const readback = await readFile(readbackPath, "utf8");
+        recordedReadback = readback;
         const layers = recordedReadbackLayers(readback);
         view = recordedFixtureView(fixture, layers);
         for (const { layer } of fixture.regions) {
@@ -186,6 +190,10 @@ for (const [name, fixture] of Object.entries(TWEEN_FIXTURES)) {
         const compactRegion = view.regions.find(({ compactPath }) => compactPath);
         if (compactRegion) {
             assertCompactPath(animation, compactRegion);
+        }
+        // `view` holds only the layers the recording has, so an older run skips a newer band (strict fails it).
+        for (const region of view.regions.filter(({ endSwapMoveCurve }) => endSwapMoveCurve)) {
+            assertEndSwapMoveCurve(animation, region, readMovePositions(recordedReadback ?? "", region.layer));
         }
     } else {
         skipped.push(`${name}: group rotations and compact path (animation.json)`);

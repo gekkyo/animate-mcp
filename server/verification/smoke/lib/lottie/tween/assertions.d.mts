@@ -86,3 +86,13 @@ export function assertAlphaHoldKeys(
     },
     regions: TweenRegion[],
 ): void;
+
+export function readMovePositions(
+    tweenReadback: string,
+    layer: string,
+): { startX: number; startY: number; endX: number; endY: number } | undefined;
+export function assertEndSwapMoveCurve(
+    animation: unknown,
+    region: TweenRegion,
+    positions: { startX: number; startY: number; endX: number; endY: number } | undefined,
+): void;

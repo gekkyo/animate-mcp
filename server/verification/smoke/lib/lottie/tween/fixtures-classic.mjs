@@ -690,9 +690,11 @@ export const CLASSIC_FIXTURES = {
     // A Classic alpha span whose end keyframe carries another MovieClip: the old item's row ends
     // at N-1 and the new item starts its own row at N (ticket 02, probe in docs/animate-quirks.md).
     // The second band eases the span (50), so the shortened span re-fits its ease for the old item's
-    // 0..9 frames instead of keeping the authored curve (alpha-ease-recompute ticket 01).
+    // 0..9 frames instead of keeping the authored curve (alpha-ease-recompute ticket 01). The third
+    // band moves as well, so the re-fitted transform curve is measured live (position PNG compare
+    // plus the exported p handles).
     "alpha-end-swap": {
-        stageHeight: 160,
+        stageHeight: 230,
         specs: [
             {
                 layer: "smoke_alpha_end_swap",
@@ -717,6 +719,20 @@ export const CLASSIC_FIXTURES = {
                 keys: [{ frame: 10 }],
                 endSwapItem: "tween_hold_mc5",
                 endSwapAlpha: 25,
+            },
+            // The third band also moves: the span's position ease must be re-fitted too, so the
+            // exported G row's p handles carry the recomputed ease, not the authored 50. The move is
+            // relative (dx/dy) because addItemToDocument centers the box (docs/animate-quirks.md).
+            {
+                layer: "smoke_alpha_end_swap_move",
+                item: "tween_hold_mc3",
+                x: 60,
+                y: 165,
+                alphaStart: 100,
+                spans: [{ start: 0, end: 10, ease: 50 }],
+                keys: [{ frame: 10, dx: 300, dy: 30 }],
+                endSwapItem: "tween_hold_mc5",
+                endSwapAlpha: 40,
             },
         ],
         regions: [
@@ -747,6 +763,25 @@ export const CLASSIC_FIXTURES = {
                     { frame: 0, value: 100 },
                     { frame: 9, value: 29 },
                 ],
+            },
+            {
+                layer: "smoke_alpha_end_swap_move",
+                top: 140,
+                bottom: 210,
+                type: "motion",
+                reason: "group",
+                alphaHoldKeys: true,
+                // 100 -> 40 at ease 50: frame 9 is 100 - 60 * 0.945 = 43.3, so 43 after Animate's integer
+                // readback; it differs from the other bands' 32 and 29. The end alpha stays high on
+                // purpose: a 40 x 20 box at 5-10 % alpha measures under the 100 px ink area the
+                // comparison needs to see it (run verification-runs/lottie-render-2026-11-28T04-33-20-798Z-31033).
+                alphaKeyAt: [
+                    { frame: 0, value: 100 },
+                    { frame: 9, value: 43 },
+                ],
+                // The old item keeps frames 0-9 of the 10-frame span, so the exported position
+                // curve is the re-fitted ease (42.857), not 50.
+                endSwapMoveCurve: { ease: 50, spanFrames: 10 },
             },
         ],
         groupRotations: [],

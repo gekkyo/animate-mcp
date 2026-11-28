@@ -39,6 +39,12 @@ export type TweenRegion = {
      * (a lead, tail or later static alpha key). Matched against exactly one exported opacity layer.
      */
     alphaKeyAt?: Array<{ frame: number; value: number }>;
+    /**
+     * An end-swap span that also moves: the exported instance `p` key must carry the ease re-fitted for
+     * the old item's shortened span (`spanFrames` is the whole span, start to end keyframe), and move
+     * by the authored delta scaled by the eased progress at its last frame.
+     */
+    endSwapMoveCurve?: { ease: number; spanFrames: number };
     /** The band's Motion instance must export p/r/s as Bézier curves, not per-frame hold keys. */
     transformCurve?: boolean;
     minRotationChecks?: number;
@@ -111,6 +117,9 @@ export type TweenFixture = {
             /** Stage position of this keyframe's instance, so a partial span can translate. */
             x?: number;
             y?: number;
+            /** Moves this keyframe's instance relative to its placement (px), independent of the placement offset. */
+            dx?: number;
+            dy?: number;
             /** Instance alpha percent on this keyframe (a static key outside the span included). */
             alpha?: number;
             /** Swaps the keyframe instance to this library item. */

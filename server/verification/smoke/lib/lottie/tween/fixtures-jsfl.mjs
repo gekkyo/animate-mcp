@@ -946,6 +946,10 @@ ${containerCode}                var startFrame = spec.startFrame || 0;
                         if (keySpec.scale !== undefined) { keyElement.scaleX = keySpec.scale; keyElement.scaleY = keySpec.scale; }
                         if (keySpec.x !== undefined) keyElement.x = keySpec.x;
                         if (keySpec.y !== undefined) keyElement.y = keySpec.y;
+                        // A relative move keeps the fixture independent of Animate's placement offset
+                        // (addItemToDocument centers the box, so element.x is not the requested x).
+                        if (keySpec.dx !== undefined) keyElement.x = keyElement.x + keySpec.dx;
+                        if (keySpec.dy !== undefined) keyElement.y = keyElement.y + keySpec.dy;
                         if (keySpec.alpha !== undefined) {
                             setElementAlpha(keyElement, keySpec.alpha, spec.layer + " key " + keySpec.frame);
                         }
@@ -1009,6 +1013,9 @@ ${colorCode}                if (!spec.noReadback) {
                     var alphaEndMode = alphaEndElement ? String(alphaEndElement.colorMode || "") : "";
                     var alphaEndPercent = alphaEndElement && alphaEndElement.colorAlphaPercent !== undefined
                         ? String(alphaEndElement.colorAlphaPercent) : "";
+                    // Start and end keyframe registration points, for a band whose span moves the instance.
+                    var positionRead = alphaStartElement && alphaEndElement
+                        ? [alphaStartElement.x, alphaStartElement.y, alphaEndElement.x, alphaEndElement.y].join("\\t") : "";
                     timeline.currentFrame = 5;
                     var easeFrame = timeline.layers[index].frames[startFrame];
                     var customEaseRead = easeFrame ? String(easeFrame.hasCustomEase) : "";
@@ -1017,7 +1024,7 @@ ${colorCode}                if (!spec.noReadback) {
                         middleElement.rotation, middleElement.scaleX, timeline.layers[index].frames[${TWEEN_FRAME_COUNT - 1}].tweenType,
                         span.motionTweenRotate, span.motionTweenRotateTimes, startRotationRead,
                         alphaStartMode, alphaStartPercent, alphaEndMode, alphaEndPercent, customEaseRead,
-                        singleEaseRead].join("\\t"));
+                        singleEaseRead, positionRead].join("\\t"));
                 }
                 if (spec.wrapper) {
                     doc.exitEditMode();
