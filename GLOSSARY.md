@@ -98,7 +98,7 @@ _Avoid_: segment, range (a range is the exported frame range)
 
 **Instance run**: the contiguous exported frames of one layer in which the same instance holds: same item, behavior, alpha and, within 1e-6 frame to frame, the same matrix. A Graphic run also ends at each keyframe because Animate restarts its playhead there; a MovieClip run continues across keyframes that only move it. Runs on a layer never share a frame. Canonical tests: `server/test/lottie/extraction-graphic-runs.test.ts` (`Instance run (a)`-`(f)`).
 
-**Slot**: the frame-local sibling stacking index an instance or contour occupies in its scope (the first field of `I`, `S` and `O` rows). It is a position among the siblings on a frame, not the layer index, so a partially exposed layer reserves its slot on blank frames and every run of a layer keeps the same Slot.
+**Slot**: the frame-local sibling stacking index an instance or contour occupies in its scope. It is a position among the siblings on a frame, not the layer index, so a partially exposed layer reserves its slot on blank frames and every run of a layer keeps the same Slot.
 
 **Instance alpha**: the opacity of a symbol instance (Animate's Color effect "Alpha"), written to the Lottie instance layer's opacity. A nested instance's alpha is the product of its ancestors' and its own. A Motion tween's alpha is a Motion curve where its handles allow, otherwise a Baked tween; a Classic tween's alpha is a Baked tween, or a multi-frame MovieClip's hold keys on its Instance row so its playhead keeps advancing.
 

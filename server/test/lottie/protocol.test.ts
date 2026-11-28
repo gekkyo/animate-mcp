@@ -672,3 +672,143 @@ test("every wire row family from real JSFL parses and converts without drift", a
     );
     assert.deepEqual([...families].sort(), ["A", "C", "D", "E", "G", "I", "M", "META", "O", "S", "T"]);
 });
+
+// The protocol.ts header comment is the column authority; this table is its executable copy.
+const ROW_COLUMNS: Record<string, number[]> = {
+    META: [9],
+    A: [6],
+    D: [5],
+    I: [15, 16],
+    O: [4],
+    T: [5],
+    M: [6],
+    C: [5],
+    E: [5],
+    G: [18],
+    S: [13],
+};
+
+test("every row the production JSFL writes matches the wire column table", async () => {
+    const symbolCurve = { name: "Move" };
+    const runs = [
+        // S with strokes, A/I/D rows
+        await runExportLottieJsfl({
+            symbols: [{ name: "Box", contents: [["shape"], ["shape"]], innerGradientFill: true }],
+        }),
+        // E: a compact eased span
+        await runExportLottieJsfl({
+            parentFrameCount: 3,
+            symbols: [symbolCurve],
+            tweenSpan: { start: 0, end: 2, ease: -100, matrices: [0, 25, 100].map((x) => rotation(0, x, 0)) },
+        }),
+        // G, O, I (16 columns, MovieClip playhead) and D: a MovieClip alpha span with an end swap
+        await runExportLottieJsfl({
+            parentFrameCount: 7,
+            symbols: [
+                { name: "EndA", itemType: "movie clip", symbolType: "movie clip", contents: [["shape"], ["shape"]] },
+                { name: "EndB", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"], ["shape"]] },
+            ],
+            tweenSpan: {
+                start: 0,
+                end: 6,
+                ease: 20,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                endColorMode: "alpha",
+                endColorAlphaPercent: 25,
+                convertedAlphaPercents: [100, 88, 75, 63, 50, 38, 25],
+                endLibraryItem: "EndB",
+                matrices: Array.from({ length: 7 }, () => rotation(0, 10, 0)),
+            },
+        }),
+        // T and M: a Motion transform span
+        await runExportLottieJsfl({
+            parentFrameCount: 3,
+            symbols: [{ name: "Move" }],
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode: "none",
+                motionXML: motionTransformXml({ x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] }),
+                matrices: [transformPose(0), transformPose(0.5), transformPose(1)],
+            },
+        }),
+        // C: a Motion alpha curve
+        await runExportLottieJsfl({
+            parentFrameCount: 3,
+            symbols: [{ name: "Fade" }],
+            tweenSpan: {
+                start: 0,
+                end: 2,
+                motionObject: true,
+                startColorMode: "alpha",
+                startColorAlphaPercent: 100,
+                motionXML: motionFadeXml(100, 0, 2),
+                matrices: [0, 1, 2].map(() => rotation(0, 10, 0)),
+            },
+        }),
+    ];
+    const seen = new Set<string>();
+    for (const run of runs) {
+        assert.equal(run.error, undefined, String(run.error));
+        for (const row of String(run.result).split("\n")) {
+            const fields = row.split("|");
+            const allowed = ROW_COLUMNS[fields[0]];
+            assert.ok(allowed, `unknown row type: ${row}`);
+            assert.ok(allowed.includes(fields.length), `${fields[0]} has ${fields.length} columns: ${row}`);
+            seen.add(fields[0]);
+        }
+    }
+    // A table entry no scenario writes would check nothing.
+    assert.deepEqual([...seen].sort(), Object.keys(ROW_COLUMNS).sort());
+});
+
+test("protocol rejects an S row with extra columns and a META row that is not 9 columns", () => {
+    const meta = "META|%2Ftmp%2Fmovie.fla|movie.fla|24|550|400|3|0|2";
+    const shape = "S|0|0|Layer|1|1|0,0;20,0;20,10;0,10";
+    // 12 and 13 columns parse; a 14th is not part of the grammar.
+    assert.doesNotThrow(() => parseExtraction(`${meta}\n${shape}|||||`, false));
+    assert.doesNotThrow(() => parseExtraction(`${meta}\n${shape}||||||0`, false));
+    assert.throws(() => parseExtraction(`${meta}\n${shape}||||||0|extra`, false), /Incomplete rectangle/);
+    assert.throws(() => parseExtraction(`${meta}|extra\n${shape}`, false), /saved document/);
+    assert.throws(() => parseExtraction("META|%2Ftmp%2Fmovie.fla|movie.fla|24|550|400|3|0\n", false), /saved document/);
+});
+
+test("the exporter writes META first, then stage rows, then the A sections", async () => {
+    const scenarios: Record<string, Parameters<typeof runExportLottieJsfl>[0]> = {
+        range: {
+            parentFrameCount: 6,
+            startFrame: 2,
+            endFrame: 5,
+            symbols: [{ name: "Box", contents: [["a"], ["b"]] }],
+        },
+        symbol: {
+            symbols: [
+                { name: "Outer", contents: [["nested:Inner"]] },
+                { name: "Inner", onStage: false, contents: [["shape"]] },
+            ],
+        },
+        longClip: {
+            parentFrameCount: 40,
+            symbols: [{ name: "Clip", itemType: "movie clip", contents: Array.from({ length: 30 }, () => ["shape"]) }],
+        },
+    };
+    for (const [label, options] of Object.entries(scenarios)) {
+        const run = await runExportLottieJsfl(options);
+        assert.equal(run.error, undefined, `${label}: ${String(run.error)}`);
+        const types = String(run.result)
+            .split("\n")
+            .map((row) => row.split("|")[0]);
+        assert.equal(types[0], "META", label);
+        assert.equal(types.filter((type) => type === "META").length, 1, label);
+        const firstSection = types.indexOf("A");
+        assert.ok(firstSection > 1, `${label}: a stage I row precedes the first A section: ${types.join(",")}`);
+        assert.ok(types.slice(1, firstSection).includes("I"), `${label}: ${types.join(",")}`);
+        // Every row of a section follows its own A row; no stage row type returns to the stage.
+        assert.ok(
+            types.slice(firstSection).every((type) => type !== "META"),
+            label,
+        );
+    }
+});

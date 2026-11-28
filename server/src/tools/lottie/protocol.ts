@@ -238,6 +238,10 @@ function parseShapeRow(
     start: number,
     where: string,
 ): { shapeIndex: number; pathIndex: number; shape: ExportShape } {
+    // 13 columns is the full row (12 is the legacy one without a path index); extras are not this grammar.
+    if (fields.length > start + 11) {
+        throw new Error(`Incomplete rectangle record ${where}.`);
+    }
     const rawLayer = fields[start + 1];
     const fill = fields[start + 2];
     const orientation = fields[start + 3];
@@ -842,6 +846,7 @@ export function parseExtraction(
     diagnostics: LottieDiagnostic[];
 } {
     const [meta, ...rows] = raw.trim().split(/\r?\n/);
+    const metaFields = meta?.split("|") ?? [];
     const [
         tag,
         rawPath,
@@ -852,7 +857,7 @@ export function parseExtraction(
         totalFrameCountText,
         startFrameIndexText,
         endFrameIndexText,
-    ] = meta?.split("|") ?? [];
+    ] = metaFields;
     let path: string;
     let name: string;
     try {
@@ -867,7 +872,7 @@ export function parseExtraction(
     const totalFrameCount = Number(totalFrameCountText);
     const startFrameIndex = Number(startFrameIndexText);
     const endFrameIndex = Number(endFrameIndexText);
-    if (tag !== "META" || (!path && !allowUnsaved) || (!path && !name)) {
+    if (tag !== "META" || metaFields.length !== 9 || (!path && !allowUnsaved) || (!path && !name)) {
         throw new Error("Lottie export requires a saved document with a valid path.");
     }
     if (
