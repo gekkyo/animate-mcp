@@ -69,3 +69,39 @@ test("group transform tolerances match across conversion, JSFL grouping and twee
         "opacity tolerance is the same 1 % as scale",
     );
 });
+
+/** Reads the relative shear bound of each `Math.abs(<dot product>) > <bound> * <scale>` check.
+ * @param source Source text.
+ * @returns Bounds in source order.
+ */
+function shearBounds(source: string): number[] {
+    return [...source.matchAll(/Math\.abs\([^;\n]*?\)\s*(?:>|<=)\s*([0-9.]+(?:e-?[0-9]+)?)\s*\*\s*(?:scaleX|sx)/g)].map(
+        (match) => Number(match[1]),
+    );
+}
+
+test("instance and gradient shear thresholds match across JSFL and TypeScript", async () => {
+    const [properties, symbol, tweenGroup, contours] = await Promise.all([
+        read("server/src/tools/lottie/properties.ts"),
+        read("server/jsfl/lottie/symbol.jsfl"),
+        read("server/jsfl/lottie/tween-group.jsfl"),
+        read("server/jsfl/lottie/contours.jsfl"),
+    ]);
+    // properties.ts holds the instance check first (instanceTransform), then the gradient one.
+    const [instanceTs, gradientTs] = shearBounds(properties);
+    assert.equal(instanceTs, 1e-4, "TS instance shear bound");
+    assert.equal(gradientTs, 1e-3, "TS gradient shear bound");
+    assert.deepEqual(shearBounds(symbol), [instanceTs], "symbol.jsfl instance shear bound");
+    assert.deepEqual(shearBounds(tweenGroup), [instanceTs], "tween-group.jsfl groupTransform shear bound");
+    assert.deepEqual(shearBounds(contours), [gradientTs], "contours.jsfl gradient shear bound");
+    // The relative determinant floor of a gradient matrix.
+    /**
+     * Reads the determinant floor of each gradient matrix check.
+     * @param source Source text.
+     * @returns Floors in source order.
+     */
+    const floor = (source: string) =>
+        [...source.matchAll(/determinant <= ([0-9.e-]+) \* scaleX \* scaleY/g)].map((m) => Number(m[1]));
+    assert.deepEqual(floor(properties), [1e-9]);
+    assert.deepEqual(floor(contours), [1e-9]);
+});
