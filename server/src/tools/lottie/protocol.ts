@@ -1,5 +1,4 @@
 /** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha, or an instance slot's keyed opacity); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY, encoded item; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
-const MAX_FRAMES = 240;
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
 const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
@@ -888,9 +887,6 @@ export function parseExtraction(
     ) {
         throw new Error("Animate returned invalid Lottie document or frame metadata.");
     }
-    if (endFrameIndex - startFrameIndex + 1 > MAX_FRAMES) {
-        throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
-    }
     const frames: ExportFrame[] = Array.from({ length: endFrameIndex - startFrameIndex + 1 }, () => ({}));
     const diagnostics: LottieDiagnostic[] = [];
     const easeSpans: EaseSpan[] = [];
@@ -928,7 +924,6 @@ export function parseExtraction(
                 !name ||
                 !Number.isInteger(frameCount) ||
                 frameCount < 1 ||
-                frameCount > MAX_FRAMES ||
                 !Number.isFinite(offsetX) ||
                 !Number.isFinite(offsetY) ||
                 offsetX < 0 ||

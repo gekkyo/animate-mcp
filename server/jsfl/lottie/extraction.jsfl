@@ -216,6 +216,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
             state.motionOmittedCount = motionOmittedBaseline;
             state.emittedInstances = {};
             state.instanceOrigins = {};
+            state.instanceProbes = {};
+            state.instanceRuns = {};
             var usedCount = usedOrder.length;
             var slots = {};
             var mapKey = scopeMapKey(scopeKey);

@@ -231,12 +231,26 @@ test("Lottie export takes no copy when the only Motion span is on a mask layer",
     assert.ok(!String(run.result).includes("copy-required"), String(run.result));
 });
 
-test("Lottie export samples Motion inside a flattened over-limit symbol on the copy", async () => {
-    const run = await runGroupExport({
+// Instance row (definition) and sheared (flattened) paths both sample the inner Motion on the copy.
+const MOTION_SYMBOL_PLACEMENTS = [
+    ["Instance row", undefined],
+    ["flattened (sheared)", { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 }],
+] as const;
+
+/**
+ * Builds a 241-frame symbol that holds a Motion span on its nested box.
+ * @param matrix Optional stage matrix; a shear keeps the symbol off an Instance row.
+ * @param docClass Optional document class that makes the document source-linked.
+ * @returns The group-export run.
+ */
+const runBigMotionSymbol = (matrix: (typeof MOTION_SYMBOL_PLACEMENTS)[number][1], docClass?: string) =>
+    runGroupExport({
+        ...(docClass ? { docClass } : {}),
         symbols: [
             {
                 name: "Big",
                 frameCount: 241,
+                ...(matrix ? { matrix } : {}),
                 contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
                 innerMotion: true,
                 innerMatrices: [rotation(0, 40, 20), rotation(0, 90, 20), rotation(0, 140, 20)],
@@ -245,6 +259,14 @@ test("Lottie export samples Motion inside a flattened over-limit symbol on the c
         ],
         parentFrameCount: 1,
     });
+
+/**
+ * Checks the copy-sampling path of a 241-frame symbol.
+ * @param matrix Optional stage matrix.
+ * @returns Nothing; assertions throw.
+ */
+async function sampleOnCopyCase(matrix: (typeof MOTION_SYMBOL_PLACEMENTS)[number][1]) {
+    const run = await runBigMotionSymbol(matrix);
     assert.equal(run.error, undefined);
     assert.equal(originalModified(run), false);
     assert.ok(
@@ -257,37 +279,51 @@ test("Lottie export samples Motion inside a flattened over-limit symbol on the c
         text.split("\n").some((row) => row.startsWith("S|")),
         text,
     );
-});
+    assert.equal(/^I\|/m.test(text), !matrix, "an unsheared symbol takes an Instance row, a sheared one flattens");
+}
 
-test("Lottie export reports copy-required for flattened Motion on a source-linked document", async () => {
-    const run = await runGroupExport({
-        docClass: "Main",
-        symbols: [
-            {
-                name: "Big",
-                frameCount: 241,
-                contents: [["nested:InnerBox"], ["nested:InnerBox"], ["nested:InnerBox"]],
-                innerMotion: true,
-                innerMatrices: [rotation(0, 40, 20), rotation(0, 90, 20), rotation(0, 140, 20)],
-            },
-            { name: "InnerBox", onStage: false, contents: [["shape"]] },
-        ],
-        parentFrameCount: 1,
-    });
+/**
+ * Checks the copy-required refusal of a 241-frame symbol on a source-linked document.
+ * @param matrix Optional stage matrix.
+ * @returns Nothing; assertions throw.
+ */
+async function copyRequiredCase(matrix: (typeof MOTION_SYMBOL_PLACEMENTS)[number][1]) {
+    const run = await runBigMotionSymbol(matrix, "Main");
     assert.equal(run.error, undefined);
     assert.equal(originalModified(run), false);
     assert.deepEqual(run.copyEvents, []);
     assert.ok(String(run.result).includes("tween|copy-required"), String(run.result));
-});
+}
 
-test("Lottie export takes no copy for a Motion inside a single-frame child that is not displayed", async () => {
+for (const [path, matrix] of MOTION_SYMBOL_PLACEMENTS) {
+    test(`Lottie export samples Motion inside a 241-frame symbol (${path}) on the copy`, () =>
+        sampleOnCopyCase(matrix));
+    test(`Lottie export reports copy-required for Motion inside a 241-frame symbol (${path}) on a source-linked document`, () =>
+        copyRequiredCase(matrix));
+}
+
+type ChildMatrix = { a: number; b: number; c: number; d: number; tx: number; ty: number };
+
+/**
+ * Runs the undisplayed-Motion single-frame child scenario.
+ * @param frameCount Frame count of the child item.
+ * @param childMatrix Optional matrix of the child inside its parent; a shear keeps it off an Instance row.
+ * @returns The run, with the shared assertions already applied.
+ */
+async function runUndisplayedMotionCase(frameCount: number, childMatrix?: ChildMatrix) {
     const run = await runGroupExport({
         symbols: [
-            { name: "Play", loop: "single frame", firstFrame: 0, contents: [["nested:Child"]] },
+            {
+                name: "Play",
+                loop: "single frame",
+                firstFrame: 0,
+                contents: [["nested:Child"]],
+                ...(childMatrix ? { childMatrix } : {}),
+            },
             {
                 name: "Child",
                 onStage: false,
-                frameCount: 241,
+                frameCount,
                 contents: [["nested:Box"], ["nested:Box"]],
                 innerMotion: true,
                 motionFrames: [1],
@@ -298,14 +334,36 @@ test("Lottie export takes no copy for a Motion inside a single-frame child that 
         parentFrameCount: 1,
     });
     assert.equal(run.error, undefined, String(run.error));
-    assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
     assert.ok(
         String(run.result)
             .split("\n")
             .some((row) => row.startsWith("S|")),
         String(run.result),
     );
-});
+    return run;
+}
+
+// A child that takes an Instance row is a definition whose every frame is read, so its undisplayed
+// Motion frame is omitted on the first pass and sampled on a copy, at any length (ADR 0009).
+for (const frameCount of [2, 241]) {
+    test(`Lottie export samples on a copy for an undisplayed Motion inside a ${frameCount}-frame single-frame child definition`, async () => {
+        const run = await runUndisplayedMotionCase(frameCount);
+        assert.ok(
+            run.copyEvents.some((event) => event.startsWith("saveAsCopy:")),
+            run.copyEvents.join(","),
+        );
+    });
+}
+
+// The original intent (no copy for a Motion that is never displayed) holds when the child is flattened:
+// readSymbol reads only the displayed frame, so nothing is omitted. A sheared child matrix keeps the
+// child off an Instance row at any length; this replaces the pre-ADR-0009 241-frame way of flattening.
+for (const frameCount of [2, 241]) {
+    test(`Lottie export takes no copy for a Motion inside a flattened ${frameCount}-frame single-frame child that is not displayed`, async () => {
+        const run = await runUndisplayedMotionCase(frameCount, { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 });
+        assert.deepEqual(run.copyEvents, [], run.copyEvents.join(","));
+    });
+}
 
 test("Lottie export takes no copy for Motion inside an unsupported Button item", async () => {
     const run = await runGroupExport({

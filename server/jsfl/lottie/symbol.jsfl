@@ -13,11 +13,11 @@ function symbolElement(instance) {
 /**
  * Tells whether a Library item can be a wire symbol definition.
  * @param item Animate Library item.
- * @returns True when the item has a 1..240 frame timeline.
+ * @returns True when the item has a timeline of at least one frame (any length).
  */
 function symbolEligible(item) {
     var symbolTimeline = item && item.timeline;
-    return !!symbolTimeline && symbolTimeline.frameCount >= 1 && symbolTimeline.frameCount <= 240;
+    return !!symbolTimeline && symbolTimeline.frameCount >= 1;
 }
 
 /**
@@ -171,17 +171,30 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
     // an ineligible symbol or a second element writes its own contour slot on that frame, so an
     // instance row would share a slot with a contour and the converter would refuse the export.
     // Blank frames only bound the run; the layer reserves their slot (see extractScope).
-    for (var probe = from; probe <= to; probe++) {
+    // The frame reads are cached per layer and range (O(n) reads, not O(n) per call); only the
+    // group and Motion exemptions, which change during extraction, are re-evaluated per call.
+    var probeKey = scopeKey + ":" + layerIndex + ":" + from + ":" + to + ":" + (allowMovieClip ? 1 : 0);
+    var blockers = state.instanceProbes[probeKey];
+    if (!blockers) {
+        blockers = [];
+        for (var probe = from; probe <= to; probe++) {
+            var probeFrame = layer.frames[probe];
+            if (!probeFrame) continue;
+            var probeElements = probeFrame.elements;
+            if (!probeElements || !probeElements.length) continue;
+            var tweened = !!probeFrame.tweenType && probeFrame.tweenType !== "none";
+            var plain = probeElements.length === 1 && instanceRowEligible(state, probeElements[0], allowMovieClip);
+            if (tweened || !plain) blockers.push({ frame: probe, motionExempt: tweened && plain });
+        }
+        state.instanceProbes[probeKey] = blockers;
+    }
+    for (var blockerIndex = 0; blockerIndex < blockers.length; blockerIndex++) {
+        var blocker = blockers[blockerIndex];
         // A grouped run owns its frames' slots; a row after an item swap starts past them.
-        if (groupFrame(probe)) continue;
-        var probeFrame = layer.frames[probe];
-        if (!probeFrame) continue;
-        var probeElements = probeFrame.elements;
-        if (!probeElements || !probeElements.length) continue;
+        if (groupFrame(blocker.frame)) continue;
         // A Motion frame with its own instance row is not part of a static run.
-        var probeMotion = motionTransformFrames[bakeKey(scopeKey, layerIndex, probe)] !== undefined;
-        if ((probeFrame.tweenType && probeFrame.tweenType !== "none" && !probeMotion) ||
-            probeElements.length !== 1 || !instanceRowEligible(state, probeElements[0], allowMovieClip)) return null;
+        if (blocker.motionExempt && motionTransformFrames[bakeKey(scopeKey, layerIndex, blocker.frame)] !== undefined) continue;
+        return null;
     }
     /**
      * Reads the slot on one frame when it holds the same item.
@@ -206,6 +219,14 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
         var frame = layer.frames[index];
         return !!frame && frame.startFrame === index;
     }
+    // A frame inside a run this attempt already read shares that run, so a long run is read once.
+    var runsKey = scopeKey + ":" + layerIndex + ":" + from + ":" + to + ":" + (allowMovieClip ? 1 : 0) + ":" + itemName;
+    var knownRuns = state.instanceRuns[runsKey] || (state.instanceRuns[runsKey] = []);
+    for (var knownIndex = 0; knownIndex < knownRuns.length; knownIndex++) {
+        if (frameIndex >= knownRuns[knownIndex].start && frameIndex <= knownRuns[knownIndex].end) {
+            return knownRuns[knownIndex];
+        }
+    }
     var first = readSlot(frameIndex);
     if (!first) return null;
     var start = frameIndex, end = frameIndex, previous, next;
@@ -226,7 +247,9 @@ function instanceRun(state, instance, layer, layerIndex, frameIndex, from, to, a
     // where the item first appears without a gap, across the range start (instanceOrigin); a
     // Graphic counts from its keyframe start.
     var origin = instanceOrigin(state, layer, layerIndex, start, itemName, movieClip);
-    return { instance: first, start: start, end: end, origin: origin };
+    var run = { instance: first, start: start, end: end, origin: origin };
+    knownRuns.push(run);
+    return run;
 }
 
 /**

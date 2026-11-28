@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { convert } from "../../src/tools/lottie/convert.js";
 import { rotation, runGroupExport } from "./group-helpers.js";
-import { firstXs } from "./payload.js";
+import { assertUnchangedFromHead, firstXs } from "./payload.js";
 
 test("Lottie VM moves a nested symbol on a non-rotating span across a held lead", async () => {
     const run = await runGroupExport({
@@ -86,22 +87,38 @@ test("Lottie VM emits a symbol with negative local content plus a viewport offse
     assert.match(String(result), /^S\|0\|0\|Inner\|#123456\|1\|10,20;/m);
 });
 
-test("Lottie VM bakes a symbol whose timeline exceeds the frame limit", async () => {
+/**
+ * Exports one symbol of a given frame length as an instance row and definition.
+ * @param length Frame count under test.
+ * @returns Nothing; assertions throw.
+ */
+async function runLengthCase(length: number) {
     const { result, error } = await runGroupExport({
         symbols: [
             {
                 name: "Long",
-                contents: Array.from({ length: 241 }, () => ["shape" as const]),
+                contents: Array.from({ length }, () => ["shape" as const]),
             },
         ],
         parentFrameCount: 1,
     });
     assert.equal(error, undefined);
-    // Over 240 frames the item cannot become a definition, so the stage keeps its flattened path.
-    assert.doesNotMatch(String(result), /^I\|/m);
-    assert.doesNotMatch(String(result), /^A\|/m);
-    assert.match(String(result), /^S\|0\|0\|Long\|/m);
-});
+    // Any length is a definition; only other ineligible conditions flatten.
+    assert.match(String(result), /^I\|0\|Long\|Long\|loop\|0\|/m);
+    assert.match(String(result), new RegExp(`^A\\|Long\\|Long\\|${length}\\|`, "m"));
+    const rows = String(result).split("\n");
+    const firstDefinition = rows.findIndex((row) => row.startsWith("A|"));
+    assert.ok(firstDefinition > 0, "a definition section exists");
+    assert.ok(
+        !rows.slice(0, firstDefinition).some((row) => row.startsWith("S|")),
+        "no flattened stage shape row precedes the definition",
+    );
+    assert.equal(convert(String(result)).animation.assets?.length, 1);
+}
+
+for (const length of [240, 241, 1000]) {
+    test(`Lottie VM keeps a ${length}-frame symbol as one Instance row and definition`, () => runLengthCase(length));
+}
 
 test("Lottie export bakes Shape tween vertices on a symbol timeline", async () => {
     const run = await runGroupExport({
@@ -113,3 +130,47 @@ test("Lottie export bakes Shape tween vertices on a symbol timeline", async () =
     assert.deepEqual(firstXs(run.result), [10, 20, 30]);
     assert.match(String(run.result), /D\|1\|Inner\|tween-baked\|shape/);
 });
+
+test("Lottie VM leaves a 240-frame symbol's rows identical to the pre-limit-removal output", async () => {
+    // Expected rows were captured from HEAD (2a281ad), where 240 was the longest definition.
+    const headRows = [
+        "I|0|Long|Long|loop|0|0|1|1|0|0|1|0|0|100",
+        "A|Long|Long|240|0|0",
+        ...Array.from(
+            { length: 240 },
+            (_, frame) =>
+                `S|${frame}|0|Inner|#123456|1|${10 + frame * 10},20;${70 + frame * 10},20;${70 + frame * 10},80;${10 + frame * 10},80||||||0`,
+        ),
+    ];
+    await assertUnchangedFromHead(async () => {
+        const { result, error } = await runGroupExport({
+            symbols: [{ name: "Long", contents: Array.from({ length: 240 }, () => ["shape" as const]) }],
+            parentFrameCount: 1,
+        });
+        assert.equal(error, undefined);
+        return result;
+    }, headRows);
+});
+
+// The run probe reads each stage frame once per layer, not once per output frame (was O(n^2)).
+test("Lottie VM reads stage frames in O(n) for a 1000-frame range", async () => {
+    const stageElementReads = { count: 0 };
+    const run = await runGroupExport({ symbols: [{ name: "Move" }], parentFrameCount: 1000, stageElementReads });
+    assert.equal(run.error, undefined);
+    assert.ok(stageElementReads.count > 0, "the counter observes the stage reads");
+    assert.ok(stageElementReads.count <= 20 * 1000, `stage frame reads ${stageElementReads.count} exceed 20 per frame`);
+});
+
+for (const parentFrameCount of [240, 241, 1000]) {
+    test(`Lottie VM exports a ${parentFrameCount}-frame stage range`, async () => {
+        const { result, error } = await runGroupExport({ symbols: [{ name: "Move" }], parentFrameCount });
+        assert.equal(error, undefined);
+        assert.match(
+            String(result),
+            new RegExp(
+                `^META\\|[^|]*\\|[^|]*\\|\\d+\\|\\d+\\|\\d+\\|${parentFrameCount}\\|0\\|${parentFrameCount - 1}$`,
+                "m",
+            ),
+        );
+    });
+}

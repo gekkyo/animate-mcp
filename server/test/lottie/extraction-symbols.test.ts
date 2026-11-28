@@ -353,14 +353,14 @@ test("production export_lottie JSFL keeps a symbol definition's solid path and d
 });
 
 test("production export_lottie JSFL composes a flattened symbol's gradient matrix", async () => {
-    // A 241-frame item cannot become a precomp, so the instance is flattened and readSymbol must
+    // A raw shape sharing the layer keeps the instance off the wire, so the instance is flattened and readSymbol must
     // carry the instance matrix into the gradient placement as well as the contour.
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
+        sameLayerSymbolShape: true,
         symbols: [
             {
                 name: "FlatGradient",
-                frameCount: 241,
                 contents: [["shape"]],
                 gradientContent: true,
                 innerGradientMatrix: { a: 2, b: 0, c: 0, d: 3, tx: 10, ty: 20 },
@@ -369,9 +369,10 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
         ],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^S\|0\|0\|FlatGradient\|gf,1,#FF0000FF;#0000FF,0;255,0;2;-3;0;40;50,extend\|/m);
+    assert.match(String(result), /^S\|0\|0\|Mixed\|gf,1,#FF0000FF;#0000FF,0;255,0;2;-3;0;40;50,extend\|/m);
     // convert reads the same rows: a malformed gradient or group transform would throw here.
-    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+    // The raw shape sharing the layer adds the second layer.
+    assert.deepEqual(stageLayerNames(result), ["Rectangle", "Rectangle"]);
 
     const root = await mkdtemp(join(tmpdir(), "lottie-flat-gradient-"));
     const outputDir = join(root, "out");
@@ -394,7 +395,6 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
         symbols: [
             {
                 name: "ShearedGradient",
-                frameCount: 241,
                 contents: [["shape"]],
                 gradientContent: true,
                 matrix: { a: 1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 },
@@ -409,10 +409,9 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
         symbols: [
             {
                 name: "MirroredGradient",
-                frameCount: 241,
                 contents: [["shape"]],
                 gradientContent: true,
-                matrix: { a: -1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+                matrix: { a: -1, b: 0, c: 0.3, d: 1, tx: 0, ty: 0 },
             },
         ],
     });
@@ -424,10 +423,10 @@ test("production export_lottie JSFL composes a flattened symbol's gradient matri
 test("production export_lottie JSFL carries reflected overflow through a flattened symbol", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
+        sameLayerSymbolShape: true,
         symbols: [
             {
                 name: "FlatReflect",
-                frameCount: 241,
                 contents: [["shape"]],
                 gradientContent: true,
                 innerGradientOverflow: "Reflect",
@@ -435,8 +434,8 @@ test("production export_lottie JSFL carries reflected overflow through a flatten
         ],
     });
     assert.equal(error, undefined);
-    assert.match(String(result), /^S\|0\|0\|FlatReflect\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,reflect\|/m);
-    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+    assert.match(String(result), /^S\|0\|0\|Mixed\|gf,1,#FF0000FF;#0000FF,0;255,1;0;0;1;0;0,reflect\|/m);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle", "Rectangle"]);
 });
 
 test("production export_lottie JSFL exports a gradient inside a symbol definition", async () => {

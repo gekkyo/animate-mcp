@@ -6,8 +6,6 @@ import { z } from "zod";
 import { registerToolDefinition, type ToolDefinition, type ToolDeps } from "../core/tool-definition.js";
 import { convert } from "./convert.js";
 
-// The JSFL entry repeats this limit (`lastFrame - firstFrame + 1 > 240`) so it can refuse before reading frames.
-const MAX_FRAMES = 240;
 const EXPORT_LOTTIE_RESULT = z.string();
 const EXPORT_LOTTIE_INPUT = {
     outputDir: z
@@ -26,7 +24,7 @@ const EXPORT_LOTTIE_INPUT = {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (maximum 240 frames); supported static linear/radial gradient fills include linear `Repeat`/`Reflect` on straight rectangles, within the stop and alpha limits documented in docs/lottie-diagnostics.md, which also covers supported content, limitations, document safety and diagnostics.",
+        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (any length); supported static linear/radial gradient fills include linear `Repeat`/`Reflect` on straight rectangles, within the stop and alpha limits documented in docs/lottie-diagnostics.md, which also covers supported content, limitations, document safety and diagnostics.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",
@@ -40,9 +38,6 @@ export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
         if (startFrame !== undefined && endFrame !== undefined) {
             if (endFrame < startFrame) {
                 throw new Error("startFrame must be less than or equal to endFrame.");
-            }
-            if (endFrame - startFrame + 1 > MAX_FRAMES) {
-                throw new Error(`Lottie export is limited to ${MAX_FRAMES} frames per call.`);
             }
         }
         const raw = await deps.jsfl.run(

@@ -337,7 +337,7 @@ test("export_lottie exports a 1-based inclusive range with Lottie times relative
     }
 });
 
-test("export_lottie rejects reversed or over-240 explicit ranges before running or writing", async () => {
+test("export_lottie rejects a reversed explicit range before running or writing", async () => {
     const root = await mkdtemp(join(tmpdir(), "lottie-invalid-range-"));
     const outputDir = join(root, "out");
     const reversed = await callExportLottie(join(root, "movie.fla"), {
@@ -345,43 +345,52 @@ test("export_lottie rejects reversed or over-240 explicit ranges before running 
         startFrame: 3,
         endFrame: 2,
     });
-    const tooLong = await callExportLottie(join(root, "movie.fla"), {
-        outputDir,
-        startFrame: 1,
-        endFrame: 241,
-    });
     try {
         assert.equal(reversed.result.isError, true);
         assert.match((reversed.result.content as { text: string }[])[0].text, /startFrame.*endFrame|range/i);
         assert.equal(reversed.runnerCalls, 0);
-        assert.equal(tooLong.result.isError, true);
-        assert.match((tooLong.result.content as { text: string }[])[0].text, /240/);
-        assert.equal(tooLong.runnerCalls, 0);
         await assert.rejects(readdir(outputDir));
     } finally {
         await rm(root, { recursive: true, force: true });
         await rm(reversed.directory, { recursive: true, force: true });
-        await rm(tooLong.directory, { recursive: true, force: true });
     }
 });
 
-test("export_lottie rejects a whole timeline over 240 frames before writing", async () => {
-    const root = await mkdtemp(join(tmpdir(), "lottie-too-long-"));
+/**
+ * Exports an explicit range and a whole timeline of one length.
+ * @param count Frame count under test.
+ * @returns Nothing; assertions throw.
+ */
+async function runCountCase(count: number) {
+    const root = await mkdtemp(join(tmpdir(), "lottie-long-"));
     const outputDir = join(root, "out");
     const called = await callExportLottie(
         join(root, "movie.fla"),
-        { outputDir },
-        extraction(join(root, "movie.fla"), 0, 240, 241),
+        { outputDir, startFrame: 1, endFrame: count },
+        extraction(join(root, "movie.fla"), 0, count - 1, count),
+    );
+    const whole = await callExportLottie(
+        join(root, "movie.fla"),
+        { outputDir: join(root, "whole") },
+        extraction(join(root, "movie.fla"), 0, count - 1, count),
     );
     try {
-        assert.equal(called.result.isError, true);
-        assert.match((called.result.content as { text: string }[])[0].text, /240/);
-        await assert.rejects(readdir(outputDir));
+        assert.equal(called.result.isError, undefined);
+        assert.equal((called.result.structuredContent as { frameCount: number }).frameCount, count);
+        assert.equal(whole.result.isError, undefined);
+        assert.equal((whole.result.structuredContent as { frameCount: number }).frameCount, count);
+        assert.doesNotMatch(called.generatedJsfl, /limited to \d+ frames/);
     } finally {
         await rm(root, { recursive: true, force: true });
         await rm(called.directory, { recursive: true, force: true });
+        await rm(whole.directory, { recursive: true, force: true });
     }
-});
+}
+
+for (const count of [240, 241, 1000]) {
+    test(`export_lottie exports a ${count}-frame explicit range and timeline without a length limit`, () =>
+        runCountCase(count));
+}
 
 test("export_lottie rejects an out-of-bounds range without writing", async () => {
     const root = await mkdtemp(join(tmpdir(), "lottie-out-of-bounds-"));

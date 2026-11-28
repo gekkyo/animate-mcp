@@ -480,27 +480,31 @@ test("Lottie VM bakes a MovieClip tween whose held lead plays as a Graphic", asy
     assert.deepEqual(stageLayerNames(run.result), ["Rectangle"], rows.join(";"));
 });
 
-test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
-    // Over 240 frames the clip is not a planned definition, so the span keeps its diagnosed bake.
-    const long = await runGroupExport({
-        symbols: [
-            { name: "Clip", itemType: "movie clip", contents: Array.from({ length: 241 }, () => ["shape" as const]) },
-        ],
-        parentFrameCount: 4,
-        tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+for (const length of [240, 241, 1000]) {
+    test(`Lottie VM drives a ${length}-frame MovieClip tween target with one Instance row`, async () => {
+        const run = await runGroupExport({
+            symbols: [
+                { name: "Clip", itemType: "movie clip", contents: Array.from({ length }, () => ["shape" as const]) },
+            ],
+            parentFrameCount: 4,
+            tweenSpan: { start: 1, end: 3, ease: 0, matrices: [0, 50, 100].map((x) => rotation(0, x, 0)) },
+        });
+        assert.equal(run.error, undefined);
+        const rows = String(run.result).split("\n");
+        assert.ok(
+            rows.some((row) => row.startsWith("I|0|Clip|")),
+            rows.join(";"),
+        );
+        assert.ok(
+            rows.some((row) => row.startsWith("G|1|3|")),
+            rows.join(";"),
+        );
+        assert.equal(bakedDiagnostics(run.result, "Clip").length, 0, rows.join(";"));
+        assert.deepEqual(stageLayerNames(run.result), ["Clip"], rows.join(";"));
     });
-    assert.equal(long.error, undefined);
-    const longRows = String(long.result).split("\n");
-    assert.ok(!longRows.some((row) => row.startsWith("I|") || row.startsWith("G|")), longRows.join(";"));
-    assert.deepEqual(
-        bakedDiagnostics(long.result, "Clip").map(({ frame, reason }) => [frame, reason]),
-        [
-            [1, "classic"],
-            [2, "classic"],
-        ],
-        longRows.join(";"),
-    );
+}
 
+test("Lottie VM bakes an ineligible MovieClip tween target", async () => {
     // A multi-frame target admits only auto/zero-turn (the recorded live slice), so the same auto
     // mode with a nonzero turn count keeps its diagnosed rotation-mode bake.
     const turns = await runGroupExport({

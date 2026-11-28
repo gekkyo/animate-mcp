@@ -34,7 +34,7 @@
         nestedDisabled: {}, symbolBoundsCache: {}, instancePlacements: {}, compactContent: {},
         usedSymbols: {}, usedOrder: [],
         // Rows and origin walks already written in the current scope attempt.
-        emittedInstances: {}, instanceOrigins: {},
+        emittedInstances: {}, instanceOrigins: {}, instanceProbes: {}, instanceRuns: {},
         enteredSymbolItems: {}, movieScriptPlans: {},
         // Hoisted nested MovieClips: plan, visible runs and the per-frame record cache.
         clipReach: {}, hoistPlan: {}, hoistRuns: [], hoistLayerRuns: {}, hoistRecordCache: {},
@@ -84,9 +84,6 @@
     }
     if (state.lastFrame < state.firstFrame) {
         throw new Error("startFrame must be less than or equal to endFrame.");
-    }
-    if (state.lastFrame - state.firstFrame + 1 > 240) {
-        throw new Error("Lottie export is limited to 240 frames per call.");
     }
     // Per-scope transform spans mutated by the shared group helpers (lottie/tween-group.jsfl).
     state.groupState = { groupSpans: [], groupStarts: state.groupStarts, groupSuppress: state.groupSuppress,
@@ -580,6 +577,8 @@
         state.compactContent = {};
         state.emittedInstances = {};
         state.instanceOrigins = {};
+        state.instanceProbes = {};
+        state.instanceRuns = {};
         state.scopeOpacityRows = {};
         state.scopeCurves = {};
         state.scopeCurveSlots = {};

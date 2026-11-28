@@ -20,18 +20,17 @@ function numericConstant(source: string, name: string): number {
     return Number(match[1]);
 }
 
-test("Lottie frame limit matches across the tool, protocol parser and JSFL guard", async () => {
+test("no Lottie frame-count limit remains in the tool, protocol parser or JSFL", async () => {
     const [protocol, tool] = await Promise.all([
         read("server/src/tools/lottie/protocol.ts"),
         read("server/src/tools/lottie/export-lottie.ts"),
     ]);
-    const limit = numericConstant(protocol, "MAX_FRAMES");
-    assert.equal(limit, 240);
-    assert.equal(numericConstant(tool, "MAX_FRAMES"), limit);
-    // The bundled JSFL concatenates @requires modules, so the guard holds wherever its file lives.
-    const jsflGuard = bundle("lottie/export-lottie").match(/firstFrame \+ 1 > ([0-9]+)/);
-    assert.ok(jsflGuard, "Missing the JSFL frame-limit guard");
-    assert.equal(Number(jsflGuard[1]), limit);
+    assert.doesNotMatch(protocol, /MAX_FRAMES/);
+    assert.doesNotMatch(tool, /MAX_FRAMES/);
+    // The bundled JSFL concatenates @requires modules, so this holds wherever the gates lived.
+    const jsfl = bundle("lottie/export-lottie");
+    assert.doesNotMatch(jsfl, /firstFrame \+ 1 > \d+/);
+    assert.doesNotMatch(jsfl, /frameCount <= \d+/);
 });
 
 test("group transform tolerances match across conversion, JSFL grouping and tween assertions", async () => {

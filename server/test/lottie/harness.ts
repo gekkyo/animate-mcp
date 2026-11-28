@@ -79,6 +79,8 @@ type TweenSpanFixture = {
  * @param options.parentFrameCount Optional parent timeline length for symbol progression cases.
  * @param options.symbolStartFrame Parent timeline frame where the symbol exposure begins.
  * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
+ * @param options.stageElementReads Counter incremented on every stage frame `elements` read.
+ * @param options.stageElementReads.count Number of reads so far.
  * @param options.shapePoints Optional contour vertices for geometric fixtures.
  * @param options.contourOpen Whether contour traversal ends rather than closing.
  * @param options.openPaths Optional open contour edge graphs.
@@ -216,6 +218,8 @@ export async function runExportLottieJsfl(options: {
     parentFrameCount?: number;
     symbolStartFrame?: number;
     sameLayerSymbolShape?: boolean;
+    /** Counts reads of every stage frame's `elements`, to bound per-frame JSFL work. */
+    stageElementReads?: { count: number };
     shapePoints?: [number, number][];
     contourOpen?: boolean;
     openPaths?: {
@@ -715,6 +719,20 @@ export async function runExportLottieJsfl(options: {
         ];
     } else {
         layers = [{ name: "Shapes", layerType: "normal", frames }];
+    }
+    if (options.stageElementReads) {
+        const counter = options.stageElementReads;
+        for (const layer of layers) {
+            layer.frames = layer.frames.map((frame) => {
+                const held = frame.elements;
+                return Object.defineProperty({ ...frame }, "elements", {
+                    get() {
+                        counter.count++;
+                        return held;
+                    },
+                });
+            });
+        }
     }
     const spans = options.tweenSpans ?? (options.tweenSpan ? [options.tweenSpan] : []);
     // Animate keeps the start matrix on every in-span frame until the span is converted to keyframes.

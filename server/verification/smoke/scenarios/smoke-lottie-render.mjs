@@ -10,6 +10,7 @@ import { registerPublish } from "../../../dist/tools/output/publish.js";
 import { FRAME_COUNT } from "../lib/lottie/render/fixtures.mjs";
 import { checkRenderPrerequisites, loggedCall, pingAnimate, runValue } from "../lib/lottie/render/harness.mjs";
 import { PLAYER_VERSION } from "../lib/lottie/render/player.mjs";
+import { runLongSection } from "../lib/lottie/render/sections-long.mjs";
 import { runMovieClipSection } from "../lib/lottie/render/sections-movieclip.mjs";
 import { runLaterRangeSection, runRenderSection, runStrokeSection } from "../lib/lottie/render/sections-render.mjs";
 import { runTweenSection } from "../lib/lottie/render/sections-tween.mjs";
@@ -45,6 +46,7 @@ await writeFile(callsPath, "");
  *   document: object | undefined,
  *   tweenDocuments: object[],
  *   movieClipDocuments: object[],
+ *   longDocuments: object[],
  *   browserMetadata: object | undefined,
  *   renderResult: object | undefined,
  *   runJsfl: Function | undefined,
@@ -65,6 +67,7 @@ const ctx = {
     document: undefined,
     tweenDocuments: [],
     movieClipDocuments: [],
+    longDocuments: [],
     browserMetadata: undefined,
     renderResult: undefined,
     runJsfl: undefined,
@@ -125,6 +128,7 @@ try {
     await runStrokeSection(ctx);
     await runTweenSection(ctx);
     await runMovieClipSection(ctx);
+    await runLongSection(ctx);
 } catch (error) {
     failure = error;
     if (Array.isArray(error?.frames)) {
@@ -132,7 +136,7 @@ try {
     }
     console.error(`Lottie render smoke failed: ${error?.stack ?? error}`);
 } finally {
-    for (const owned of [...ctx.tweenDocuments, ...ctx.movieClipDocuments, ctx.document]) {
+    for (const owned of [...ctx.tweenDocuments, ...ctx.movieClipDocuments, ...ctx.longDocuments, ctx.document]) {
         if (owned) {
             try {
                 await closeDocumentByPath(ctx.runJsfl ?? toolHandler(registerRunJsfl), owned.pathURI);
@@ -150,6 +154,7 @@ try {
         documentPathURI: ctx.document?.pathURI ?? null,
         tweenDocumentPathURIs: ctx.tweenDocuments.map(({ pathURI }) => pathURI),
         movieClipDocumentPathURIs: ctx.movieClipDocuments.map(({ pathURI }) => pathURI),
+        longDocumentPathURIs: ctx.longDocuments.map(({ pathURI }) => pathURI),
         player: ctx.browserMetadata
             ? { version: PLAYER_VERSION, sha256: ctx.browserMetadata.sha256, path: ctx.browserMetadata.playerPath }
             : null,

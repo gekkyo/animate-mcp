@@ -206,19 +206,28 @@ test("production export_lottie JSFL falls back to flattening a hoisted clip whos
     assert.ok(firstXs(result).length > 0, "the flattened clip still draws its contours");
 });
 
-test("production export_lottie JSFL falls back to flattening a clip whose ancestor is too long for a definition", async () => {
+/**
+ * Hoists a clip below an ancestor of one frame length.
+ * @param length Frame count under test.
+ * @returns Nothing; assertions throw.
+ */
+async function runLengthCase(length: number) {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 2,
         symbols: [
-            { name: "Outer", contents: Array.from({ length: 241 }, () => ["nested:Child"]) },
+            { name: "Outer", contents: Array.from({ length }, () => ["nested:Child"]) },
             { name: "Child", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] },
         ],
     });
     assert.equal(error, undefined);
-    assert.doesNotMatch(String(result), /^I\|[^|]*\|Child\|/m);
-    assert.match(String(result), /^D\|0\|Outer\|nested-movieclip\|/m);
-    assert.ok(firstXs(result).length > 0, "the flattened clip still draws its contours");
-});
+    assert.match(String(result), /^I\|[^|]*\|Child\|/m);
+    assert.doesNotMatch(String(result), /^D\|[^|]*\|Outer\|nested-movieclip\|/m);
+    assert.deepEqual(stageLayerNames(result), ["Child", "Outer"]);
+}
+
+for (const length of [240, 241, 1000]) {
+    test(`production export_lottie JSFL hoists a clip below a ${length}-frame ancestor`, () => runLengthCase(length));
+}
 
 test("production export_lottie JSFL keeps a hoisted clip's slot inside its ancestor layer", async () => {
     const child = { name: "Child", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] };
