@@ -540,7 +540,10 @@ function symbolBounds(state, item, ancestors, finalViewport) {
     var layers = symbolTimeline.layers, layerCount = layers.length, frameCount = symbolTimeline.frameCount;
     for (var layerIndex = 0; layerIndex < layerCount; layerIndex++) {
         var layer = layers[layerIndex];
-        if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+        var isMaskLayer = layer.layerType === "mask" || layer.layerType === "masked";
+        // The pivot fit ignores mask pairs, but the final viewport must cover what the export writes:
+        // a symbol holding only a mask pair has no other content to bound it.
+        if (isMaskLayer && !finalViewport) continue;
         for (var frameIndex = 0; frameIndex < frameCount; frameIndex++) {
             var frame = layer.frames[frameIndex];
             var sampledMatrix = motionMatrices[bakeKey(item.name, layerIndex, frameIndex)];

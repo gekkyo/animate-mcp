@@ -900,6 +900,33 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
             }
         }
     };
+    /**
+     * Shifts every vertex of one Lottie path by the viewport offset.
+     * @param path Path in the scope's coordinates.
+     */
+    const shiftMaskPath = (path: LottiePath) => {
+        for (const vertex of path.v) {
+            vertex[0] = addOffset(vertex[0], offsetX);
+            vertex[1] = addOffset(vertex[1], offsetY);
+        }
+    };
+    /**
+     * Shifts one shape layer's mask paths, which live in the same layer space as its content.
+     * @param layer Layer whose masks move with the offset.
+     */
+    const shiftLayerMasks = (layer: LottieLayer) => {
+        for (const mask of layer.masksProperties ?? []) {
+            if (mask.pt.a === 0) {
+                shiftMaskPath(mask.pt.k);
+                continue;
+            }
+            for (const key of mask.pt.k) {
+                for (const path of key.s) {
+                    shiftMaskPath(path);
+                }
+            }
+        }
+    };
     for (const layer of layers) {
         if (layer.ty === 4) {
             const shapes = layer.shapes ?? [];
@@ -918,6 +945,8 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
                         inner.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
                     }
                 }
+                // The offset moved the group transforms, so a mask path in the same space moves too.
+                shiftLayerMasks(layer);
                 continue;
             }
             // A layer position on a shape layer is not reliably applied by lottie-web, so a plain
@@ -928,9 +957,13 @@ function shiftScopeLayers(layers: LottieLayer[], offsetX: number, offsetY: numbe
             if (transform && transform.p.a === 0 && layer.ks.p.a === 0) {
                 const position = transform.p.k as number[];
                 transform.p.k = [addOffset(position[0], offsetX), addOffset(position[1], offsetY)];
+                // The offset moved the inner group, not the layer position, so the mask path needs it.
+                shiftLayerMasks(layer);
                 continue;
             }
         }
+        // A layer shifted by its position moves its mask and content together; do not shift the
+        // mask path again. Shape layers take one of the group branches above.
         shift(layer.ks.p);
     }
 }
@@ -958,7 +991,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 easeSpans: symbol.easeSpans,
                 groupSpans: symbol.groupSpans,
                 instances: symbol.instances,
-                masks: [],
+                masks: symbol.masks,
                 opacities: symbol.opacities,
                 opacityCurves: symbol.opacityCurves,
                 transformCurves: symbol.transformCurves,

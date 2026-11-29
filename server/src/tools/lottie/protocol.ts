@@ -1,4 +1,4 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); K: frame, shapeIndex, mask orientation (1 or -1), points (one closed contour attached as that shape layer's mask; one row per exported frame, and a straight contour may have any vertex count from 3 up because a Shape-tweened mask changes it per frame; identical rows are a static mask, differing rows are those per-frame contours); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha, or an instance slot's keyed opacity); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY, encoded item; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); K: frame, shapeIndex, mask orientation (1 or -1), points (one closed contour attached as that shape layer's mask in the stage or a symbol section; one row per exported frame, and a straight contour may have any vertex count from 3 up because a Shape-tweened mask changes it per frame; identical rows are a static mask, differing rows are those per-frame contours); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha, or an instance slot's keyed opacity); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY, encoded item; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/K/O/E/G/D rows use the stage grammar in symbol-local frames; its K contours are symbol-local and its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
 const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
@@ -66,7 +66,7 @@ export type ExportInstance = {
 };
 /** One flattened layer's alpha at one scope-local frame. */
 export type LayerOpacity = { frame: number; slot: number; alpha: number };
-/** One mask row: the mask contour at one exported frame, attached to that stage shape slot. */
+/** One mask row: the mask contour at one exported frame, attached to that scope's shape slot. */
 export type ExportMask = {
     frame: number;
     slot: number;
@@ -119,6 +119,7 @@ export type ExportSymbol = {
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
+    masks: ExportMask[];
     opacities: LayerOpacity[];
     opacityCurves: LayerOpacityCurve[];
     transformCurves: MotionTransformCurve[];
@@ -1015,6 +1016,7 @@ export function parseExtraction(
                 easeSpans: [],
                 groupSpans: [],
                 instances: [],
+                masks: [],
                 opacities: [],
                 opacityCurves: [],
                 transformCurves: [],
@@ -1055,8 +1057,18 @@ export function parseExtraction(
                     );
                 }
                 scope.frames[localFrame][slot] = shape;
+            } else if (rowType === "K") {
+                scope.masks.push(parseMaskRow(fields, localFrame, ` ${where} at frame ${localFrame + 1}`));
             } else if (rowType === "E") {
-                scope.easeSpans.push(parseEaseSpanRow(fields, localFrame, 0, scope.frames.length - 1, where));
+                scope.easeSpans.push(
+                    parseEaseSpanRow(
+                        fields,
+                        localFrame,
+                        0,
+                        scope.frames.length - 1,
+                        ` ${where} at frame ${localFrame + 1}`,
+                    ),
+                );
             } else if (rowType === "G") {
                 scope.groupSpans.push(
                     parseGroupSpanRow(

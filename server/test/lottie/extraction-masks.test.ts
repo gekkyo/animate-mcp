@@ -2353,3 +2353,39 @@ test("production export_lottie JSFL keeps a supported pair when another multi-co
     assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|0|a|1|0,0;30,0;30,30;0,30", "K|1|0|0|a|1|0,0;30,0;30,30;0,30"]);
     assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Mask2", "Masked4"]);
 });
+
+test("production export_lottie JSFL keeps a stage mask when the masked raw shape has a non-translation matrix", async () => {
+    // The stage reads a raw masked shape in stage coordinates and ignores its DOMShape matrix, so
+    // its S row cannot be dropped and the K row still has a slot. Only a symbol scope applies it.
+    const { result, error } = await runExportLottieJsfl({
+        stageMask: {
+            points: [maskPoints],
+            maskedFrames: [{ matrix: { a: 2, b: 0, c: 0, d: 2, tx: 0, ty: 0 } }],
+        },
+    });
+    assert.equal(error, undefined);
+    assert.equal(rowsByTag(result)("K").length, 2);
+    assert.deepEqual(maskDiagnosticLayers(result), []);
+    const converted = convert(String(result));
+    assert.deepEqual(converted.animation.layers[0].masksProperties?.[0].pt.k, {
+        c: true,
+        v: [
+            [0, 0],
+            [30, 0],
+            [30, 30],
+            [0, 30],
+        ],
+        i: [
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+        ],
+        o: [
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+        ],
+    });
+});

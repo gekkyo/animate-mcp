@@ -95,6 +95,42 @@ export type SymbolFixture = {
     innerGradientColorArray?: string[];
     /** Gradient stop positions for `gradientContent` (defaults to [0, 255]). */
     innerGradientPosArray?: number[];
+    /**
+     * Builds a two-layer mask pair inside the definition instead of the single content layer: an
+     * unstroked static raw-shape mask over one raw-shape masked layer, in symbol-local coordinates.
+     * Out-of-slice variants (stroked mask, tween, instance content, per-frame differing contours)
+     * exercise the omission.
+     */
+    innerMask?: {
+        /** Per-frame mask rectangle polygons; the last entry is held on later frames. */
+        points: [number, number][][];
+        /** Extra solid interior mask contours held on every frame. */
+        fills?: [number, number][][];
+        /** Interior no-fill hole contours held on every frame. */
+        holes?: [number, number][][];
+        /** Give the mask contour a solid stroke (outside the mask slice). */
+        stroke?: boolean;
+        /** Put the mask layer inside a layer folder. */
+        folder?: boolean;
+        /** Mask layer frames read as a Shape-tween span starting at frame 0 (outside the slice). */
+        shapeTween?: boolean;
+        /** Masked layer frames read as a tween (outside the slice). */
+        maskedTween?: "shape" | "motion";
+        /** Mask layer holds a single-frame Graphic instance of this item (outside the slice). */
+        maskInstance?: string;
+        /** The masked layer holds this item as an instance (outside the slice). */
+        maskedInstance?: string;
+        /** Mask element DOMShape matrix, applied to the mask contour in symbol-local coordinates. */
+        maskMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+        /** Per-frame mask element matrices (the last entry is held); a changing matrix is outside the static slice. */
+        maskMatrices?: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
+        /** Masked raw shape DOMShape matrix (outside the slice unless it is a pure translation). */
+        maskedMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+        /** Masked raw-rectangle vertices in symbol-local coordinates (defaults to the fixture rectangle). */
+        maskedRect?: [number, number][];
+        /** Add a second independent mask stack below the first with these per-frame polygons. */
+        secondPoints?: [number, number][][];
+    };
 };
 
 /** Position/rotation/scale-only Motion object XML; every other channel stays at its default. */
@@ -156,13 +192,17 @@ export type SymbolItem = ReturnType<typeof buildSymbolItem>;
  */
 export function bindNestedItems(items: Map<string, SymbolItem>) {
     for (const item of items.values()) {
-        for (const [frameIndex, frame] of item.timeline.layers[0].frames.entries()) {
-            for (const element of frame.elements) {
-                if ("nestedName" in element) {
-                    element.libraryItem = items.get(String(element.nestedName));
+        for (const layer of item.timeline.layers) {
+            for (const [frameIndex, frame] of layer.frames.entries()) {
+                for (const element of frame.elements as (Record<string, unknown> & { nestedName?: string })[]) {
+                    if (element.nestedName === undefined) {
+                        continue;
+                    }
+                    element.libraryItem = items.get(element.nestedName);
                     // Animate returns undefined for a MovieClip's firstFrame; this mock reports a changing
                     // inner frame (stricter) to prove sameInstance ignores it. A Graphic keeps its authored setting.
-                    const symbolType = String(element.symbolType || element.libraryItem?.itemType);
+                    const libraryItem = element.libraryItem as SymbolItem | undefined;
+                    const symbolType = String(element.symbolType || libraryItem?.itemType);
                     if (symbolType === "movie clip") {
                         element.firstFrame = frameIndex - Number(frame.startFrame || 0);
                     }
@@ -337,16 +377,199 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
             }
         });
     }
+    /**
+     * Builds one straight-edged raw shape element for a symbol mask fixture.
+     * @param vertices Polygon vertices.
+     * @param fillStyle Interior fill style (`solid` or `noFill`).
+     * @param stroked Whether every edge carries a solid stroke.
+     * @returns Raw shape element the extraction reads.
+     */
+    const maskRawShape = (vertices: [number, number][], fillStyle: string, stroked = false) => {
+        const edges = vertices.map((vertex, index) => ({
+            id: index + 1,
+            getVertex: () => ({ x: vertex[0], y: vertex[1] }),
+            getNext: () => edges[(index + 1) % edges.length],
+            getEdge: () => ({
+                id: index + 1,
+                isLine: 1,
+                stroke: stroked
+                    ? {
+                          style: "solid",
+                          color: "#000000",
+                          alpha: 255,
+                          thickness: 1,
+                          capType: "none",
+                          joinType: "miter",
+                          miterLimit: 3,
+                      }
+                    : null,
+                getControl: () => ({ x: vertex[0], y: vertex[1] }),
+            }),
+        }));
+        return {
+            elementType: "shape",
+            contours: [
+                { interior: false, fill: { style: "noFill" } },
+                {
+                    interior: true,
+                    orientation: fillStyle === "noFill" ? -1 : 1,
+                    fill: { style: fillStyle, color: "#123456" },
+                    getHalfEdge: () => edges[0],
+                },
+            ],
+        };
+    };
+    /**
+     * Builds one nested instance element for an out-of-slice symbol mask fixture.
+     * @param itemName Library item name, bound by bindNestedItems.
+     * @returns Symbol instance element.
+     */
+    const maskInstanceElement = (itemName: string) => ({
+        elementType: "instance",
+        instanceType: "symbol",
+        nestedName: itemName,
+        symbolType: "graphic",
+        firstFrame: 0,
+        loop: "loop",
+        matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+    });
+    let layers: {
+        name: string;
+        layerType: string;
+        parentLayer?: object;
+        frames: { startFrame?: number; duration?: number; tweenType?: string; elements: object[] }[];
+    }[] = [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }];
+    if (symbol.innerMask) {
+        const mask = symbol.innerMask;
+        const frameCount = Math.max(1, mask.points.length, mask.secondPoints?.length ?? 0);
+        /**
+         * Reads the per-frame polygon, holding the last entry on later frames.
+         * @param list Per-frame polygons.
+         * @param frameIndex Zero-based inner frame.
+         * @returns The frame's polygon.
+         */
+        const held = (list: [number, number][][], frameIndex: number) =>
+            list[Math.min(frameIndex, list.length - 1)] ?? [];
+        /**
+         * Builds one layer's static frames.
+         * @param count Frame count.
+         * @param make Builds the frame's elements.
+         * @param tweenType Tween type every frame reports.
+         * @returns Layer frames.
+         */
+        const staticFrames = (count: number, make: (frameIndex: number) => object[], tweenType = "none") =>
+            Array.from({ length: count }, (_, frameIndex) => ({
+                startFrame: frameIndex,
+                duration: 1,
+                tweenType,
+                elements: make(frameIndex),
+            }));
+        /**
+         * Applies an optional DOMShape matrix to one raw shape fixture.
+         * @param element Raw shape element.
+         * @param matrix Matrix to write, or undefined for none.
+         * @returns The element.
+         */
+        const withMatrix = (element: object, matrix: Matrix | undefined) => {
+            if (matrix) {
+                (element as Record<string, unknown>).matrix = matrix;
+            }
+            return element;
+        };
+        /**
+         * Reads one frame's mask element matrix, holding the last per-frame entry.
+         * @param frameIndex Zero-based inner frame.
+         * @returns The frame's matrix, or undefined for none.
+         */
+        const maskMatrixAt = (frameIndex: number) =>
+            mask.maskMatrices?.[Math.min(frameIndex, mask.maskMatrices.length - 1)] ?? mask.maskMatrix;
+        /**
+         * Builds one mask shape element: the per-frame primary contour plus every held fill and hole.
+         * @param frameIndex Zero-based inner frame.
+         * @returns Raw mask shape, or an instance element for the out-of-slice case.
+         */
+        const maskElement = (frameIndex: number) => {
+            if (mask.maskInstance) {
+                return maskInstanceElement(mask.maskInstance);
+            }
+            const contours: unknown[] = [{ interior: false, fill: { style: "noFill" } }];
+            contours.push(maskRawShape(held(mask.points, frameIndex), "solid", mask.stroke).contours[1]);
+            for (const fill of mask.fills ?? []) {
+                contours.push(maskRawShape(fill, "solid", mask.stroke).contours[1]);
+            }
+            for (const hole of mask.holes ?? []) {
+                contours.push(maskRawShape(hole, "noFill").contours[1]);
+            }
+            return withMatrix({ elementType: "shape", contours }, maskMatrixAt(frameIndex));
+        };
+        /**
+         * Builds the masked layer's element: one raw rectangle, or an instance in the out-of-slice case.
+         * @returns Masked content element.
+         */
+        const maskedElement = () =>
+            mask.maskedInstance
+                ? maskInstanceElement(mask.maskedInstance)
+                : withMatrix(maskRawShape(mask.maskedRect ?? points, "solid"), mask.maskedMatrix);
+        /**
+         * Builds one second-stack mask element from its per-frame polygon.
+         * @param frameIndex Zero-based inner frame.
+         * @returns Raw mask shape.
+         */
+        const secondMaskElement = (frameIndex: number) =>
+            withMatrix(maskRawShape(held(mask.secondPoints ?? [], frameIndex), "solid"), maskMatrixAt(frameIndex));
+
+        const maskFrames = mask.shapeTween
+            ? Array.from({ length: frameCount }, (_, frameIndex) => ({
+                  startFrame: 0,
+                  duration: frameCount - 1,
+                  tweenType: "shape",
+                  elements: [maskElement(frameIndex)],
+              }))
+            : staticFrames(frameCount, (frameIndex) => [maskElement(frameIndex)]);
+        const maskedFrames = staticFrames(frameCount, () => [maskedElement()], mask.maskedTween ?? "none");
+        const maskLayer = { name: "mask_shape", layerType: "mask", frames: maskFrames };
+        const maskedLayer = {
+            name: "masked_shape",
+            layerType: "masked",
+            frames: maskedFrames,
+            parentLayer: maskLayer,
+        };
+        layers = [];
+        if (mask.folder) {
+            layers.push({
+                name: "MaskFolder",
+                layerType: "folder",
+                frames: staticFrames(frameCount, () => []),
+            });
+        }
+        layers.push(maskLayer, maskedLayer);
+        if (mask.secondPoints) {
+            const secondMaskLayer = {
+                name: "mask_shape_2",
+                layerType: "mask",
+                frames: staticFrames(frameCount, (frameIndex) => [secondMaskElement(frameIndex)]),
+            };
+            layers.push(secondMaskLayer, {
+                name: "masked_shape_2",
+                layerType: "masked",
+                frames: maskedFrames,
+                parentLayer: secondMaskLayer,
+            });
+        }
+    }
+    const fixtureFrameCount = symbol.innerMask
+        ? Math.max(1, symbol.innerMask.points.length, symbol.innerMask.secondPoints?.length ?? 0)
+        : frames.length;
     const item = {
         name: symbol.name,
         itemType: symbol.itemType ?? "graphic",
         timeline: {
-            frameCount: symbol.frameCount === null ? undefined : (symbol.frameCount ?? frames.length),
+            frameCount: symbol.frameCount === null ? undefined : (symbol.frameCount ?? fixtureFrameCount),
             currentLayer: 0,
             // Animate reports the Library item for a timeline opened with editItem; the
             // exporter's edit-context check distinguishes it from a scene timeline.
             libraryItem: { name: symbol.name, itemType: symbol.itemType ?? "graphic" },
-            layers: [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }],
+            layers,
             /** Inner-timeline selection used by the Motion XML probe. */
             selectedFrames: null as number[] | null,
             /** Records an inner-timeline frame selection; Animate marks the document modified. */

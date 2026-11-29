@@ -1,4 +1,20 @@
 /**
+ * Tells whether a shape matrix is a pure translation (the only DOMShape matrix the live
+ * auto-created Graphic evidence covers).
+ * @param matrix Animate DOMShape matrix.
+ * @returns True for a finite translation with an identity linear part.
+ */
+function isTranslationMatrix(matrix) {
+    if (!matrix) return true;
+    var names = ["a", "b", "c", "d", "tx", "ty"];
+    for (var index = 0; index < names.length; index++) {
+        if (!isFinite(matrix[names[index]])) return false;
+    }
+    return Math.abs(matrix.a - 1) <= 1e-6 && Math.abs(matrix.b) <= 1e-6 &&
+        Math.abs(matrix.c) <= 1e-6 && Math.abs(matrix.d - 1) <= 1e-6;
+}
+
+/**
  * Reads normalized stroke metadata from one edge.
  * @param edgeInfo Animate edge.
  * @returns Stroke metadata, or null when the edge has no stroke.

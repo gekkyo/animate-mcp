@@ -443,6 +443,7 @@ test("protocol rejects malformed symbol definitions, instances and scoped rows",
     // Symbol rows use symbol-local frames and the symbol's own timeline length.
     assert.throws(() => run([symbol, "S|4|0|OuterLayer|255|1|0,0;20,0;20,10;0,10"]), /outside the timeline/);
     assert.throws(() => run([symbol, "E|0|4|0|0"]), /invalid Lottie ease span/);
+    assert.throws(() => run([symbol, "E|0||0|0"]), /invalid Lottie ease span in Lottie symbol outer at frame 1/);
     assert.throws(() => run([symbol, "G|0|4|0|0|0|0|0|0|0|1|1|9|0|0|1|1|OuterLayer"]), /invalid Lottie group span/);
     assert.throws(() => run([symbol, "D|0|OuterLayer|tween-baked|"]), /invalid diagnostic/);
 });

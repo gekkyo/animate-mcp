@@ -1,21 +1,5 @@
 // @requires lottie/contours, lottie/tween-group, lottie/symbol, lottie/scope, lottie/diagnostics, lottie/rows, lottie/hoist, lottie/mask
 /**
- * Tells whether a shape matrix is a pure translation (the only DOMShape matrix the live
- * auto-created Graphic evidence covers).
- * @param matrix Animate DOMShape matrix.
- * @returns True for a finite translation with an identity linear part.
- */
-function isTranslationMatrix(matrix) {
-    if (!matrix) return true;
-    var names = ["a", "b", "c", "d", "tx", "ty"];
-    for (var index = 0; index < names.length; index++) {
-        if (!isFinite(matrix[names[index]])) return false;
-    }
-    return Math.abs(matrix.a - 1) <= 1e-6 && Math.abs(matrix.b) <= 1e-6 &&
-        Math.abs(matrix.c) <= 1e-6 && Math.abs(matrix.d - 1) <= 1e-6;
-}
-
-/**
  * Extracts supported rectangles from one symbol instance.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param instance Animate symbol instance.
@@ -235,8 +219,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var retries = 0;
     var extracted = false;
     var previousTimeline = null;
-    // The supported mask pair (stage only) is resolved once per scope; every retry reads
-    // the same layers, and an unsupported pair keeps the existing omission and `mask` diagnostic.
+    // The supported mask pair is resolved once per scope; every retry reads the same layers, and an
+    // unsupported pair keeps the existing omission and `mask` diagnostic.
     var maskPlans = readMaskPlans(state, scopeTimeline, from, to, isStage);
     // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
     var motionOmittedBaseline = state.motionOmittedCount;

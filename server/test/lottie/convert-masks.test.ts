@@ -238,17 +238,75 @@ test("protocol refuses malformed K rows", () => {
     );
 });
 
-test("protocol refuses a K row inside a symbol section", () => {
+test("protocol accepts K rows in a symbol section and attaches them to the comp layer", () => {
+    const result = convert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
+            "A|sym|Sym|1|0|0",
+            "S|0|0|Layer|16711680|1|0,0;40,0;40,40;0,40",
+            "K|0|0|0|a|1|0,0;20,0;20,20;0,20",
+        ].join("\n"),
+    );
+    assert.equal(result.animation.assets.length, 1);
+    const layer = result.animation.assets[0].layers[0];
+    assert.equal(layer.hasMask, true);
+    assert.equal(layer.masksProperties?.length, 1);
+    const path = layer.masksProperties?.[0].pt;
+    assert.ok(path?.a === 0);
+    assert.deepEqual(path.k.v, [
+        [0, 0],
+        [20, 0],
+        [20, 20],
+        [0, 20],
+    ]);
+});
+
+test("protocol refuses malformed K rows inside a symbol section", () => {
+    /**
+     * Builds one symbol section holding the supplied K row.
+     * @param maskRow K row to place in the section.
+     * @returns Extraction payload.
+     */
+    const section = (maskRow: string) =>
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
+            "A|sym|Sym|1|0|0",
+            "S|0|0|Layer|16711680|1|0,0;40,0;40,40;0,40",
+            maskRow,
+        ].join("\n");
     assert.throws(
-        () =>
-            convert(
-                [
-                    "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
-                    "A|sym|Sym|1|0|0",
-                    "K|0|0|0|a|1|0,0;20,0;20,20;0,20",
-                ].join("\n"),
-            ),
-        /unknown Lottie symbol record K/,
+        () => convert(section("K|0|0||a|1|0,0;20,0;20,20;0,20")),
+        /invalid Lottie mask in Lottie symbol sym at frame 1/,
+    );
+    assert.throws(() => convert(section("K|0|0|0|c|1|0,0;20,0;20,20;0,20")), /invalid Lottie mask/);
+    // A symbol K row uses symbol-local frames, so a row past the definition is refused.
+    assert.throws(() => convert(section("K|1|0|0|a|1|0,0;20,0;20,20;0,20")), /outside the timeline/);
+});
+
+test("convert refuses duplicate and misordered K rows inside a symbol section", () => {
+    /**
+     * Builds one symbol section holding the supplied K rows.
+     * @param maskRows K rows to place in the section.
+     * @returns Extraction payload.
+     */
+    const section = (maskRows: string[]) =>
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
+            "A|sym|Sym|1|0|0",
+            "S|0|0|Layer|16711680|1|0,0;40,0;40,40;0,40",
+            ...maskRows,
+        ].join("\n");
+    const add = "K|0|0|0|a|1|0,0;20,0;20,20;0,20";
+    assert.throws(() => convert(section([add, add])), /duplicate Lottie mask entries/);
+    // A subtractive entry may not precede the additive one it cuts.
+    assert.throws(
+        () => convert(section(["K|0|0|0|s|1|0,0;20,0;20,20;0,20"])),
+        /subtractive Lottie mask entry without an additive entry/,
+    );
+    // Entry indexes must name a contiguous add-then-subtract list.
+    assert.throws(
+        () => convert(section(["K|0|0|0|a|1|0,0;20,0;20,20;0,20", "K|0|0|2|a|1|30,0;50,0;50,20;30,20"])),
+        /non-contiguous Lottie mask entry/,
     );
 });
 
@@ -389,4 +447,36 @@ test("convert refuses a subtractive mask entry without an additive entry", () =>
             ),
         /subtractive Lottie mask entry without an additive entry in slot 0/,
     );
+});
+
+test("convert shifts every animated symbol mask key by the comp viewport offset", () => {
+    const result = convert(
+        [
+            "META|/tmp/movie.fla|movie.fla|24|550|400|2|0|1",
+            "A|sym|Sym|2|5|5",
+            "S|0|0|Layer|16711680|1|0,0;40,0;40,40;0,40",
+            "K|0|0|0|a|1|0,0;20,0;20,20;0,20",
+            "S|1|0|Layer|16711680|1|0,0;40,0;40,40;0,40",
+            "K|1|0|0|a|1|10,10;30,10;30,30;10,30",
+        ].join("\n"),
+    );
+    const mask = result.animation.assets[0].layers[0].masksProperties?.[0];
+    assert.ok(mask);
+    assert.equal(mask.pt.a, 1, "differing per-frame contours stay animated");
+    const keys = mask.pt.k as { s: { v: [number, number][] }[] }[];
+    assert.equal(keys.length, 3, "one key per frame plus the terminal key");
+    // Every key moved by the A row's 5,5 viewport offset, including the terminal key.
+    assert.deepEqual(keys[0].s[0].v, [
+        [5, 5],
+        [25, 5],
+        [25, 25],
+        [5, 25],
+    ]);
+    assert.deepEqual(keys[1].s[0].v, [
+        [15, 15],
+        [35, 15],
+        [35, 35],
+        [15, 35],
+    ]);
+    assert.deepEqual(keys[2].s[0].v, keys[1].s[0].v);
 });

@@ -21,6 +21,8 @@ import {
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
+    assertSymbolInternalMaskJson,
+    assertSymbolInternalMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
     buildMovingMaskFixtureCode,
@@ -28,6 +30,7 @@ import {
     buildMultipleMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
+    buildSymbolInternalMaskFixtureCode,
     instanceMaskFixturePoses,
     MASK_INSTANCE_FRAMES,
     MASK_INSTANCE_SYMBOL_RECT,
@@ -46,6 +49,9 @@ import {
     MASK_MULTIPLE_FRAMES,
     MASK_MULTIPLE_STACK,
     MASK_RECT,
+    MASK_SYMBOL_HOLE_RECT,
+    MASK_SYMBOL_MASKED_RECT,
+    MASK_SYMBOL_RING_RECT,
     MASK_TWEEN_END_POINTS,
     MASK_TWEEN_FRAMES,
     MASK_TWEEN_MASKED_RECT,
@@ -1135,4 +1141,125 @@ test("multi-contour mask JSON assertion keeps adds before the subtract", () => {
         ],
     };
     assert.throws(() => assertMultiContourMaskJson(swapped, multiContourReadback()), /before the subtractive hole/);
+});
+
+test("symbol-internal mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildSymbolInternalMaskFixtureCode("file:///tmp/lottie-mask-symbol-internal-smoke.fla");
+    // The generated row reader must use character codes, not escapes the host template literal eats.
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /library\.addNewItem\("graphic", SYMBOL\)/, "the fixture creates the Graphic symbol");
+    assert.match(code, /library\.editItem\(SYMBOL\)/, "the fixture authors inside the definition timeline");
+    assert.match(code, /addNewLayer\("mask_shape", "mask", true\)/, "the definition holds a mask layer");
+    assert.match(code, /path\.makeShape\(false, true\)/, "the mask is one drawingLayer path (ring plus hole)");
+    assert.equal(code.match(/addItemToDocument\(\{ x: 0, y: 0 \}, SYMBOL\)/g)?.length, 2, "the symbol is placed twice");
+    const directory = await mkdtemp(join(tmpdir(), "mask-symbol-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live symbol-internal mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function symbolInternalMaskReadback() {
+    return [
+        "symbol-item\tsym_mask\tgraphic\t1",
+        "symbol-layer\t0\tmask_shape\tmask\t\t1\t1",
+        "symbol-layer\t1\tmasked_shape\tmasked\tmask_shape\t1\t1",
+        "symbol-contour\t0\tsolid\t80\t70\t220\t210\t4",
+        "symbol-contour\t1\tnoFill\t110\t100\t190\t180\t4",
+        `symbol-masked\t${MASK_SYMBOL_MASKED_RECT.left}\t${MASK_SYMBOL_MASKED_RECT.top}\t${MASK_SYMBOL_MASKED_RECT.right}\t${MASK_SYMBOL_MASKED_RECT.bottom}`,
+        "stage-instance\tinstA\tsym_mask\t1,0,0,1,0,0\t1\t80,70,220,210",
+        "stage-instance\tinstB\tsym_mask\t1,0,0,1,300,0\t1\t80,70,220,210",
+        "document\t#FFFFFF\t550\t400\thtmlcanvas",
+    ].join("\n");
+}
+
+test("symbol-internal mask readback requires the definition pair and shared local contour", () => {
+    assert.doesNotThrow(() => assertSymbolInternalMaskReadback(symbolInternalMaskReadback()));
+    // The masked layer must report the symbol's mask layer as its parent.
+    assert.throws(
+        () =>
+            assertSymbolInternalMaskReadback(
+                symbolInternalMaskReadback().replace(
+                    "symbol-layer\t1\tmasked_shape\tmasked\tmask_shape",
+                    "symbol-layer\t1\tmasked_shape\tmasked\tother",
+                ),
+            ),
+        /parent/,
+    );
+    // Both placements must read the same definition contour.
+    assert.throws(
+        () =>
+            assertSymbolInternalMaskReadback(
+                symbolInternalMaskReadback().replace(
+                    "stage-instance\tinstB\tsym_mask\t1,0,0,1,300,0\t1\t80,70,220,210",
+                    "stage-instance\tinstB\tsym_mask\t1,0,0,1,300,0\t1\t0,0,10,10",
+                ),
+            ),
+        /shared|local mask contour/,
+    );
+});
+
+test("symbol-internal mask JSON assertion keeps the ring additive and the hole subtractive", () => {
+    /** Builds one Lottie path from rectangle corners.
+     * @param {object} rect Rectangle.
+     * @returns {{ c: boolean, v: number[][] }} Lottie path.
+     */
+    const quad = (rect) => ({
+        c: true,
+        v: [
+            [rect.left, rect.top],
+            [rect.right, rect.top],
+            [rect.right, rect.bottom],
+            [rect.left, rect.bottom],
+        ],
+    });
+    /** Builds one exported static mask property.
+     * @param {object} rect Mask bounds.
+     * @param {string} mode Mask mode.
+     * @returns {object} Lottie masksProperties entry.
+     */
+    const property = (rect, mode) => ({ mode, pt: { a: 0, k: quad(rect) } });
+    const animation = {
+        layers: [{ refId: "comp_sym_mask" }, { refId: "comp_sym_mask" }],
+        assets: [
+            {
+                id: "comp_sym_mask",
+                layers: [
+                    {
+                        hasMask: true,
+                        masksProperties: [property(MASK_SYMBOL_RING_RECT, "a"), property(MASK_SYMBOL_HOLE_RECT, "s")],
+                    },
+                ],
+            },
+        ],
+    };
+    assert.doesNotThrow(() => assertSymbolInternalMaskJson(animation));
+    const swapped = {
+        layers: animation.layers,
+        assets: [
+            {
+                id: "comp_sym_mask",
+                layers: [
+                    {
+                        hasMask: true,
+                        masksProperties: [property(MASK_SYMBOL_HOLE_RECT, "s"), property(MASK_SYMBOL_RING_RECT, "a")],
+                    },
+                ],
+            },
+        ],
+    };
+    assert.throws(() => assertSymbolInternalMaskJson(swapped), /ring is additive and the hole subtractive/);
+    // A definition shared by two placements must stay one comp referenced twice.
+    assert.throws(
+        () => assertSymbolInternalMaskJson({ ...animation, layers: [{ refId: "comp_other" }, animation.layers[1]] }),
+        /shared comp/,
+    );
 });
