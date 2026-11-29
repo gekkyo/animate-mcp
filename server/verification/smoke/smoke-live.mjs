@@ -8,6 +8,7 @@ const REPOSITORY = fileURLToPath(new URL("../../../", import.meta.url));
 const STEPS = [
     "npm run lint",
     "npx tsx --test server/test/lottie/*.test.ts",
+    "node --test server/verification/test/lottie-render.test.mjs",
     "npm run smoke:replay",
     "npm run build",
     "node server/verification/smoke/scenarios/smoke-lottie-render.mjs",
