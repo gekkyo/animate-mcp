@@ -9,10 +9,16 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 - Span/run edges: rule 33 (`Span and run edges`) — span lengths 1, 2 and 3, plus a requested range start or end on the span edge.
 - A tween feature also gets a mixed case: a Classic/Shape span plus a separate non-tween keyframe in the same layer and range.
 
+## Wire formats
+
+- A wire row (e.g. the `K|` mask row) with an ordering, separator or emptiness invariant is checked in both `protocol.ts` and `convert.ts`, with one test per rejected branch (empty field, non-integer, negative, unknown mode, wrong order).
+- Per-frame or per-row duplicate checks use a `Set`, not `rows.some`; run `simplify` over the lane's diff before review so duplicated loops and aliases are gone first.
+
 ## Smoke fixtures
 
 - Probe constants are `{ x, y }` objects, never pairs; read them as `probe.x` / `probe.y`.
 - `addNewLayer` shifts earlier indices: re-find every layer by name with `findLayer` after inserting, and never reuse an index read before the insert.
 - Frame 0 must draw the foreground; a fixture whose first keyframe starts later leaves the first captured frame empty.
 - Every frame the assertions read has a probe covering it — a probe on the last frame only proves the last frame.
+- Holes and multi-contour shapes are authored as one `fl.drawingLayer` path (`makeShape(false, true)`): primitive rectangles plus merge leave separate elements and `punch` is unavailable (`docs/animate-quirks.md`).
 - Readback assertions run before the live run: drawn state, layer order, quads, matrix and pose values come from Animate, not from the authored rectangle.
