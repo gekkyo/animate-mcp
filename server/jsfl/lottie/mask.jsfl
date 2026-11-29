@@ -234,78 +234,106 @@ function maskInstanceRectangle(state, instance) {
 }
 
 /**
- * Builds one supported mask plan for a mask layer and the single masked layer below it.
+ * Builds one supported mask contour plan for a mask layer.
+ * A layer folder above the mask only groups it; any other parent makes the mask a mask-on-mask (or
+ * nested) layer that stays outside the slice, so its masked layers are omitted instead of being
+ * exported against another mask.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param layers Timeline layers.
  * @param layerIndex Mask layer index.
  * @param from First exported frame.
  * @param to Last exported frame.
- * @returns Plan with one contour per exported frame, the masked layer index and, for a moving
- *     Graphic-instance content, one transformed rectangle per exported frame, or null when unsupported.
+ * @returns Plan with one contour per exported frame, or null when the mask is unsupported.
  */
-function maskPlanFor(state, layers, layerIndex, from, to) {
-    var maskedLayerIndex = layerIndex + 1, maskedLayer = layers[maskedLayerIndex];
-    if (!maskedLayer || maskedLayer.layerType !== "masked") return null;
-    // Several masked layers share one mask in Animate, but one K row names one sibling slot; keep
-    // the one-masked-layer slice until the row carries a group id.
-    var afterMasked = layers[maskedLayerIndex + 1];
-    if (afterMasked && afterMasked.layerType === "masked") return null;
-    // Real Animate reports the mask layer as the masked layer's parent (stage probe run
-    // 2026-11-29T01-59-45-709Z-99868). A masked layer parented elsewhere is not this mask's target.
-    var maskedParent = null;
+function maskContoursFor(state, layers, layerIndex, from, to) {
+    var layer = layers[layerIndex], parent = null;
     try {
-        maskedParent = maskedLayer.parentLayer || null;
+        parent = layer.parentLayer || null;
     } catch (parentError) {
-        // An unreadable relationship cannot be confirmed; keep the pair omitted.
+        // An unreadable relationship cannot prove this mask is the top of its stack.
         return null;
     }
-    // The mask relationship must be readable and point at this mask layer: an unconfirmed parent
-    // could otherwise associate another masked layer's content with this contour.
-    if (!maskedParent || maskedParent !== layers[layerIndex]) return null;
+    // A folder parent groups the layer without masking it; every other parent is a mask-on-mask.
+    if (parent && parent.layerType !== "folder") return null;
     // A converted span is read one keyframe at a time, so its frames may change contour per frame;
     // every other frame keeps the static same-contour rule. A Shape span may also carry any straight
-    // vertex count, while a Classic span moves one Graphic instance's contour. The masked layer's
-    // Classic span is read the same way, and its per-frame rectangle replaces the static shape row.
+    // vertex count, while a Classic span moves one Graphic instance's contour.
     var spans = state.maskShapeSpans["$" + layerIndex] || null;
     var classicSpans = state.maskClassicSpans["$" + layerIndex] || null;
-    var maskedSpans = state.maskClassicSpans["$" + maskedLayerIndex] || null;
-    var contours = {}, contents = null, first = null, firstMaskedPoints = null, firstMaskedMatrix = null;
-    var firstInstanceName = null, instanceMask = null, contentInstance = undefined;
-    var contentName = null, contentPose = null, contentTweened = false;
+    var contours = {}, first = null, firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
-        var maskFrame = layers[layerIndex].frames[frameIndex];
-        var maskedFrame = maskedLayer.frames[frameIndex];
+        var maskFrame = layer.frames[frameIndex];
         var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null);
-        var maskedEntry = maskContentElement(maskedFrame, frameIndex, null, maskedSpans, true, maskedLayer.frames);
-        if (!maskEntry || !maskedEntry) return null;
-        // The pair keeps one mask kind and one symbol definition over the whole range.
+        if (!maskEntry) return null;
+        // The mask keeps one kind and one symbol definition over the whole range.
         if (instanceMask === null) instanceMask = maskEntry.instance;
         else if (instanceMask !== maskEntry.instance) return null;
         var instanceName = maskEntry.instance && maskEntry.element.libraryItem
             ? String(maskEntry.element.libraryItem.name) : "";
         if (firstInstanceName === null) firstInstanceName = instanceName;
         else if (firstInstanceName !== instanceName) return null;
-        // The masked content keeps one kind and, for an instance, one symbol over the range: the
-        // static raw shape or the moving instance, never both.
-        if (contentInstance === undefined) contentInstance = maskedEntry.instance;
-        else if (contentInstance !== maskedEntry.instance) return null;
-        if (maskedEntry.instance) {
-            var maskedInstanceName = maskedEntry.element.libraryItem
-                ? String(maskedEntry.element.libraryItem.name) : "";
-            if (contentName === null) contentName = maskedInstanceName;
-            else if (contentName !== maskedInstanceName) return null;
-        }
         // The converted terminal keyframe reads tweenType "none", and a frame after the span holds
         // it; both name a frame inside a recorded span as their keyframe start. A range that starts
         // after the span reads it from the authored frames instead, since no copy recorded a span.
         var keyframeIndex = Number(maskFrame.startFrame);
         var span = maskSpanAt(spans, keyframeIndex) || maskSpanAt(classicSpans, keyframeIndex);
-        if (!span && maskSpanEndsAt(layers[layerIndex].frames, keyframeIndex, "shape")) span = true;
+        if (!span && maskSpanEndsAt(layer.frames, keyframeIndex, "shape")) span = true;
         var rectangle = maskEntry.instance ? maskInstanceRectangle(state, maskEntry.element)
             : maskRectangle(maskEntry.element, true, !!span);
         if (!rectangle) return null;
+        if (!first) first = rectangle;
+        else if (!span && !sameMaskPoints(first.points, rectangle.points)) {
+            // A moved or keyframed mask outside a span stays omitted; only a span is animated.
+            return null;
+        }
+        contours[frameIndex] = { orientation: String(rectangle.orientation), points: rectangle.points };
+    }
+    return { maskLayer: layerIndex, contours: contours };
+}
+
+/**
+ * Builds one masked layer's content plan under a supported mask plan.
+ * The masked layer must report that mask layer as its parent. Its content stays one static raw shape
+ * or one single-frame Graphic instance: a converted Classic span's frames carry their own contour as
+ * the layer's shape rows, and every other instance frame is a hold that repeats the previous pose.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param layers Timeline layers.
+ * @param maskLayerIndex Mask layer index.
+ * @param maskedLayerIndex Masked layer index directly below that mask layer.
+ * @param contours Mask contours of the shared mask plan (reused, not copied).
+ * @param from First exported frame.
+ * @param to Last exported frame.
+ * @returns Pair plan with the shared contours and, for a moving Graphic instance, one rectangle per
+ *     exported frame, or null when the masked layer is unsupported.
+ */
+function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, contours, from, to) {
+    var maskedLayer = layers[maskedLayerIndex];
+    // Real Animate reports the mask layer as every masked layer's parent (stage probe run
+    // 2026-11-29T01-59-45-709Z-99868). A masked layer parented elsewhere is not this mask's target.
+    var maskedParent = null;
+    try {
+        maskedParent = maskedLayer.parentLayer || null;
+    } catch (parentError) {
+        // An unreadable relationship cannot be confirmed; keep this pair omitted.
+        return null;
+    }
+    if (!maskedParent || maskedParent !== layers[maskLayerIndex]) return null;
+    var maskedSpans = state.maskClassicSpans["$" + maskedLayerIndex] || null;
+    var contents = null, firstMasked = false, firstMaskedPoints = null, firstMaskedMatrix = null;
+    var contentInstance = undefined, contentName = null, contentPose = null, contentTweened = false;
+    for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+        var maskedFrame = maskedLayer.frames[frameIndex];
+        var maskedEntry = maskContentElement(maskedFrame, frameIndex, null, maskedSpans, true, maskedLayer.frames);
+        if (!maskedEntry) return null;
+        // The content keeps one kind and, for an instance, one symbol over the range.
+        if (contentInstance === undefined) contentInstance = maskedEntry.instance;
+        else if (contentInstance !== maskedEntry.instance) return null;
         var maskedRectangle = null, maskedMatrix = null;
         if (maskedEntry.instance) {
+            var maskedInstanceName = maskedEntry.element.libraryItem
+                ? String(maskedEntry.element.libraryItem.name) : "";
+            if (contentName === null) contentName = maskedInstanceName;
+            else if (contentName !== maskedInstanceName) return null;
             // The converted span owns its frames' poses. Every other instance frame is a static hold:
             // it must repeat the previous pose, except the terminal keyframe a converted span ends on.
             var contentRectangle = maskInstanceRectangle(state, maskedEntry.element);
@@ -328,58 +356,82 @@ function maskPlanFor(state, layers, layerIndex, from, to) {
             maskedRectangle = maskRectangle(maskedEntry.element, false);
             maskedMatrix = maskMatrixValues(maskedEntry.element);
             if (!maskedRectangle) return null;
-        }
-        if (!first) {
-            first = rectangle;
-            firstMaskedPoints = maskedRectangle ? maskedRectangle.points : null;
-            firstMaskedMatrix = maskedMatrix;
-        } else {
             // The K row carries only the mask contour, while extraction shifts the masked content
             // by its matrix. A masked shape that changes on an ordinary keyframe or moves would
-            // leave one contour over content Animate showed elsewhere, so omit the pair; a moving
-            // instance content carries its own row instead.
-            if (!maskedEntry.instance &&
+            // leave one contour over content Animate showed elsewhere, so omit this pair.
+            if (firstMasked &&
                 (!sameMaskPoints(firstMaskedPoints, maskedRectangle.points) ||
                     !sameMaskMatrix(firstMaskedMatrix, maskedMatrix))) {
                 return null;
             }
-            if (!span && !sameMaskPoints(first.points, rectangle.points)) {
-                // A moved or keyframed mask outside a span stays omitted; only a span is animated.
-                return null;
+            if (!firstMasked) {
+                firstMasked = true;
+                firstMaskedPoints = maskedRectangle.points;
+                firstMaskedMatrix = maskedMatrix;
             }
         }
-        contours[frameIndex] = { orientation: String(rectangle.orientation), points: rectangle.points };
     }
-    return { maskLayer: layerIndex, maskedLayer: maskedLayerIndex, contours: contours, contents: contents };
+    return { maskLayer: maskLayerIndex, maskedLayer: maskedLayerIndex, contours: contours, contents: contents };
 }
 
 /**
- * Reads the supported mask plans of one scope.
- * Symbol timelines keep their existing omission, and a scope with several mask layers keeps it too:
- * one K row names a sibling slot without a mask identity, so two contours could otherwise collide.
+ * Reads the supported mask pairs of one scope.
+ * Symbol timelines keep their existing omission. Each mask layer may cover every masked layer
+ * directly beneath it, and a scope may hold several independent mask stacks; every pair is planned
+ * on its own, so an unsupported pair keeps its `mask` diagnostic without dropping the others.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param timeline Scope timeline.
  * @param from First exported frame.
  * @param to Last exported frame.
  * @param isStage Whether the scope is the stage.
- * @returns Plans indexed by mask layer index and masked layer index (both point at the same plan).
+ * @returns Plans indexed by mask layer index (one per supported mask layer) and by masked layer
+ *     index (one pair plan per supported pair).
  */
 function readMaskPlans(state, timeline, from, to, isStage) {
-    var plans = [], maskCount = 0, layers = timeline.layers || [];
+    var plans = [], layers = timeline.layers || [];
     if (!isStage) return plans;
-    for (var countIndex = 0; countIndex < layers.length; countIndex++) {
-        if (layers[countIndex].layerType === "mask") maskCount++;
-    }
-    if (maskCount !== 1) return plans;
     for (var layerIndex = 0; layerIndex < layers.length; layerIndex++) {
         if (layers[layerIndex].layerType !== "mask") continue;
-        var plan = maskPlanFor(state, layers, layerIndex, from, to);
-        if (plan) {
-            plans[layerIndex] = plan;
-            plans[plan.maskedLayer] = plan;
+        var maskPlan = maskContoursFor(state, layers, layerIndex, from, to);
+        if (!maskPlan) continue;
+        var maskedLayers = [];
+        for (var maskedIndex = layerIndex + 1;
+            maskedIndex < layers.length && layers[maskedIndex].layerType === "masked";
+            maskedIndex++) {
+            var plan = maskContentPlanFor(state, layers, layerIndex, maskedIndex, maskPlan.contours, from, to);
+            if (!plan) continue;
+            plans[maskedIndex] = plan;
+            maskedLayers.push(maskedIndex);
+        }
+        if (maskedLayers.length) {
+            // Read by dropMaskPair only, to keep the mask plan while another pair remains.
+            maskPlan.maskedLayers = maskedLayers;
+            plans[layerIndex] = maskPlan;
         }
     }
     return plans;
+}
+
+/**
+ * Drops one pair from the mask plans after its sibling slot moved, keeping every other pair.
+ * The mask layer itself stays supported while another masked layer is planned under it.
+ * @param plans Mask plans returned by readMaskPlans.
+ * @param maskedLayerIndex Masked layer whose pair is dropped.
+ */
+function dropMaskPair(plans, maskedLayerIndex) {
+    var plan = plans[maskedLayerIndex];
+    if (!plan) return;
+    delete plans[maskedLayerIndex];
+    var maskPlan = plans[plan.maskLayer];
+    if (!maskPlan || !maskPlan.maskedLayers) return;
+    var remaining = [];
+    for (var pairIndex = 0; pairIndex < maskPlan.maskedLayers.length; pairIndex++) {
+        if (maskPlan.maskedLayers[pairIndex] !== maskedLayerIndex) {
+            remaining.push(maskPlan.maskedLayers[pairIndex]);
+        }
+    }
+    maskPlan.maskedLayers = remaining;
+    if (!remaining.length) delete plans[plan.maskLayer];
 }
 
 /**

@@ -73,6 +73,16 @@ function maskDiagnosticLayers(payload: unknown) {
 }
 
 /**
+ * Reads the static path points of one exported mask.
+ * @param mask Exported mask property, or undefined.
+ * @returns The mask's path points.
+ */
+function maskPathPoints(mask: { pt: { k: unknown } } | undefined): [number, number][] {
+    assert.ok(mask, "the layer carries a mask");
+    return (mask.pt.k as { v: [number, number][] }).v;
+}
+
+/**
  * Asserts a rejected mask pair leaves no mask/symbol row and reports both layers as `mask`.
  * @param payload Raw JSFL extraction.
  * @param names Decoded layer names that must carry a `mask` diagnostic.
@@ -361,12 +371,58 @@ test("production export_lottie JSFL omits a stroked mask and its content", async
     assertOmittedMaskPair(result, ["Mask", "Masked"]);
 });
 
-test("production export_lottie JSFL omits an unsupported multiple masked-layer group", async () => {
+test("production export_lottie JSFL exports one mask over two masked layers", async () => {
     const { result, error } = await runExportLottieJsfl({
         stageMask: { points: [maskPoints], secondMaskedLayer: true },
     });
     assert.equal(error, undefined);
-    assertOmittedMaskPair(result, ["Mask", "Masked", "Masked2"]);
+    // One K row per masked layer per frame; both layers carry the same mask contour.
+    assert.deepEqual(rowsByTag(result)("K"), [
+        "K|0|0|1|0,0;30,0;30,30;0,30",
+        "K|0|1|1|0,0;30,0;30,30;0,30",
+        "K|1|0|1|0,0;30,0;30,30;0,30",
+        "K|1|1|1|0,0;30,0;30,30;0,30",
+    ]);
+    assert.deepEqual(
+        rowsByTag(result)("S").map((row) => row.split("|").slice(0, 3).join("|")),
+        ["S|0|0", "S|0|1", "S|1|0", "S|1|1"],
+    );
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(
+        rowsByTag(result)("S")
+            .filter((row) => row.split("|")[1] === "0")
+            .map((row) => decodeURIComponent(row.split("|")[3])),
+        ["Masked", "Masked2"],
+    );
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 2);
+    for (const layer of animation.layers) {
+        assert.equal(layer.hasMask, true);
+        const mask = layer.masksProperties?.[0];
+        assert.ok(mask);
+        assert.deepEqual(maskPathPoints(mask), maskPoints);
+    }
+});
+
+test("production export_lottie JSFL exports one mask over three masked layers", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        stageMask: { points: [maskPoints], secondMaskedLayer: true, thirdMaskedLayer: true },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), [
+        "K|0|0|1|0,0;30,0;30,30;0,30",
+        "K|0|1|1|0,0;30,0;30,30;0,30",
+        "K|0|2|1|0,0;30,0;30,30;0,30",
+    ]);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(
+        rowsByTag(result)("S").map((row) => decodeURIComponent(row.split("|")[3])),
+        ["Masked", "Masked2", "Masked3"],
+    );
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 3);
+    assert.ok(animation.layers.every((layer) => layer.hasMask === true));
 });
 
 test("production export_lottie JSFL omits a mask over a symbol instance", async () => {
@@ -426,12 +482,34 @@ test("production export_lottie JSFL omits a mask with more than one solid contou
     assertOmittedMaskPair(result, ["Mask", "Masked"]);
 });
 
-test("production export_lottie JSFL omits both pairs when a scope holds two mask layers", async () => {
+test("production export_lottie JSFL exports two independent mask pairs with their own contours", async () => {
+    const secondPoints: [number, number][] = [
+        [0, 10],
+        [20, 10],
+        [20, 40],
+        [0, 40],
+    ];
     const { result, error } = await runExportLottieJsfl({
-        stageMask: { points: [maskPoints], secondMaskLayer: true },
+        stageMask: { points: [maskPoints], secondMaskLayer: true, secondMask: { points: [secondPoints] } },
     });
     assert.equal(error, undefined);
-    assertOmittedMaskPair(result, ["Mask", "Masked", "Mask2", "Masked3"]);
+    assert.deepEqual(rowsByTag(result)("K"), [
+        "K|0|0|1|0,0;30,0;30,30;0,30",
+        "K|0|1|1|0,10;20,10;20,40;0,40",
+        "K|1|0|1|0,0;30,0;30,30;0,30",
+        "K|1|1|1|0,10;20,10;20,40;0,40",
+    ]);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(
+        rowsByTag(result)("S")
+            .filter((row) => row.split("|")[1] === "0")
+            .map((row) => decodeURIComponent(row.split("|")[3])),
+        ["Masked", "Masked4"],
+    );
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 2);
+    assert.deepEqual(maskPathPoints(animation.layers[0].masksProperties?.[0]), maskPoints);
+    assert.deepEqual(maskPathPoints(animation.layers[1].masksProperties?.[0]), secondPoints);
 });
 
 test("production export_lottie JSFL omits a mask pair whose sibling slot moves onto another layer", async () => {
@@ -1541,4 +1619,145 @@ test("production export_lottie JSFL exports a range starting on the terminal key
     const sRows = rowsByTag(result)("S");
     assert.deepEqual(parseSPoints(sRows[0]), applyMatrix(localMaskPoints, movingContentMatrices[2]));
     assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads two pairs with different frame ranges from a range inside a span", async () => {
+    // The first pair is static; the second mask's Shape span starts before the exported range.
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 2,
+        endFrame: 3,
+        stageMask: {
+            points: [maskPoints],
+            secondMaskLayer: true,
+            secondMask: { shapeTween: { start: 0, end: 2, points: [tweenFrame0, tweenFrame1, tweenFrame2] } },
+        },
+    });
+    assert.equal(error, undefined);
+    // Only the second mask layer (index 2) converts; its whole span is converted.
+    assert.deepEqual(convertCalls, [[2, 0, 2]]);
+    assert.deepEqual(
+        rowsByTag(result)("K").map((row) => row.split("|").slice(0, 5).join("|")),
+        [
+            "K|1|0|1|0,0;30,0;30,30;0,30",
+            "K|1|1|1|0,0;35,5;45,25;20,45;-5,25",
+            "K|2|0|1|0,0;30,0;30,30;0,30",
+            "K|2|1|1|0,0;30,0;40,20;20,40;-10,40;-10,20",
+        ],
+    );
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 2);
+    const keyed = animation.layers[1].masksProperties?.[0]?.pt;
+    assert.equal(keyed?.a, 1);
+});
+
+test("production export_lottie JSFL keeps a supported pair when another pair's mask is unsupported", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        stageMask: { points: [maskPoints], secondMaskLayer: true, secondMask: { stroke: true } },
+    });
+    assert.equal(error, undefined);
+    // Only the first pair exports; the stroked second mask and its masked layer are diagnosed.
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30", "K|1|0|1|0,0;30,0;30,30;0,30"]);
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Mask2", "Masked4"]);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 1);
+    assert.equal(animation.layers[0].hasMask, true);
+    assert.deepEqual(maskPathPoints(animation.layers[0].masksProperties?.[0]), maskPoints);
+});
+
+test("production export_lottie JSFL omits a stage mask-on-mask but keeps an independent pair", async () => {
+    // The outer mask makes the first mask layer itself masked; the second pair is untouched.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        stageMask: { points: [maskPoints], secondMaskLayer: true, maskOnMask: true },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30"]);
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Mask", "Masked", "OuterMask"]);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 1);
+    assert.equal(animation.layers[0].hasMask, true);
+});
+
+test("production export_lottie JSFL drops only the pair whose sibling slot moves", async () => {
+    // The growing layer between the pairs moves only the second pair's slot, so the retry keeps
+    // the first pair instead of clearing every mask plan.
+    const { result, error } = await runExportLottieJsfl({
+        stageMask: { points: [maskPoints], secondMaskLayer: true, aboveSecondPair: "split" },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30", "K|1|0|1|0,0;30,0;30,30;0,30"]);
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Mask2", "Masked4"]);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.filter((layer) => layer.hasMask === true).length, 1);
+});
+
+test("production export_lottie JSFL keeps a stage mask pair whose mask layer sits in a layer folder", async () => {
+    // A folder parent only groups the mask; it must not read as a mask-on-mask relationship.
+    const { result, error } = await runExportLottieJsfl({
+        stageMask: { points: [maskPoints], maskInFolder: true },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30", "K|1|0|1|0,0;30,0;30,30;0,30"]);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 1);
+    assert.equal(animation.layers[0].hasMask, true);
+});
+
+test("production export_lottie JSFL keeps the first masked layer when only the second is unsupported", async () => {
+    // One mask over two masked layers: the second holds a static Graphic, which stays unsupported.
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Inner" }],
+        stageMask: { points: [maskPoints], secondMaskedLayer: true, secondMaskedSymbol: "Inner" },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30", "K|1|0|1|0,0;30,0;30,30;0,30"]);
+    // Only the unsupported second masked layer is diagnosed; the shared mask stays supported.
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Masked2"]);
+    assert.deepEqual(
+        rowsByTag(result)("S").map((row) => decodeURIComponent(row.split("|")[3])),
+        ["Masked", "Masked"],
+    );
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 1);
+    assert.deepEqual(maskPathPoints(animation.layers[0].masksProperties?.[0]), maskPoints);
+});
+
+test("production export_lottie JSFL retries a shared mask stack pair by pair when every slot moves", async () => {
+    // A growing layer above the mask moves both masked slots; each retry drops one pair and keeps
+    // going, so the export completes with only the unaffected layer's rows and no mask rows.
+    const { result, error } = await runExportLottieJsfl({
+        stageMask: { points: [maskPoints], secondMaskedLayer: true, aboveLayer: "split" },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Mask", "Masked", "Masked2"]);
+    assert.ok(rowsByTag(result)("S").every((row) => decodeURIComponent(row.split("|")[3]) === "Above"));
+    const animation = convert(String(result)).animation;
+    assert.ok(animation.layers.every((layer) => layer.hasMask !== true));
+});
+
+test("production export_lottie JSFL keeps a later masked layer when an earlier one is unsupported", async () => {
+    // The unsupported middle pair must not stop the shared mask's later masked layer.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [{ name: "Inner" }],
+        stageMask: {
+            points: [maskPoints],
+            secondMaskedLayer: true,
+            thirdMaskedLayer: true,
+            secondMaskedSymbol: "Inner",
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|0|0|1|0,0;30,0;30,30;0,30", "K|0|1|1|0,0;30,0;30,30;0,30"]);
+    assert.deepEqual([...new Set(maskDiagnosticLayers(result))].sort(), ["Masked2"]);
+    assert.deepEqual(
+        rowsByTag(result)("S").map((row) => decodeURIComponent(row.split("|")[3])),
+        ["Masked", "Masked3"],
+    );
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 2);
 });

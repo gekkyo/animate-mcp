@@ -14,12 +14,15 @@ import {
     assertMaskReadback,
     assertMovingContentMaskJson,
     assertMovingContentMaskReadback,
+    assertMultipleMaskJson,
+    assertMultipleMaskReadback,
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
     buildMovingMaskFixtureCode,
+    buildMultipleMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
     instanceMaskFixturePoses,
@@ -31,6 +34,8 @@ import {
     MASK_MOVING_MASK_RECT,
     MASK_MOVING_START_X,
     MASK_MOVING_SYMBOL_RECT,
+    MASK_MULTIPLE_FRAMES,
+    MASK_MULTIPLE_STACK,
     MASK_RECT,
     MASK_TWEEN_END_POINTS,
     MASK_TWEEN_FRAMES,
@@ -916,4 +921,104 @@ test("moving-content mask JSON assertion requires a hold key on every exported f
         () => assertMovingContentMaskJson(animation([...Array(MASK_MOVING_FRAMES - 1).keys()]), poses),
         /content keys name every exported frame/,
     );
+});
+
+test("multiple mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildMultipleMaskFixtureCode("file:///tmp/lottie-mask-multiple-smoke.fla");
+    assert.match(code, /addNewLayer\(entry\.name, entry\.type, true\)/, "the stack is inserted top-down");
+    assert.match(code, /layerType = "masked"/, "the layer below each mask is marked masked");
+    for (const entry of MASK_MULTIPLE_STACK) {
+        assert.ok(code.includes(entry.maskedName), `${entry.maskedName} is authored`);
+    }
+    const directory = await mkdtemp(join(tmpdir(), "mask-multiple-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live multiple-pair mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function multipleMaskReadback() {
+    const rows = [];
+    const order = ["mask_a", "masked_a", "mask_b", "masked_b", "mask_c", "masked_c1", "masked_c2"];
+    const parents = {
+        mask_a: "",
+        masked_a: "mask_a",
+        mask_b: "",
+        masked_b: "mask_b",
+        mask_c: "",
+        masked_c1: "mask_c",
+        masked_c2: "mask_c",
+    };
+    for (const [index, name] of order.entries()) {
+        const isMask = name.startsWith("mask_") && !name.startsWith("masked_");
+        rows.push(`layer\t${index}\t${name}\t${isMask ? "mask" : "masked"}\t${parents[name]}\t${MASK_MULTIPLE_FRAMES}`);
+        const entry = MASK_MULTIPLE_STACK.find(
+            (candidate) => candidate.maskName === name || candidate.maskedName === name,
+        );
+        const rect = isMask ? entry.mask : entry.masked;
+        const color = isMask ? "#00FF00" : entry.color;
+        rows.push(`shape\t${name}\t${rect.left}\t${rect.top}\t${rect.right}\t${rect.bottom}\t4\tsolid\t${color}`);
+    }
+    rows.push(`document\t#FFFFFF\t${WIDTH}\t${HEIGHT}`);
+    return rows.join("\n");
+}
+
+test("multiple mask readback rejects a wrong stack order or parent", () => {
+    assert.doesNotThrow(() => assertMultipleMaskReadback(multipleMaskReadback()));
+    // Renaming the top mask layer breaks the mask-over-masked stack the exporter depends on.
+    const swapped = multipleMaskReadback().replace("layer\t0\tmask_a\tmask\t\t2", "layer\t0\tmask_b\tmask\t\t2");
+    assert.throws(() => assertMultipleMaskReadback(swapped), /layers stack top to bottom/);
+    // The second masked layer under one mask must report that mask as its parent.
+    const wrongParent = multipleMaskReadback().replace(
+        "layer\t6\tmasked_c2\tmasked\tmask_c\t2",
+        "layer\t6\tmasked_c2\tmasked\t\t2",
+    );
+    assert.throws(() => assertMultipleMaskReadback(wrongParent), /masked_c2 reads back its parent/);
+});
+
+test("multiple mask JSON assertion checks every layer's own window", () => {
+    /**
+     * Builds one Lottie path from rectangle corners.
+     * @param {{ left: number, top: number, right: number, bottom: number }} rect Rectangle.
+     * @returns {{ c: boolean, v: [number, number][] }} Lottie path value.
+     */
+    const path = (rect) => ({
+        c: true,
+        v: [
+            [rect.left, rect.top],
+            [rect.right, rect.top],
+            [rect.right, rect.bottom],
+            [rect.left, rect.bottom],
+        ],
+    });
+    /**
+     * Builds one exported layer for a window over its masked rectangle.
+     * @param {{ left: number, top: number, right: number, bottom: number }} mask Mask window.
+     * @param {{ left: number, top: number, right: number, bottom: number }} content Masked rectangle.
+     * @returns {object} Lottie layer.
+     */
+    const layer = (mask, content) => ({
+        hasMask: true,
+        masksProperties: [{ pt: { a: 0, k: path(mask) } }],
+        shapes: [{ ty: "gr", it: [{ ty: "sh", ks: { a: 0, k: path(content) } }] }],
+    });
+    const animation = {
+        layers: MASK_MULTIPLE_STACK.map((entry) => layer(entry.mask, entry.masked)),
+    };
+    assert.doesNotThrow(() => assertMultipleMaskJson(animation));
+    // The second masked layer under mask_c must carry mask_c's window, not its own content bounds.
+    const wrongWindow = {
+        layers: animation.layers.map((entry, index) =>
+            index === 3 ? layer(MASK_MULTIPLE_STACK[3].masked, MASK_MULTIPLE_STACK[3].masked) : entry,
+        ),
+    };
+    assert.throws(() => assertMultipleMaskJson(wrongWindow), /layer 3 mask matches its window/);
 });

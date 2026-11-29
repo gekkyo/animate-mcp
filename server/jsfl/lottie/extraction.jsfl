@@ -253,9 +253,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
             state.instanceProbes = {};
             state.instanceRuns = {};
             var usedCount = usedOrder.length;
-            // The masked layer's K row names a frame-local sibling slot; convert merges one slot
-            // across every frame, so that slot must not move onto another layer's content.
-            var maskedSlot = -1;
+            // Each masked layer's K row names that layer's frame-local sibling slot; convert merges
+            // one slot across every frame, so a slot must not move onto another layer's content.
+            var maskedSlots = {};
             var slots = {};
             var mapKey = scopeMapKey(scopeKey);
             scopeSlots[mapKey] = slots;
@@ -307,8 +307,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                         }
                         var groupStartKey = bakeKey(scopeKey, layerIndex, frameIndex);
                         if (layer.layerType === "mask") {
-                            // The supported mask contour rides on the masked layer's Lottie layer, so the
-                            // mask layer itself has no drawable row.
+                            // A supported mask contour rides on each of its masked layers' Lottie
+                            // layers, so the mask layer itself has no drawable row.
                             if (layerMaskPlan) continue;
                             diag(state, frameIndex, layerName, "mask");
                             continue;
@@ -375,13 +375,13 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                             }
                         }
                         if (isMaskTarget) {
-                            // The plan pins one shape on every exported frame, so the masked layer
-                            // contributed exactly one sibling slot and no instance row.
-                            if (maskedSlot === -1) {
-                                maskedSlot = maskSlotStart;
-                            } else if (maskedSlot !== maskSlotStart) {
+                            // The pair plan pins one shape on every exported frame, so this masked
+                            // layer contributed exactly one sibling slot and no instance row.
+                            if (maskedSlots["$" + layerIndex] === undefined) {
+                                maskedSlots["$" + layerIndex] = maskSlotStart;
+                            } else if (maskedSlots["$" + layerIndex] !== maskSlotStart) {
                                 // A layer above changed its element count, so this slot holds another
-                                // layer's content on some frame: omit the pair instead of masking it.
+                                // layer's content on some frame: omit this pair instead of masking it.
                                 throw { exportKind: "mask-slot", layer: layerIndex };
                             }
                             // One K row per exported frame: a static mask repeats its contour, a Shape
@@ -505,8 +505,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                 } else if (slotError.exportKind === "nested-slot") {
                     nestedDisabled[bakeKey(scopeKey, slotError.layer, from)] = true;
                 } else if (slotError.exportKind === "mask-slot") {
-                    // The masked slot moved across frames; retry with the pair omitted and diagnosed.
-                    maskPlans = [];
+                    // One masked slot moved across frames; retry with that pair omitted and diagnosed,
+                    // keeping every other pair of this scope.
+                    dropMaskPair(maskPlans, slotError.layer);
                 }
                 // hoist-slot: emitHoistRun already dropped that clip's plan, so the retry flattens it.
                 for (var addedIndex = usedOrder.length - 1; addedIndex >= usedCount; addedIndex--) {
