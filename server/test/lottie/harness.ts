@@ -213,6 +213,16 @@ type TweenSpanFixture = {
  * @param options.stageMask.aboveLayer Whether a normal layer above the mask grows from one element to two,
  *   optionally followed by a stage symbol layer (`split-symbol`) to force a nested-slot retry.
  * @param options.stageMask.maskedParent Parent layer Animate reports for the masked layer.
+ * @param options.stageMask.instance Mask layer content as one Graphic symbol instance instead of a raw shape.
+ * @param options.stageMask.instance.symbol Library item name, built from a `symbols` fixture with `onStage: false`.
+ * @param options.stageMask.instance.matrix Pose used on every static frame.
+ * @param options.stageMask.instance.matrices Per-frame poses without a tween; the last entry is held.
+ * @param options.stageMask.instance.span Classic span: frames start..end (inclusive) carry one matrix each.
+ * @param options.stageMask.instance.span.start First zero-based span frame.
+ * @param options.stageMask.instance.span.end Terminal keyframe of the span.
+ * @param options.stageMask.instance.span.matrices One matrix per frame from start to end.
+ * @param options.stageMask.instance.loop Playback mode; `null` models an unreadable/missing `loop`.
+ * @param options.stageMask.instance.firstFrame First inner frame; `null` models a missing `firstFrame`.
  * @param options.convertFails How the copy's convertToKeyframes fails.
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
@@ -283,6 +293,24 @@ export async function runExportLottieJsfl(options: {
         aboveLayer?: "split" | "split-symbol" | "symbol";
         /** Parent of the masked layer: its mask layer (default, like Animate), an unrelated layer, or none. */
         maskedParent?: "mask" | "other" | "none" | "unset";
+        /**
+         * Mask layer content: one Graphic symbol instance instead of the raw shape. A Classic span is
+         * converted on the copy like a Shape span, so each frame reads its own instance matrix.
+         */
+        instance?: {
+            /** Library item name, built from a `symbols` fixture with `onStage: false`. */
+            symbol: string;
+            /** Pose used on every static frame. */
+            matrix?: StageMatrix;
+            /** Per-frame poses without a tween; the last entry is held. */
+            matrices?: StageMatrix[];
+            /** Classic span with one matrix per frame from start to end (inclusive). */
+            span?: { start: number; end: number; matrices: StageMatrix[] };
+            /** Playback mode; `null` models an unreadable/missing `loop`. */
+            loop?: string | null;
+            /** First inner frame; `null` models a missing `firstFrame`. */
+            firstFrame?: number | null;
+        };
     };
     shapePoints?: [number, number][];
     /** DOMShape matrix on the stage raw-shape element (stage coordinates must stay unchanged). */
@@ -737,6 +765,64 @@ export async function runExportLottieJsfl(options: {
                 throw new Error("stageMask Shape-tween span needs one contour per span frame");
             }
         }
+        const maskInstance = maskOption.instance;
+        const maskInstanceSpec = maskInstance
+            ? (options.symbols ?? []).find((symbol) => symbol.name === maskInstance.symbol)
+            : undefined;
+        const maskInstanceItem = maskInstanceSpec ? symbolTimelines.get(maskInstanceSpec.name) : undefined;
+        if (maskInstance && !maskInstanceItem) {
+            throw new Error(`Unknown stage mask instance symbol ${maskInstance.symbol}`);
+        }
+        if (
+            maskInstance?.span &&
+            maskInstance.span.matrices.length !== maskInstance.span.end - maskInstance.span.start + 1
+        ) {
+            throw new Error("stageMask instance span needs one matrix per span frame");
+        }
+        /**
+         * Builds one mask layer frame for a Graphic-instance mask.
+         * Before conversion Animate keeps the start pose on every in-span frame; the terminal keyframe
+         * reads the end pose (probe verification-runs/mask-instance-probe-20261129T090101Z-props).
+         * @param frameIndex Zero-based frame.
+         * @returns Mask frame record holding the instance element.
+         */
+        const maskInstanceFrameRecord = (frameIndex: number) => {
+            const span = maskInstance?.span;
+            let matrix = maskInstance?.matrices?.[Math.min(frameIndex, maskInstance.matrices.length - 1)] ??
+                maskInstance?.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+            let startFrame = 0;
+            let duration = 1;
+            let tweenType = "none";
+            if (span && frameIndex < span.start) {
+                // The lead hold before the span shows the start keyframe's pose.
+                matrix = span.matrices[0];
+            } else if (span && frameIndex >= span.start && frameIndex <= span.end) {
+                const endFrame = frameIndex === span.end;
+                matrix = endFrame ? span.matrices[span.matrices.length - 1] : span.matrices[0];
+                startFrame = endFrame ? span.end : span.start;
+                duration = endFrame ? 1 : span.end - span.start;
+                tweenType = endFrame ? "none" : "motion";
+            } else if (span && frameIndex > span.end) {
+                matrix = span.matrices[span.matrices.length - 1];
+                startFrame = span.end;
+            }
+            return {
+                elements: [
+                    {
+                        elementType: "instance",
+                        instanceType: "symbol",
+                        symbolType: maskInstanceSpec?.symbolType,
+                        libraryItem: maskInstanceItem,
+                        matrix,
+                        ...(maskInstance?.firstFrame === null ? {} : { firstFrame: maskInstance?.firstFrame ?? 0 }),
+                        ...(maskInstance?.loop === null ? {} : { loop: maskInstance?.loop ?? "loop" }),
+                    },
+                ],
+                startFrame,
+                duration,
+                tweenType,
+            };
+        };
         const maskedInstance = maskOption.maskedSymbol
             ? symbolInstances.find((instance) => instance.libraryItem?.name === maskOption.maskedSymbol)
             : undefined;
@@ -750,6 +836,9 @@ export async function runExportLottieJsfl(options: {
          * @returns Mask frame record.
          */
         const maskFrame = (frameIndex: number) => {
+            if (maskInstance) {
+                return maskInstanceFrameRecord(frameIndex);
+            }
             // Before conversion Animate returns the start shape on every in-span frame; the terminal
             // keyframe holds the authored end shape (live probe, verification-runs/mask-shape-tween-probe).
             let vertices = maskOption.points[Math.min(frameIndex, maskOption.points.length - 1)];
@@ -1403,6 +1492,26 @@ export async function runExportLottieJsfl(options: {
                     return;
                 }
                 const copyFrames = copyLayers[copyTimeline.currentLayer].frames;
+                // A converted Classic mask instance keeps reading "motion" on every converted
+                // keyframe, with its own interpolated matrix (probe mask-instance-probe-20261129T090101Z-props).
+                const maskClassic = options.stageMask?.instance?.span;
+                if (copyLayers[copyTimeline.currentLayer].layerType === "mask" && maskClassic) {
+                    for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                        copyFrames[frameIndex] = {
+                            ...copyFrames[frameIndex],
+                            startFrame: frameIndex,
+                            duration: 1,
+                            tweenType: "motion",
+                            elements: [
+                                {
+                                    ...copyFrames[frameIndex].elements[0],
+                                    matrix: maskClassic.matrices[frameIndex - maskClassic.start],
+                                },
+                            ],
+                        };
+                    }
+                    return;
+                }
                 // The copy's mask Shape spans: real Animate turns every span frame into a keyframe that
                 // reads its true intermediate contour (live probe verification-runs/mask-shape-tween-probe).
                 const maskSpans = [

@@ -1,4 +1,4 @@
-// @requires lottie/tween-group, lottie/extraction
+// @requires lottie/tween-group, lottie/extraction, lottie/symbol
 /**
  * Reads the color effect a keyframe's element uses.
  * @param keyFrame Animate frame object at a span's start or end keyframe, or undefined.
@@ -125,10 +125,12 @@ function endSwapBakeFrames(frames, start, end, itemName, multiFrame) {
 }
 
 /**
- * Converts a stage mask layer's Shape spans on the disposable copy and records their bounds.
- * Animate makes every span frame its own keyframe holding the true intermediate contour, which the
- * mask plan reads (probe verification-runs/mask-shape-tween-probe-20261129T073420Z). Other mask
- * spans stay unconverted and the pair is omitted with its `mask` diagnostic.
+ * Converts a stage mask layer's Shape and readable Classic spans on the disposable copy and records
+ * their bounds. Animate makes every converted span frame its own keyframe holding the true
+ * intermediate data, which the mask plan reads: a Shape span's contour, or a Classic span's instance
+ * matrix (probes verification-runs/mask-shape-tween-probe-20261129T073420Z and
+ * verification-runs/mask-instance-probe-20261129T090101Z-props). Other mask spans stay unconverted
+ * and the pair is omitted with its `mask` diagnostic.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param spanTimeline Timeline of the disposable copy.
  * @param layerIndex Zero-based mask layer index.
@@ -143,16 +145,22 @@ function convertMaskSpans(state, spanTimeline, layerIndex, from, to) {
         var readLength = Number(frame && frame.duration);
         var validLength = isFinite(readLength) && readLength > 0 && Math.floor(readLength) === readLength;
         var next = spanIndex + (validLength ? readLength : 1);
-        if (frame && frame.tweenType === "shape" && validLength && Number(frame.startFrame) === spanIndex &&
+        var kind = frame && frame.tweenType;
+        // A Classic span converts only when its target is the single-frame Graphic the mask plan
+        // reads; a MovieClip, multi-frame or nested target stays authored and the pair is omitted.
+        var convertible = kind === "shape" || (kind === "motion" && !!maskInstanceFrame(frame));
+        if (convertible && validLength && Number(frame.startFrame) === spanIndex &&
             spanIndex <= to && next - 1 >= from && frames[next]) {
             try {
                 spanTimeline.currentLayer = layerIndex;
                 spanTimeline.convertToKeyframes(spanIndex, next);
-                var spanKey = "$" + layerIndex, layerSpans = state.maskShapeSpans[spanKey] || [];
+                var spanKey = "$" + layerIndex;
+                var store = kind === "shape" ? state.maskShapeSpans : state.maskClassicSpans;
+                var layerSpans = store[spanKey] || [];
                 layerSpans.push({ start: spanIndex, end: next });
-                state.maskShapeSpans[spanKey] = layerSpans;
+                store[spanKey] = layerSpans;
             } catch (convertError) {
-                // The unconverted frames fail the mask plan's keyframe check, so the pair is omitted
+                // The unconverted frames fail the mask plan's span check, so the pair is omitted
                 // with `mask`; it is never exported unmasked.
             }
         }
@@ -190,8 +198,9 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
     groupState.groupSlots = groupSlots[mapKey] || (groupSlots[mapKey] = {});
     for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
         var spanLayerInfo = spanTimeline.layers[spanLayer];
-        // A mask layer writes no drawable row, so only its Shape span needs converting: the mask
-        // plan reads one contour per converted frame. Motion and Classic mask spans stay omitted.
+        // A mask layer writes no drawable row, so only a Shape span or a readable Classic
+        // Graphic-instance span needs converting: the mask plan reads one contour per converted
+        // frame. Other Motion and Classic mask spans stay omitted.
         if (spanLayerInfo.layerType === "mask") {
             if (stageScope) convertMaskSpans(state, spanTimeline, spanLayer, from, to);
             continue;

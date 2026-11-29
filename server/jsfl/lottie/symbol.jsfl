@@ -409,10 +409,11 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
             var elements = frame ? frame.elements : null;
             if (!elements) continue;
             if (layer.layerType === "mask") {
-                // A stage mask's Shape span is converted on the disposable copy so every frame
-                // carries its own mask contour; Classic and Motion mask spans stay omitted. Every
-                // in-span frame reads "shape", so a span starting before the range still triggers it.
-                if (frame.tweenType === "shape") found = true;
+                // A stage mask's Shape span and a Classic span on a readable single-frame Graphic
+                // are converted on the disposable copy so every frame carries its own mask contour;
+                // every other mask span stays omitted.
+                if (frame.tweenType === "shape" ||
+                    (frame.tweenType === "motion" && maskInstanceFrame(frame))) found = true;
                 continue;
             }
             if (layer.layerType === "masked") continue;
@@ -600,6 +601,34 @@ function symbolViewportOffset(state, item) {
     if (!bounds) return { x: 0, y: 0 };
     // Keep one pixel of margin so anti-aliased edges at zero are not clipped.
     return { x: bounds.minX < 0 ? -bounds.minX + 1 : 0, y: bounds.minY < 0 ? -bounds.minY + 1 : 0 };
+}
+
+/**
+ * Tells whether one element is the single-frame Graphic instance a stage mask reads.
+ * The mask contour is the symbol's one local shape, so a MovieClip or a multi-frame Graphic has no
+ * single contour to place. A single-frame Graphic shows that frame in every playback mode, so its
+ * `loop`/`firstFrame` metadata is not read; a missing value must not reject the mask.
+ * Lives here because the predicate reuses the symbol helpers, while lottie/mask.jsfl depends on
+ * this file.
+ * @param element Animate element.
+ * @returns The element when supported, else null.
+ */
+function maskGraphicInstance(element) {
+    if (!symbolElement(element) || instanceBehavior(element) !== SYMBOL_GRAPHIC) return null;
+    var item = element.libraryItem;
+    var frameCount = item && item.timeline ? Number(item.timeline.frameCount) : NaN;
+    return isFinite(frameCount) && frameCount === 1 ? element : null;
+}
+
+/**
+ * Reads the instance a mask-layer frame holds when it is one supported Graphic instance.
+ * @param frame Frame record.
+ * @returns The instance element, or null when the frame holds another element count or kind.
+ */
+function maskInstanceFrame(frame) {
+    var elements = frame && frame.elements;
+    if (!elements || elements.length !== 1) return null;
+    return maskGraphicInstance(elements[0]);
 }
 
 /**

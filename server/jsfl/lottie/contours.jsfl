@@ -89,6 +89,35 @@ function readUniformStroke(edgeStrokes, edgeCount) {
 }
 
 /**
+ * Transforms one parsed contour (or compound paths) by an Animate shape matrix in place.
+ * @param rectangle Parsed rectangle/paths record from readRectangle.
+ * @param matrix Animate DOMShape matrix, or null for identity.
+ * @returns True when the matrix is finite and the points were transformed.
+ */
+function transformContourMatrix(rectangle, matrix) {
+    if (!matrix) return true;
+    var values = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+    for (var valueIndex = 0; valueIndex < values.length; valueIndex++) {
+        if (!isFinite(values[valueIndex])) return false;
+    }
+    var paths = rectangle.paths || [rectangle];
+    for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
+        for (var pointIndex = 0; pointIndex < paths[pathIndex].points.length; pointIndex++) {
+            var point = paths[pathIndex].points[pointIndex];
+            var x = point[0], y = point[1];
+            point[0] = matrix.a * x + matrix.c * y + matrix.tx;
+            point[1] = matrix.b * x + matrix.d * y + matrix.ty;
+            for (var coordinate = 2; coordinate < point.length; coordinate += 2) {
+                var controlX = point[coordinate], controlY = point[coordinate + 1];
+                point[coordinate] = matrix.a * controlX + matrix.c * controlY + matrix.tx;
+                point[coordinate + 1] = matrix.b * controlX + matrix.d * controlY + matrix.ty;
+            }
+        }
+    }
+    return true;
+}
+
+/**
  * Reconstructs open contours as chains split at branch vertices.
  * @param contours Animate open contours.
  * @returns Extracted paths or an unsupported kind.

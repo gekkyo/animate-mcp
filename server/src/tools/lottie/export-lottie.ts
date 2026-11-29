@@ -24,7 +24,7 @@ const EXPORT_LOTTIE_INPUT = {
 export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
     name: "export_lottie",
     description:
-        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (any length); supported static linear/radial gradient fills include linear `Repeat`/`Reflect` on straight rectangles, a single stage mask over one static raw-shape layer exports as its `masksProperties` (a static contour or a Shape-tweened one as per-frame hold keys), within the stop and alpha limits documented in docs/lottie-diagnostics.md, which also covers supported content, limitations, document safety and diagnostics.",
+        "Exports the active document's current timeline or an inclusive 1-based startFrame/endFrame range as Lottie JSON (any length); supported static linear/radial gradient fills include linear `Repeat`/`Reflect` on straight rectangles, a single stage mask over one static raw-shape layer exports as its `masksProperties` (a static contour, a Shape-tweened contour, or a Classic-tweened single-frame Graphic-instance mask, the animated forms as per-frame hold keys), within the stop and alpha limits documented in docs/lottie-diagnostics.md, which also covers supported content, limitations, document safety and diagnostics.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     guidance: {
         basic: "- Use export_lottie to write the active document's current timeline or frame range to Lottie JSON; review diagnostics for skipped content.",

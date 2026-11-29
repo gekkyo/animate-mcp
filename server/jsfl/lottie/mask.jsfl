@@ -73,29 +73,44 @@ function maskSpanAt(spans, frameIndex) {
 }
 
 /**
- * Reads the single raw shape a mask pair holds on one frame.
- * A tween frame or a second element leaves the pair outside the supported subset, except a
- * Shape-tween span frame that the disposable copy converted into its own keyframe.
+ * Reads the single element a mask pair holds on one frame.
+ * A supported static frame holds one raw shape or one readable single-frame Graphic instance; a
+ * Shape span's converted frame holds its contour, and a Classic span's converted frame holds the
+ * instance with its interpolated matrix. Any other tween frame or a second element leaves the pair
+ * outside the supported subset.
  * @param frame Frame record.
  * @param frameIndex Zero-based frame being read.
- * @param spans Converted Shape spans of the mask layer, or null for the masked layer.
- * @returns The element, or null when the frame is not one supported raw shape.
+ * @param spans Converted Shape spans of the mask layer, or null.
+ * @param classicSpans Converted Classic spans of the mask layer, or null.
+ * @returns `{ element, instance }`, or null when the frame is outside the subset.
  */
-function maskShapeElement(frame, frameIndex, spans) {
+function maskContentElement(frame, frameIndex, spans, classicSpans) {
     if (!frame) return null;
-    var tweenType = frame.tweenType;
-    if (tweenType && tweenType !== "none") {
-        // Shape tween, not Motion/Classic: a Shape span is read from the disposable copy, where
-        // conversion makes every span frame its own keyframe with Animate's true intermediate
-        // contour (probe verification-runs/mask-shape-tween-probe-20261129T073420Z). Only a span the
-        // copy really converted is recorded, so a failed or skipped conversion leaves the pair out.
-        if (tweenType !== "shape" || !maskSpanAt(spans, frameIndex) || Number(frame.startFrame) !== frameIndex) {
-            return null;
-        }
-    }
     var elements = frame.elements;
-    if (!elements || elements.length !== 1 || !isRawShape(elements[0])) return null;
-    return elements[0];
+    if (!elements || elements.length !== 1) return null;
+    var element = elements[0], tweenType = frame.tweenType;
+    if (!tweenType || tweenType === "none") {
+        if (isRawShape(element)) return { element: element, instance: false };
+        var staticInstance = maskGraphicInstance(element);
+        return staticInstance ? { element: staticInstance, instance: true } : null;
+    }
+    // Shape tween, not Motion/Classic: a Shape span is read from the disposable copy, where
+    // conversion makes every span frame its own keyframe with Animate's true intermediate contour
+    // (probe verification-runs/mask-shape-tween-probe-20261129T073420Z). Only a span the copy really
+    // converted is recorded, so a failed or skipped conversion leaves the pair out.
+    if (Number(frame.startFrame) !== frameIndex) return null;
+    if (tweenType === "shape") {
+        if (!maskSpanAt(spans, frameIndex) || !isRawShape(element)) return null;
+        return { element: element, instance: false };
+    }
+    // A converted Classic keyframe still reports "motion" with its own matrix (probe
+    // verification-runs/mask-instance-probe-20261129T090101Z-props); the span record proves the copy
+    // converted it rather than the authored frames still holding the start pose.
+    if (tweenType === "motion" && maskSpanAt(classicSpans, frameIndex)) {
+        var spanInstance = maskGraphicInstance(element);
+        return spanInstance ? { element: spanInstance, instance: true } : null;
+    }
+    return null;
 }
 
 // Real-Animate run verification-runs/lottie-render-2026-11-29T02-20-30-826Z-11418 covered a stage
@@ -120,6 +135,78 @@ function maskRectangle(element, isMask, allowPolygon) {
     // A gradient's per-frame consistency can drop the slot in convert, which would orphan the mask.
     if (rectangle.gradient) return null;
     return rectangle;
+}
+
+/**
+ * Reads one element matrix as an object, treating a missing matrix as identity.
+ * @param element Animate element.
+ * @returns Matrix object, or null when a component is unreadable.
+ */
+function maskElementMatrix(element) {
+    var matrix = element.matrix;
+    if (!matrix) return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    var names = ["a", "b", "c", "d", "tx", "ty"], parsed = {}, nameIndex, value;
+    for (nameIndex = 0; nameIndex < names.length; nameIndex++) {
+        value = Number(matrix[names[nameIndex]]);
+        if (!isFinite(value)) return null;
+        parsed[names[nameIndex]] = value;
+    }
+    return parsed;
+}
+
+/**
+ * Reads the local contour of a mask instance's symbol definition.
+ * Requires one normal layer holding one raw shape; a nested instance, an inner mask or guide, a
+ * stroke, a hole or several contours are outside the mask slice. The definition is cached per item
+ * name because every exported frame reads the same shape.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param instance Mask Graphic instance.
+ * @returns `{ orientation, points, matrix }` in symbol-local coordinates, or null when unsupported.
+ */
+function maskInstanceShape(state, instance) {
+    var maskSymbolShapes = state.maskSymbolShapes, item = instance.libraryItem, key = "$" + item.name;
+    if (maskSymbolShapes[key] !== undefined) return maskSymbolShapes[key];
+    var shape = null;
+    if (maskGraphicInstance(instance)) {
+        var layers = item.timeline.layers || [];
+        var layer = layers.length === 1 ? layers[0] : null;
+        var frame = layer && layer.frames ? layer.frames[0] : null;
+        var elements = frame && frame.elements;
+        if (layer && layer.layerType === "normal" && elements && elements.length === 1 && isRawShape(elements[0])) {
+            var rectangle = maskRectangle(elements[0], true, false);
+            var matrix = maskElementMatrix(elements[0]);
+            if (rectangle && matrix) {
+                shape = { orientation: String(rectangle.orientation), points: rectangle.points, matrix: matrix };
+            }
+        }
+    }
+    maskSymbolShapes[key] = shape;
+    return shape;
+}
+
+/**
+ * Places one mask instance's symbol contour in stage coordinates.
+ * The instance matrix places the symbol and the inner element matrix places its raw shape, matching
+ * the composed contour the mask probe measured (verification-runs/mask-instance-probe-20261129T090101Z-props).
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param instance Mask Graphic instance on the exported frame.
+ * @returns Contour with stage points and orientation, or null when unsupported.
+ */
+function maskInstanceContour(state, instance) {
+    var shape = maskInstanceShape(state, instance);
+    var instanceMatrix = maskElementMatrix(instance);
+    if (!shape || !instanceMatrix) return null;
+    var matrix = composeInstanceMatrix(instanceMatrix, shape.matrix);
+    if (!matrix) return null;
+    // The definition's points are cached for every frame, so transform a copy (lottie/contours holds
+    // the shared contour transform used by extraction too).
+    var points = [], pointIndex;
+    for (pointIndex = 0; pointIndex < shape.points.length; pointIndex++) {
+        points.push(shape.points[pointIndex].slice(0));
+    }
+    var contour = { points: points };
+    if (!transformContourMatrix(contour, matrix)) return null;
+    return { orientation: shape.orientation, points: contour.points };
 }
 
 /**
@@ -150,22 +237,35 @@ function maskPlanFor(state, layers, layerIndex, from, to) {
     // The mask relationship must be readable and point at this mask layer: an unconfirmed parent
     // could otherwise associate another masked layer's content with this contour.
     if (!maskedParent || maskedParent !== layers[layerIndex]) return null;
-    // A converted Shape span is read one keyframe at a time, so its frames may change contour per
-    // frame and carry any straight vertex count; every other frame keeps the static same-contour rule.
+    // A converted span is read one keyframe at a time, so its frames may change contour per frame;
+    // every other frame keeps the static same-contour rule. A Shape span may also carry any straight
+    // vertex count, while a Classic span moves one Graphic instance's contour.
     var spans = state.maskShapeSpans["$" + layerIndex] || null;
+    var classicSpans = state.maskClassicSpans["$" + layerIndex] || null;
     var contours = {}, first = null, firstMaskedPoints = null, firstMaskedMatrix = null;
+    var firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
         var maskFrame = layers[layerIndex].frames[frameIndex];
-        var maskElement = maskShapeElement(maskFrame, frameIndex, spans);
-        var maskedElement = maskShapeElement(maskedLayer.frames[frameIndex], frameIndex, null);
-        if (!maskElement || !maskedElement) return null;
+        var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans);
+        var maskedEntry = maskContentElement(maskedLayer.frames[frameIndex], frameIndex, null, null);
+        // The masked content stays one static raw shape; an instance there keeps the existing omission.
+        if (!maskEntry || !maskedEntry || maskedEntry.instance) return null;
+        var maskedElement = maskedEntry.element;
+        // The pair keeps one mask kind and one symbol definition over the whole range.
+        if (instanceMask === null) instanceMask = maskEntry.instance;
+        else if (instanceMask !== maskEntry.instance) return null;
+        var instanceName = maskEntry.instance && maskEntry.element.libraryItem
+            ? String(maskEntry.element.libraryItem.name) : "";
+        if (firstInstanceName === null) firstInstanceName = instanceName;
+        else if (firstInstanceName !== instanceName) return null;
         // The converted terminal keyframe reads tweenType "none", and a frame after the span holds
         // it; both name a frame inside a recorded span as their keyframe start. A range that starts
         // after the span reads it from the authored frames instead, since no copy recorded a span.
         var keyframeIndex = Number(maskFrame.startFrame);
-        var span = maskSpanAt(spans, keyframeIndex);
+        var span = maskSpanAt(spans, keyframeIndex) || maskSpanAt(classicSpans, keyframeIndex);
         if (!span && maskSpanEndsAt(layers[layerIndex].frames, keyframeIndex)) span = true;
-        var rectangle = maskRectangle(maskElement, true, !!span);
+        var rectangle = maskEntry.instance ? maskInstanceContour(state, maskEntry.element)
+            : maskRectangle(maskEntry.element, true, !!span);
         var maskedRectangle = maskRectangle(maskedElement, false);
         if (!rectangle || !maskedRectangle) return null;
         var maskedMatrix = maskMatrixValues(maskedElement);
@@ -182,7 +282,7 @@ function maskPlanFor(state, layers, layerIndex, from, to) {
                 return null;
             }
             if (!span && !sameMaskPoints(first.points, rectangle.points)) {
-                // A moved or keyframed mask outside a Shape span stays omitted; only the span is animated.
+                // A moved or keyframed mask outside a span stays omitted; only a span is animated.
                 return null;
             }
         }

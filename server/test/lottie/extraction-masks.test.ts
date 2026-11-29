@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { convert } from "../../src/tools/lottie/convert.js";
 import { rotation } from "./group-helpers.js";
-import { runExportLottieJsfl } from "./harness.js";
+import { runExportLottieJsfl, type StageMatrix } from "./harness.js";
 import { assertUnchangedFromHead, stageLayerNames } from "./payload.js";
 
 const maskPoints: [number, number][] = [
@@ -578,4 +578,527 @@ test("production export_lottie JSFL omits the mask pair after a group-slot retry
     assert.ok(stageLayerNames(result).length > 0);
     const animation = convert(String(result)).animation;
     assert.ok(animation.layers.every((layer) => layer.hasMask !== true));
+});
+
+// The harness symbol fixture's local contour is the stage rectangle (10,20)-(70,80).
+const localMaskPoints: number[][] = [
+    [10, 20],
+    [70, 20],
+    [70, 80],
+    [10, 80],
+];
+
+/**
+ * Applies an affine matrix to every coordinate pair of a contour, quadratic controls included.
+ * @param points Contour points in symbol-local coordinates.
+ * @param matrix Element matrix.
+ * @returns Transformed stage points.
+ */
+function applyMatrix(points: number[][], matrix: StageMatrix): number[][] {
+    return points.map((point) => {
+        const transformed: number[] = [];
+        for (let index = 0; index + 1 < point.length; index += 2) {
+            transformed.push(
+                matrix.a * point[index] + matrix.c * point[index + 1] + matrix.tx,
+                matrix.b * point[index] + matrix.d * point[index + 1] + matrix.ty,
+            );
+        }
+        return transformed;
+    });
+}
+
+/**
+ * Builds the matrix Animate reports for one authored pose.
+ * Animate's `skewX` is the second axis angle, not a shear (docs/animate-quirks.md).
+ * @param scaleX Horizontal scale.
+ * @param scaleY Vertical scale.
+ * @param rotationDegrees Rotation.
+ * @param skewDegrees Extra second-axis angle.
+ * @param tx Horizontal translation.
+ * @param ty Vertical translation.
+ * @returns Pose matrix.
+ */
+function poseMatrix(
+    scaleX: number,
+    scaleY: number,
+    rotationDegrees: number,
+    skewDegrees: number,
+    tx: number,
+    ty: number,
+): StageMatrix {
+    const rotationRadians = (rotationDegrees * Math.PI) / 180;
+    const skewRadians = (skewDegrees * Math.PI) / 180;
+    return {
+        a: scaleX * Math.cos(rotationRadians),
+        b: scaleX * Math.sin(rotationRadians),
+        c: -scaleY * Math.sin(rotationRadians + skewRadians),
+        d: scaleY * Math.cos(rotationRadians + skewRadians),
+        tx,
+        ty,
+    };
+}
+
+/**
+ * Reads the points of one K row.
+ * @param row K row.
+ * @returns Numeric contour points.
+ */
+function parseKPoints(row: string): number[][] {
+    return row
+        .split("|")[4]
+        .split(";")
+        .map((point) => point.split(",").map(Number));
+}
+
+/**
+ * Asserts two contours match within a tolerance, including quadratic controls.
+ * @param actual Actual contour.
+ * @param expected Expected contour.
+ * @param label Failure label.
+ */
+function assertContourClose(actual: number[][], expected: number[][], label: string) {
+    assert.equal(actual.length, expected.length, `${label} keeps the vertex count`);
+    for (const [pointIndex, point] of expected.entries()) {
+        assert.equal(actual[pointIndex].length, point.length, `${label} point ${pointIndex} keeps its controls`);
+        for (const [coordinate, value] of point.entries()) {
+            assert.ok(
+                Math.abs(actual[pointIndex][coordinate] - value) <= 1e-6,
+                `${label} point ${pointIndex} coordinate ${coordinate}: ${actual[pointIndex][coordinate]} vs ${value}`,
+            );
+        }
+    }
+}
+
+test("production export_lottie JSFL exports a static Graphic-instance stage mask in stage coordinates", async () => {
+    const matrix = { a: 2, b: 0, c: 0, d: 2, tx: 50, ty: 30 };
+    const { result, error, copyEvents } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", matrix } },
+    });
+    assert.equal(error, undefined);
+    // A static instance mask is read on the original; it never needs the disposable copy.
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    const expected = applyMatrix(localMaskPoints, matrix);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 2);
+    for (const row of kRows) {
+        assert.deepEqual(parseKPoints(row), expected);
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+    const mask = convert(String(result)).animation.layers[0].masksProperties?.[0];
+    assert.equal(mask?.pt.a, 0);
+    assert.deepEqual(mask.pt.k.v, expected);
+});
+
+test("production export_lottie JSFL composes a symbol-local matrix into an instance mask contour", async () => {
+    const innerMatrix = { a: 1, b: 0, c: 0, d: 1, tx: 15, ty: -10 };
+    const matrix = { a: 1.5, b: 0.25, c: -0.5, d: 1.25, tx: 120, ty: 40 };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskSym", onStage: false, shapeMatrix: innerMatrix }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", matrix } },
+    });
+    assert.equal(error, undefined);
+    const local = applyMatrix(localMaskPoints, innerMatrix);
+    const expected = applyMatrix(local, matrix);
+    assert.deepEqual(parseKPoints(rowsByTag(result)("K")[0]), expected);
+});
+
+test("production export_lottie JSFL keeps a curved instance mask's quadratic controls", async () => {
+    const matrix = { a: 1.2, b: -0.3, c: 0.4, d: 0.9, tx: 300, ty: 90 };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskCurve", onStage: false, edgeOverrides: [{ isLine: 0, control: [40, -10] }] }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskCurve", matrix } },
+    });
+    assert.equal(error, undefined);
+    const local = [
+        [10, 20, 40, -10],
+        [70, 20],
+        [70, 80],
+        [10, 80],
+    ];
+    assert.deepEqual(parseKPoints(rowsByTag(result)("K")[0]), applyMatrix(local, matrix));
+});
+
+test("production export_lottie JSFL reads a Classic-tweened instance mask from the converted copy", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 180, ty: 60 },
+    ];
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", span: { start: 0, end: 2, matrices } } },
+    });
+    assert.equal(error, undefined);
+    assert.ok(copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    // The whole Classic span is converted; its converted frames still report tweenType "motion".
+    assert.deepEqual(convertCalls, [[0, 0, 2]]);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 3);
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, matrices[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+    const mask = convert(String(result)).animation.layers[0].masksProperties?.[0];
+    // Differing per-frame contours become an animated hold-key mask, as for a Shape span.
+    assert.equal(mask?.pt.a, 1);
+    const keys = mask?.pt.k as { h?: number; s: { v: number[][] }[] }[];
+    assert.deepEqual(
+        keys.map((key) => key.h),
+        [1, 1, 1, undefined],
+    );
+});
+
+test("production export_lottie JSFL applies a Classic span's eased scale, rotation and skew per frame", async () => {
+    // The authoring pose progression a Classic span shows after conversion; the probe measured the
+    // same conversion for a stage mask instance (verification-runs/mask-instance-probe-20261129T090101Z-props).
+    const frames = 5;
+    const ease = -60;
+    const matrices: StageMatrix[] = Array.from({ length: frames }, (_, frame) => {
+        const t = frame / (frames - 1);
+        const progress = t + (ease / 100) * t * (1 - t);
+        return poseMatrix(
+            1 + 0.6 * progress,
+            1 - 0.2 * progress,
+            35 * progress,
+            12 * progress,
+            60 + 270 * progress,
+            60 + 180 * progress,
+        );
+    });
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: frames,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 0, end: frames - 1, matrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // Expected contours come from the eased authored pose parameters, not from the fixture matrices,
+    // so the transform under test is not the helper that built its input.
+    const expectedContours = Array.from({ length: frames }, (_, frame) => {
+        const t = frame / (frames - 1);
+        const progress = t + (ease / 100) * t * (1 - t);
+        const scaleX = 1 + 0.6 * progress;
+        const scaleY = 1 - 0.2 * progress;
+        const rotationRadians = (35 * progress * Math.PI) / 180;
+        const skewRadians = (12 * progress * Math.PI) / 180;
+        const tx = 60 + 270 * progress;
+        const ty = 60 + 180 * progress;
+        return localMaskPoints.map(([x, y]) => [
+            scaleX * Math.cos(rotationRadians) * x - scaleY * Math.sin(rotationRadians + skewRadians) * y + tx,
+            scaleX * Math.sin(rotationRadians) * x + scaleY * Math.cos(rotationRadians + skewRadians) * y + ty,
+        ]);
+    });
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, frames);
+    for (const [frame, row] of kRows.entries()) {
+        assertContourClose(parseKPoints(row), expectedContours[frame], `mask frame ${frame}`);
+    }
+    // The authored easing really bends the progression, so a linear-only readback cannot pass.
+    const firstStep = Math.hypot(matrices[1].tx - matrices[0].tx, matrices[1].ty - matrices[0].ty);
+    const lastStep = Math.hypot(
+        matrices[frames - 1].tx - matrices[frames - 2].tx,
+        matrices[frames - 1].ty - matrices[frames - 2].ty,
+    );
+    assert.ok(Math.abs(lastStep - firstStep) > 1, "the eased tween changes its per-frame step");
+});
+
+test("production export_lottie JSFL omits an instance mask that moves without a tween", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: {
+                symbol: "MaskSym",
+                matrices: [
+                    { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+                    { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+                ],
+            },
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits an instance mask through an unsupported Classic span", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error, copyEvents } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 0, end: 1, matrices } } },
+    });
+    assert.equal(error, undefined);
+    // An unsupported mask target never takes the copy: its converted frames could not be read.
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a Classic-instance mask when no copy is available", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error, copyEvents } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        pathURI: "",
+        allowUnsaved: true,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", span: { start: 0, end: 1, matrices } } },
+    });
+    assert.equal(error, undefined);
+    // Without the copy the authored frames still read the start pose on every in-span frame, so the
+    // pair is omitted rather than exported as a static mask.
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a MovieClip-instance mask", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a multi-frame Graphic mask instance", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMulti", onStage: false, contents: [["shape"], ["shape"]] }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMulti" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a mask instance with several filled contours", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskTwo", onStage: false, innerDuplicateSolid: true }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskTwo" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a mask instance with a hole", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskHole", onStage: false, innerNoFill: true }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskHole" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a nested-symbol mask instance", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            { name: "MaskNested", onStage: false, contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false },
+        ],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskNested" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a stroked mask instance", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#000000",
+        alpha: 255,
+        thickness: 1,
+        capType: "none",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "MaskStroke",
+                onStage: false,
+                edgeOverrides: Array.from({ length: 4 }, () => ({ stroke })),
+            },
+        ],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskStroke" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a mask instance whose symbol holds a mask or guide layer", async () => {
+    for (const innerLayerType of ["mask", "guide"]) {
+        const { result, error } = await runExportLottieJsfl({
+            symbols: [{ name: "MaskInner", onStage: false, innerLayerType }],
+            stageMask: { points: [maskPoints], instance: { symbol: "MaskInner" } },
+        });
+        assert.equal(error, undefined);
+        assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    }
+});
+
+test("production export_lottie JSFL exports a single-frame Graphic mask without playback metadata", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 50, ty: 30 };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", matrix, loop: null, firstFrame: null } },
+    });
+    assert.equal(error, undefined);
+    // A single-frame Graphic shows one contour in every playback mode, so the mask needs no
+    // loop/firstFrame readback; a missing value must not turn the pair into `mask`.
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.equal(rowsByTag(result)("K").length, 2);
+});
+
+test("production export_lottie JSFL still omits a multi-frame Graphic mask without playback metadata", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMulti", onStage: false, contents: [["shape"], ["shape"]] }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskMulti", loop: null, firstFrame: null },
+        },
+    });
+    assert.equal(error, undefined);
+    // A multi-frame Graphic has no single contour, so it stays `mask` even without playback metadata.
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+// Five eased frames whose per-frame instance matrices the copy conversion would write.
+const classicSpanMatrices: StageMatrix[] = Array.from({ length: 5 }, (_, frame) =>
+    poseMatrix(1 + 0.1 * frame, 1, 10 * frame, 4 * frame, 40 + 20 * frame, 40 + 10 * frame),
+);
+
+test("production export_lottie JSFL reads a Classic instance mask from a range that starts inside its span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 3,
+        endFrame: 5,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 0, end: 4, matrices: classicSpanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // A range starting inside the span converts the whole span, so the exported frames read their own pose.
+    assert.deepEqual(convertCalls, [[0, 0, 4]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["2", "3", "4"],
+    );
+    for (const [offset, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, classicSpanMatrices[2 + offset]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads a Classic instance mask from a range that ends inside its span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 1,
+        endFrame: 3,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 0, end: 4, matrices: classicSpanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 0, 4]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, classicSpanMatrices[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads a Classic instance mask from a range inside its span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 2,
+        endFrame: 4,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 0, end: 4, matrices: classicSpanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 0, 4]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["1", "2", "3"],
+    );
+    for (const [offset, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, classicSpanMatrices[1 + offset]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL holds a Classic instance mask's terminal pose after its span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 4,
+        endFrame: 5,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 0, end: 2, matrices: classicSpanMatrices.slice(0, 3) } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The span ends before the range, so no conversion is needed and the authored terminal pose holds.
+    assert.deepEqual(convertCalls, []);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["3", "4"],
+    );
+    for (const row of kRows) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, classicSpanMatrices[2]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads a Classic instance mask whose span starts after the range", async () => {
+    // The span covers frames 1-3; frame 0 is its lead hold at the span's start pose.
+    const leadSpan = [classicSpanMatrices[1], classicSpanMatrices[2], classicSpanMatrices[3]];
+    const spanContours = [leadSpan[0], leadSpan[0], leadSpan[1], leadSpan[2]];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 1,
+        endFrame: 4,
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskSym", span: { start: 1, end: 3, matrices: leadSpan } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The leading frame holds the span's start pose; the converted span covers frames 1-2.
+    assert.deepEqual(convertCalls, [[0, 1, 3]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2", "3"],
+    );
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, spanContours[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
 });

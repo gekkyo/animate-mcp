@@ -7,14 +7,22 @@ import { test } from "node:test";
 import { PNG } from "pngjs";
 import { HEIGHT, WIDTH } from "../smoke/lib/lottie/render/fixtures.mjs";
 import {
+    assertInstanceMaskFramePng,
+    assertInstanceMaskJson,
+    assertInstanceMaskReadback,
     assertMaskPixelsPng,
     assertMaskReadback,
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
     assertTweenMovementMatchesReadback,
+    buildInstanceMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
+    instanceMaskFixturePoses,
+    MASK_INSTANCE_FRAMES,
+    MASK_INSTANCE_SYMBOL_RECT,
+    MASK_INSTANCE_TURN_MASKED_RECT,
     MASK_RECT,
     MASK_TWEEN_END_POINTS,
     MASK_TWEEN_FRAMES,
@@ -542,4 +550,242 @@ test("Shape-tween mask pixel probe reads the start and terminal windows", () => 
     );
     // A middle frame's interpolated window is not probed by fixed pixels.
     assert.throws(() => assertShapeTweenMaskPng(framePng(true), "middle frame", 6), /first and last frame only/);
+});
+
+/**
+ * Pose matrix the live fixture's eased span ends on: scale 0.7/0.6, rotation 25, skewX 12.
+ * Element.skewX is the second axis angle, so c/d use rotation + skew; rotation reads NaN then.
+ */
+const INSTANCE_MASK_TURN_END = [
+    0.7 * Math.cos((25 * Math.PI) / 180),
+    0.7 * Math.sin((25 * Math.PI) / 180),
+    -0.6 * Math.sin((37 * Math.PI) / 180),
+    0.6 * Math.cos((37 * Math.PI) / 180),
+    250,
+    260,
+].join(",");
+
+/**
+ * Builds the readback rows the live Classic-instance mask fixture returns (pose matrix and skew
+ * values from the probe verification-runs/mask-instance-probe-20261129T090101Z-props). The exporter
+ * reads one mask layer per scope, so the fixture holds one pair.
+ * @returns Tab-delimited readback text.
+ */
+function instanceMaskReadback() {
+    const turnEnd = INSTANCE_MASK_TURN_END;
+    return [
+        "layer\t0\tmask_turn\tmask\t\t1\t12",
+        "layer\t1\tmasked_turn\tmasked\tmask_turn\t1\t12",
+        `masked\tmasked_turn\t${MASK_INSTANCE_TURN_MASKED_RECT.left}\t${MASK_INSTANCE_TURN_MASKED_RECT.top}\t${MASK_INSTANCE_TURN_MASKED_RECT.right}\t${MASK_INSTANCE_TURN_MASKED_RECT.bottom}\t4\tsolid\t#0000FF`,
+        "pose\tmask_turn\t0\t1,0,0,1,220,240\tmotion\t50\t1\t1\t0\t0\t0",
+        `pose\tmask_turn\t11\t${turnEnd}\tnone\t50\t0.7\t0.6\tNaN\t12\t25`,
+        `symbol\t${MASK_INSTANCE_SYMBOL_RECT.left}\t${MASK_INSTANCE_SYMBOL_RECT.top}\t${MASK_INSTANCE_SYMBOL_RECT.right}\t${MASK_INSTANCE_SYMBOL_RECT.bottom}\t4\tsolid\t#00FF00\t1\tgraphic`,
+        `document\t#FFFFFF\t${WIDTH}\t${HEIGHT}`,
+    ].join("\n");
+}
+
+test("Classic instance mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildInstanceMaskFixtureCode("file:///tmp/lottie-mask-instance-smoke.fla");
+    // The generated row reader must use character codes, not escapes the host template literal eats.
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /addNewItem\("graphic", SYMBOL_NAME\)/, "the fixture creates the mask symbol");
+    assert.match(code, /addItemToDocument\(\{ x: x, y: y \}, SYMBOL_NAME\)/, "the instance is placed");
+    assert.match(code, /timeline\.createMotionTween\(0, LAST\)/, "the mask layer authors a Classic span");
+    assert.match(code, /frames\[0\]\.tweenEasing = 50/, "the eased span keeps its easing");
+    assert.match(code, /turnEnd\.rotation = 25/, "the eased span ends rotated");
+    assert.match(code, /turnEnd\.skewX = 12/, "the eased span ends skewed");
+    // The exporter reads one mask layer per scope; two mask layers make it omit every pair.
+    assert.equal(code.match(/addMaskPair\("/g)?.length, 1, "the fixture authors one mask pair");
+    assert.match(code, /symbolItem\.timeline/, "the symbol shape is read without entering edit mode");
+    // doc.selection adds to the inherited selection and addItemToDocument selects the new instance,
+    // so the fixture must clear it first or the one-element readback guard trips (live run
+    // verification-runs/lottie-render-2026-11-29T09-29-17-724Z-68477).
+    assert.match(
+        code,
+        /doc\.selectNone\(\);\s*doc\.selection = \[timeline\.layers\[selectionIndex\]\.frames\[0\]\.elements\[0\]\]/,
+        "the fixture clears the inherited selection before asking for one element",
+    );
+    const directory = await mkdtemp(join(tmpdir(), "mask-instance-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("Classic instance mask readback requires the Classic span, eased pose and probe geometry", () => {
+    assert.doesNotThrow(() => assertInstanceMaskReadback(instanceMaskReadback()));
+    const poses = instanceMaskFixturePoses(instanceMaskReadback());
+    assert.equal(poses.turn.start.length, 4);
+    // A static mask layer, a terminal keyframe that starts the span, or a missing easing is not this fixture.
+    assert.throws(
+        () =>
+            assertInstanceMaskReadback(
+                instanceMaskReadback().replace("\t0\t1,0,0,1,220,240\tmotion", "\t0\t1,0,0,1,220,240\tnone"),
+            ),
+        /starts a Classic span/,
+    );
+    assert.throws(
+        () => assertInstanceMaskReadback(instanceMaskReadback().replace("\tnone\t50\t0.7", "\tmotion\t50\t0.7")),
+        /terminal keyframe is not tweened/,
+    );
+    assert.throws(
+        () =>
+            assertInstanceMaskReadback(
+                instanceMaskReadback().replace("1,0,0,1,220,240\tmotion\t50", "1,0,0,1,220,240\tmotion\t0"),
+            ),
+        /keeps its authored easing/,
+    );
+    assert.throws(
+        () => assertInstanceMaskReadback(instanceMaskReadback().replace("\t0.7\t0.6\tNaN", "\t1\t0.6\tNaN")),
+        /ends at scaleX 0.7/,
+    );
+    assert.throws(
+        () => assertInstanceMaskReadback(instanceMaskReadback().replace("\tNaN\t12\t25", "\tNaN\t0\t25")),
+        /ends at skewX 12 degrees/,
+    );
+    // A mask symbol with two frames is rejected by the exporter, so the fixture must read one.
+    assert.throws(
+        () => assertInstanceMaskReadback(instanceMaskReadback().replace("graphic", "movie clip")),
+        /Graphic item/,
+    );
+    // The pixel probes composite over white; a non-white stage background invalidates them.
+    assert.throws(
+        () => assertInstanceMaskReadback(instanceMaskReadback().replace("\t#FFFFFF\t", "\t#000000\t")),
+        /pixel probes rely on white/,
+    );
+    // The probe geometry must discriminate: an eased window that never moves or shrinks cannot prove
+    // clipping of its start corner.
+    assert.throws(
+        () =>
+            instanceMaskFixturePoses(
+                instanceMaskReadback().replace(
+                    `\t11\t${INSTANCE_MASK_TURN_END}\tnone`,
+                    "\t11\t1,0,0,1,220,240\tnone\t50\t1\t1\tNaN\t0\t0",
+                ),
+            ),
+        /clips its start corner/,
+    );
+});
+
+/**
+ * Builds one ordered closed path from a stage quad.
+ * @param quad Four stage points in corner order.
+ * @returns Lottie path value.
+ */
+function quadPath(quad) {
+    return paddedPath(quad, quad.length);
+}
+
+/**
+ * Builds the exported animation the live Classic-instance masks write.
+ * @param poses Measured mask quads.
+ * @returns Lottie animation JSON.
+ */
+function instanceMaskAnimation(poses) {
+    /**
+     * Builds one rectangle path.
+     * @param rect Rectangle bounds.
+     * @returns Lottie path value.
+     */
+    const rectPath = (rect) =>
+        quadPath([
+            [rect.left, rect.top],
+            [rect.right, rect.top],
+            [rect.right, rect.bottom],
+            [rect.left, rect.bottom],
+        ]);
+    /**
+     * Builds one masked layer with its animated instance mask.
+     * @param quads Start and end mask quads.
+     * @param rect Masked contour rectangle.
+     * @returns Lottie layer.
+     */
+    const layer = (quads, rect) => {
+        const keys = Array.from({ length: MASK_INSTANCE_FRAMES }, (_, frame) => ({
+            t: frame,
+            s: [quadPath(frame === MASK_INSTANCE_FRAMES - 1 ? quads.end : quads.start)],
+            h: 1,
+        }));
+        keys.push({ t: MASK_INSTANCE_FRAMES, s: [quadPath(quads.end)] });
+        return {
+            ty: 4,
+            // The exporter names a shape layer after its element, not after the Animate layer.
+            nm: "Rectangle",
+            hasMask: true,
+            masksProperties: [
+                { inv: false, mode: "a", pt: { a: 1, k: keys }, o: { a: 0, k: 100 }, x: { a: 0, k: 0 }, nm: "Mask" },
+            ],
+            shapes: [{ ty: "sh", ks: { a: 0, k: rectPath(rect) } }],
+        };
+    };
+    return {
+        w: WIDTH,
+        h: HEIGHT,
+        layers: [layer(poses.turn, MASK_INSTANCE_TURN_MASKED_RECT)],
+    };
+}
+
+test("Classic instance mask export assertion requires per-frame hold keys over the readback quad", () => {
+    const poses = instanceMaskFixturePoses(instanceMaskReadback());
+    const animation = instanceMaskAnimation(poses);
+    assert.doesNotThrow(() => assertInstanceMaskJson(animation, poses));
+    // A static mask would drop the animated path the moving instance needs.
+    const staticMask = instanceMaskAnimation(poses);
+    staticMask.layers[0].masksProperties[0].pt.a = 0;
+    assert.throws(() => assertInstanceMaskJson(staticMask, poses), /writes an animated path/);
+    // An interpolating key would drift off Animate's per-frame matrix.
+    const interpolating = instanceMaskAnimation(poses);
+    interpolating.layers[0].masksProperties[0].pt.k[3].h = 0;
+    assert.throws(() => assertInstanceMaskJson(interpolating, poses), /per-frame mask keys hold/);
+    // The terminal key must use the eased end pose, not the start pose.
+    const wrongEnd = instanceMaskAnimation(poses);
+    wrongEnd.layers[0].masksProperties[0].pt.k[MASK_INSTANCE_FRAMES - 1].s = [quadPath(poses.turn.start)];
+    assert.throws(() => assertInstanceMaskJson(wrongEnd, poses), /last mask key uses the end pose/);
+    // A missing masked layer is a failure, not a skip; the lookup never depends on the layer name,
+    // so only a layer without hasMask or a missing layer fails.
+    const renamed = instanceMaskAnimation(poses);
+    renamed.layers[0].nm = "other";
+    assert.doesNotThrow(() => assertInstanceMaskJson(renamed, poses));
+    const missing = instanceMaskAnimation(poses);
+    missing.layers.pop();
+    assert.throws(() => assertInstanceMaskJson(missing, poses), /no drawable layer/);
+    const unmarked = instanceMaskAnimation(poses);
+    unmarked.layers[0].hasMask = false;
+    assert.throws(() => assertInstanceMaskJson(unmarked, poses), /carries hasMask/);
+});
+
+test("Classic instance mask pixel probe requires the eased window to clip", () => {
+    const poses = instanceMaskFixturePoses(instanceMaskReadback());
+    /**
+     * Builds a white stage with blue only where the probes are covered.
+     * @param covered Which probes show the masked fill.
+     * @returns Decoded PNG.
+     */
+    const probePng = (covered) => {
+        const png = new PNG({ width: WIDTH, height: HEIGHT });
+        png.data.fill(255);
+        for (const point of covered) {
+            setOpaquePixel(png, point[0], point[1], [0, 0, 255]);
+        }
+        return png;
+    };
+    const { probes } = poses;
+    assert.doesNotThrow(() =>
+        assertInstanceMaskFramePng(probePng([probes.inside, probes.startOnly]), "first frame", 0, probes),
+    );
+    assert.doesNotThrow(() => assertInstanceMaskFramePng(probePng([probes.inside]), "last frame", 11, probes));
+    // A masked shape drawn outside the window is the unmasked leak this probe exists for.
+    assert.throws(
+        () => assertInstanceMaskFramePng(probePng([probes.inside, probes.outside]), "last frame", 11, probes),
+        /clips the masked shape outside the window/,
+    );
+    // The shrinking window must clip its start corner on the last frame.
+    assert.throws(
+        () => assertInstanceMaskFramePng(probePng([probes.inside, probes.startOnly]), "last frame", 11, probes),
+        /clips its start corner/,
+    );
 });
