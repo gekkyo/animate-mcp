@@ -1,4 +1,4 @@
-/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); K: frame, shapeIndex, mask orientation (1 or -1), points (one static closed contour attached as that shape layer's mask); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha, or an instance slot's keyed opacity); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY, encoded item; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
+/** META: path, name, frameRate, width, height, totalFrameCount, startFrameIndex, endFrameIndex; D: frame, encoded layer, kind, reason (an unencoded token, empty when the kind has none); S: frame, shapeIndex, encoded layer, fill, orientation, points, strokeColor, strokeWidth, cap, join, miterLimit, pathIndex; a fill is a solid color, empty, or `gf,<1|2>,<colors>,<positions>,<a>;<b>;<c>;<d>;<tx>;<ty>,<extend|repeat|reflect>` (a static gradient over the 819.2 gradient space); K: frame, shapeIndex, mask orientation (1 or -1), points (one closed contour attached as that shape layer's mask; one row per exported frame, and a straight contour may have any vertex count from 3 up because a Shape-tweened mask changes it per frame; identical rows are a static mask, differing rows are those per-frame contours); O: frame, sibling slot, layer opacity 0-100 (a flattened layer's alpha, or an instance slot's keyed opacity); C: start frame, end frame, sibling slot, then `frame,value,nextDelta,nextValue,previousDelta,previousValue` keys separated by `;` (a Motion alpha curve with frame-relative handle times); E: start frame, end frame, shape index, ease; G: start frame, end frame, shape index, ease, pivot x/y, start and end x/y/rotation/scaleX/scaleY, encoded item; A: encoded symbol id, encoded symbol name, symbol frame count, viewport offset x/y; I: sibling index, encoded symbol id, encoded instance name, playback, first frame, visible start, visible end (exclusive), matrix a/b/c/d/tx/ty, instance alpha 0-100, and for movieclip only the simulated playhead per visible frame (comma-separated). An A row starts a symbol section whose S/O/E/G/D rows use the stage grammar in symbol-local frames; its I rows are nested instances. Stage rows precede the A sections. Playback is loop, once, single or movieclip. An instance's visible range is scope-local and must lie inside the parent scope. The viewport offset is non-negative and moves the definition's content into a non-negative precomp viewport. Encoded text uses encodeURIComponent. */
 /** Animate playback modes carried by an I row; a MovieClip follows its runtime playhead. */
 export type SymbolPlayback = "loop" | "once" | "single" | "movieclip";
 const PLAYBACKS: SymbolPlayback[] = ["loop", "once", "single", "movieclip"];
@@ -66,8 +66,8 @@ export type ExportInstance = {
 };
 /** One flattened layer's alpha at one scope-local frame. */
 export type LayerOpacity = { frame: number; slot: number; alpha: number };
-/** One static mask attached to a stage shape slot: the mask contour in stage coordinates. */
-export type ExportMask = { slot: number; shape: ExportShape };
+/** One mask row: the mask contour at one exported frame, attached to that stage shape slot. */
+export type ExportMask = { frame: number; slot: number; shape: ExportShape };
 /** One Motion alpha curve key: frame, value and its outgoing/incoming handles in frames. */
 export type LayerOpacityCurveKey = {
     frame: number;
@@ -234,18 +234,21 @@ function parseGradientFill(text: string, where: string): ExportGradient {
  * @param rawPoints Semicolon-separated points with optional quadratic controls.
  * @param closed Whether the contour is closed.
  * @param where Scope description used in errors.
+ * @param allowPolygon Whether a straight closed contour may have any vertex count from 3 up (a
+ *     Shape-tweened mask's per-frame contour) instead of the four-corner rectangle.
  * @returns Vertices and incoming/outgoing relative tangents.
  */
 function parseContourGeometry(
     rawPoints: string,
     closed: boolean,
     where: string,
+    allowPolygon = false,
 ): { vertices: [number, number][]; inTangents: [number, number][]; outTangents: [number, number][] } {
     const points = rawPoints.split(";").map((point) => point.split(",").map(Number));
     const curved = points.some((point) => point.length === 4);
     let invalidPointCount = points.length < 2;
     if (closed && !curved) {
-        invalidPointCount = points.length !== 4;
+        invalidPointCount = allowPolygon ? points.length < 3 : points.length !== 4;
     }
     if (
         invalidPointCount ||
@@ -369,13 +372,15 @@ function parseShapeRow(
 }
 
 /**
- * Parses one static mask row.
+ * Parses one mask row for one exported frame.
  * @param fields Row fields.
+ * @param localFrame Zero-based scope frame.
  * @param where Scope description used in errors.
  * @returns Masked sibling slot and the closed mask contour.
  */
-function parseMaskRow(fields: string[], where: string): ExportMask {
-    // K: frame, masked shape index, orientation, points; the JSFL only writes a static contour.
+function parseMaskRow(fields: string[], localFrame: number, where: string): ExportMask {
+    // K: frame, masked shape index, orientation, points; one row per exported frame. A static mask
+    // repeats one contour; a Shape-tweened mask carries Animate's converted contour for that frame.
     const [, , slotText, orientation, rawPoints] = fields;
     const slot = Number(slotText);
     if (
@@ -389,8 +394,13 @@ function parseMaskRow(fields: string[], where: string): ExportMask {
         throw new Error(`Animate returned an invalid Lottie mask${where}.`);
     }
     return {
+        frame: localFrame,
         slot,
-        shape: { layer: "", closed: true, ...parseContourGeometry(rawPoints, true, `${where} in a mask`) },
+        shape: {
+            layer: "",
+            closed: true,
+            ...parseContourGeometry(rawPoints, true, `${where} in a mask`, true),
+        },
     };
 }
 
@@ -1109,7 +1119,7 @@ export function parseExtraction(
             }
             frames[localFrame][slot] = shape;
         } else if (rowType === "K") {
-            masks.push(parseMaskRow(fields, ` at frame ${absoluteFrame + 1}`));
+            masks.push(parseMaskRow(fields, absoluteFrame - startFrameIndex, ` at frame ${absoluteFrame + 1}`));
         } else if (rowType === "O") {
             const opacity = parseOpacityRow(fields, absoluteFrame - startFrameIndex);
             if (opacities.some((entry) => entry.frame === opacity.frame && entry.slot === opacity.slot)) {

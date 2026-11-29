@@ -17,6 +17,8 @@
         // Tween conversion outcomes and Motion sampling results.
         tweenMovieScriptPlans: {}, tweenItems: {}, bakeResults: {},
         motionMatrices: {}, motionAlphas: {}, classicAlphas: {},
+        // Converted Shape spans of stage mask layers, by layer index; the mask plan reads only these.
+        maskShapeSpans: {},
         motionAlphaCurves: {}, motionAlphaCurveFrames: {},
         motionTransformData: {}, motionTransformFrames: {}, motionTransformEmitted: {}, motionCurveFrameKeys: {},
         motionSpanEnds: {}, motionSpanStarts: {}, motionSpanDisabled: {},
@@ -603,6 +605,7 @@
         state.movieScriptPlans = {};
         state.bakeResults = {};
         state.classicAlphas = {};
+        state.maskShapeSpans = {};
         state.motionMatrices = {};
         state.motionAlphas = {};
         state.motionAlphaCurves = {};

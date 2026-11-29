@@ -125,6 +125,42 @@ function endSwapBakeFrames(frames, start, end, itemName, multiFrame) {
 }
 
 /**
+ * Converts a stage mask layer's Shape spans on the disposable copy and records their bounds.
+ * Animate makes every span frame its own keyframe holding the true intermediate contour, which the
+ * mask plan reads (probe verification-runs/mask-shape-tween-probe-20261129T073420Z). Other mask
+ * spans stay unconverted and the pair is omitted with its `mask` diagnostic.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param spanTimeline Timeline of the disposable copy.
+ * @param layerIndex Zero-based mask layer index.
+ * @param from First zero-based frame that must be baked.
+ * @param to Last zero-based frame that must be baked.
+ */
+function convertMaskSpans(state, spanTimeline, layerIndex, from, to) {
+    var frames = spanTimeline.layers[layerIndex].frames;
+    var spanIndex = 0;
+    while (spanIndex < frames.length) {
+        var frame = frames[spanIndex];
+        var readLength = Number(frame && frame.duration);
+        var validLength = isFinite(readLength) && readLength > 0 && Math.floor(readLength) === readLength;
+        var next = spanIndex + (validLength ? readLength : 1);
+        if (frame && frame.tweenType === "shape" && validLength && Number(frame.startFrame) === spanIndex &&
+            spanIndex <= to && next - 1 >= from && frames[next]) {
+            try {
+                spanTimeline.currentLayer = layerIndex;
+                spanTimeline.convertToKeyframes(spanIndex, next);
+                var spanKey = "$" + layerIndex, layerSpans = state.maskShapeSpans[spanKey] || [];
+                layerSpans.push({ start: spanIndex, end: next });
+                state.maskShapeSpans[spanKey] = layerSpans;
+            } catch (convertError) {
+                // The unconverted frames fail the mask plan's keyframe check, so the pair is omitted
+                // with `mask`; it is never exported unmasked.
+            }
+        }
+        spanIndex = next;
+    }
+}
+
+/**
  * Converts tween spans of one timeline to keyframes and records the conversion outcomes.
  * Spans stay unconverted when they change a brightness, tint or advanced color effect and report
  * `color-effect`, when Animate refuses the conversion, or when readback shows frames that are still
@@ -154,7 +190,13 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
     groupState.groupSlots = groupSlots[mapKey] || (groupSlots[mapKey] = {});
     for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
         var spanLayerInfo = spanTimeline.layers[spanLayer];
-        if (spanLayerInfo.layerType === "mask" || spanLayerInfo.layerType === "masked") continue;
+        // A mask layer writes no drawable row, so only its Shape span needs converting: the mask
+        // plan reads one contour per converted frame. Motion and Classic mask spans stay omitted.
+        if (spanLayerInfo.layerType === "mask") {
+            if (stageScope) convertMaskSpans(state, spanTimeline, spanLayer, from, to);
+            continue;
+        }
+        if (spanLayerInfo.layerType === "masked") continue;
         keyframeStarts[spanLayer] = authoringKeyframeStarts(spanLayerInfo.frames, from, to);
         var spanIndex = 0;
         var layerGroups = [], layerTweens = 0;

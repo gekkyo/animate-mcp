@@ -4,6 +4,7 @@ import type {
     LottieKey,
     LottieLayer,
     LottieMask,
+    LottiePath,
     LottieStaticTransform,
     LottieTimeRemap,
     LottieValue,
@@ -235,17 +236,53 @@ function sameStaticContour(frames: readonly (ExportShape | undefined)[]): boolea
 }
 
 /**
- * Builds one static Lottie mask from a stage mask contour.
- * @param shape Mask contour in stage coordinates.
+ * Builds one Lottie mask from one slot's per-frame stage contours.
+ * A slot whose rows repeat one contour stays the static `a: 0` mask; a Shape-tweened mask writes a
+ * hold key per exported frame for Animate's converted contour, padded to one vertex count because
+ * lottie-web fixes an animated path's length from the first key.
+ * @param masks Mask rows of one slot.
+ * @param slot Sibling slot the mask belongs to.
+ * @param frameCount Exported frame count.
  * @returns Lottie masksProperties entry.
  */
-function maskProperty(shape: ExportShape): LottieMask {
+function maskProperty(masks: readonly ExportMask[], slot: number, frameCount: number): LottieMask {
+    // masksBySlot only holds slots that received at least one K row.
+    const opacity = { a: 0 as const, k: 100 };
+    const expansion = { a: 0 as const, k: 0 };
+    // The JSFL writes one K row per exported frame; a gap would hold a contour over frames it does
+    // not describe, so refuse the slot before choosing the static or the animated form.
+    const ordered = [...masks].sort((left, right) => left.frame - right.frame);
+    if (ordered.length !== frameCount || ordered.some((mask, index) => mask.frame !== index)) {
+        throw new Error(`Animate returned an incomplete Lottie mask in slot ${slot}.`);
+    }
+    const first = ordered[0].shape;
+    if (ordered.every((mask) => sameParentContour(first, mask.shape))) {
+        return {
+            inv: false,
+            mode: "a",
+            pt: { a: 0, k: pathShape(first, first.vertices.length) },
+            o: opacity,
+            x: expansion,
+            nm: "Mask",
+        };
+    }
+    // lottie-web fixes an animated path's length from the first key, so every contour is padded to
+    // the span's maximum vertex count (properties.ts pathShape), like the flattened shape path; an
+    // unpadded shorter key renders truncated to the first key's vertices.
+    const vertexCount = Math.max(...ordered.map((mask) => mask.shape.vertices.length));
+    const keys: LottieKey<LottiePath[]>[] = ordered.map((mask) => ({
+        t: mask.frame,
+        s: [pathShape(mask.shape, vertexCount)],
+        h: 1,
+    }));
+    const last = ordered[ordered.length - 1].shape;
+    keys.push({ t: frameCount, s: [pathShape(last, vertexCount)] });
     return {
         inv: false,
         mode: "a",
-        pt: { a: 0, k: pathShape(shape, shape.vertices.length) },
-        o: { a: 0, k: 100 },
-        x: { a: 0, k: 0 },
+        pt: { a: 1, k: keys },
+        o: opacity,
+        x: expansion,
         nm: "Mask",
     };
 }
@@ -267,15 +304,18 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
     const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
     let nextExtraLayerIndex = maxShapeIndex + 2;
     const emitted: { index: number; pathIndex: number; layer: LottieLayer }[] = [];
-    // The JSFL writes one K row per exported frame for the one supported static mask; every row
-    // of one slot must carry the same contour, because Lottie would animate a differing pt key.
-    const masksBySlot = new Map<number, ExportShape>();
+    // The JSFL writes one K row per exported frame for the one supported mask slot; identical rows
+    // are a static mask, differing rows are a Shape-tweened mask's converted per-frame contours.
+    const masksBySlot = new Map<number, ExportMask[]>();
     for (const mask of scope.masks) {
-        const existing = masksBySlot.get(mask.slot);
-        if (existing && !sameParentContour(existing, mask.shape)) {
-            throw new Error(`Animate returned a changing Lottie mask in slot ${mask.slot}.`);
+        const rows = masksBySlot.get(mask.slot) ?? [];
+        if (rows.some((row) => row.frame === mask.frame)) {
+            throw new Error(
+                `Animate returned duplicate Lottie mask rows in slot ${mask.slot} at frame ${scope.frameBase + mask.frame + 1}.`,
+            );
         }
-        masksBySlot.set(mask.slot, mask.shape);
+        rows.push(mask);
+        masksBySlot.set(mask.slot, rows);
     }
     const appliedMaskSlots = new Set<number>();
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
@@ -590,7 +630,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     op: frameCount,
                     st: 0,
                     bm: 0,
-                    ...(mask ? { hasMask: true, masksProperties: [maskProperty(mask)] } : {}),
+                    ...(mask ? { hasMask: true, masksProperties: [maskProperty(mask, shapeIndex, frameCount)] } : {}),
                 },
             });
             if (mask) {

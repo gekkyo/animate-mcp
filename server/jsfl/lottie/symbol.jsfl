@@ -407,7 +407,15 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
             var layer = sourceTimeline.layers[stageLayer];
             var frame = layer.frames[stageFrame];
             var elements = frame ? frame.elements : null;
-            if (!elements || layer.layerType === "mask" || layer.layerType === "masked") continue;
+            if (!elements) continue;
+            if (layer.layerType === "mask") {
+                // A stage mask's Shape span is converted on the disposable copy so every frame
+                // carries its own mask contour; Classic and Motion mask spans stay omitted. Every
+                // in-span frame reads "shape", so a span starting before the range still triggers it.
+                if (frame.tweenType === "shape") found = true;
+                continue;
+            }
+            if (layer.layerType === "masked") continue;
             if (isBakeableTween(frame)) found = true;
             for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                 var element = elements[elementIndex];

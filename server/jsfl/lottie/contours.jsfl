@@ -428,10 +428,12 @@ function gradientWireText(gradient) {
 /**
  * Extracts one contour with an optional fill and uniform solid stroke.
  * @param shape Raw Animate shape.
+ * @param allowPolygon Whether a straight contour may have any vertex count from 3 up and skip the
+ *     axis-aligned rectangle check (a Shape-tweened mask's intermediate contour).
  * @returns Extracted fill/stroke/orientation/points, plus a diagnostic when an ignored interior
  *   fill was dropped, or an unsupported kind.
  */
-function readRectangle(shape) {
+function readRectangle(shape, allowPolygon) {
     var contours = shape.contours;
     if (!contours || !contours.length) {
         return { kind: "open-contour" };
@@ -641,10 +643,15 @@ function readRectangle(shape) {
     if (gradient && stroke) {
         return { kind: "non-solid-fill" };
     }
-    if (!curved && points.length !== 4) {
+    if (!curved && (allowPolygon ? points.length < 3 : points.length !== 4)) {
         return { kind: "curve" };
     }
     if (curved) {
+        return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
+            points: points, diagnostic: diagnostic };
+    }
+    // A Shape-tweened mask's intermediate contour is any straight polygon, not a rectangle.
+    if (allowPolygon) {
         return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
             points: points, diagnostic: diagnostic };
     }

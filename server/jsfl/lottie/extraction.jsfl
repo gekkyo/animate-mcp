@@ -264,9 +264,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var retries = 0;
     var extracted = false;
     var previousTimeline = null;
-    // The supported static mask pair (stage only) is resolved once per scope; every retry reads
+    // The supported mask pair (stage only) is resolved once per scope; every retry reads
     // the same layers, and an unsupported pair keeps the existing omission and `mask` diagnostic.
-    var maskPlans = readMaskPlans(scopeTimeline, from, to, isStage);
+    var maskPlans = readMaskPlans(state, scopeTimeline, from, to, isStage);
     // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
     var motionOmittedBaseline = state.motionOmittedCount;
     scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;
@@ -400,8 +400,11 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                                 // layer's content on some frame: omit the pair instead of masking it.
                                 throw { exportKind: "mask-slot", layer: layerIndex };
                             }
-                            output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + layerMaskPlan.orientation +
-                                "|" + maskPointsText(layerMaskPlan.points));
+                            // One K row per exported frame: a static mask repeats its contour, a
+                            // Shape-tween span carries that converted frame's contour.
+                            var maskContour = layerMaskPlan.contours[frameIndex];
+                            output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + maskContour.orientation +
+                                "|" + maskPointsText(maskContour.points));
                         }
                     }
                     for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {

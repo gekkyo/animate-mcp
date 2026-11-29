@@ -9,9 +9,18 @@ import { HEIGHT, WIDTH } from "../smoke/lib/lottie/render/fixtures.mjs";
 import {
     assertMaskPixelsPng,
     assertMaskReadback,
+    assertShapeTweenMaskJson,
+    assertShapeTweenMaskPng,
+    assertShapeTweenMaskReadback,
     assertTweenMovementMatchesReadback,
+    buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
     MASK_RECT,
+    MASK_TWEEN_END_POINTS,
+    MASK_TWEEN_FRAMES,
+    MASK_TWEEN_MASKED_RECT,
+    MASK_TWEEN_PROBES,
+    MASK_TWEEN_START_RECT,
 } from "../smoke/lib/lottie/render/sections-mask.mjs";
 import { assertMotionBoundsFixtureState, assertTweenDocumentUnchanged } from "../smoke/lib/lottie/tween/assertions.mjs";
 import { compareLottieFrames, toolHandler } from "../smoke/lib/smoke-lib.mjs";
@@ -338,4 +347,199 @@ test("tween movement assertion compares export against fixture readback in stage
         () => assertTweenMovementMatchesReadback(readback0, readback1, offset0, offset1),
         /exported tween frame 0 left 75 matches fixture readback 30/,
     );
+});
+
+test("Shape-tween mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildShapeTweenMaskFixtureCode("file:///tmp/lottie-mask-shape-tween-smoke.fla");
+    // The generated row reader must use character codes, not escapes the host template literal eats.
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /frames\[0\]\.tweenType = "shape"/, "the fixture authors the Shape span");
+    assert.match(code, /endPath\.makeShape\(false, true\)/, "the terminal keyframe is a filled end polygon");
+    assert.match(code, /doc\.deleteSelection\(\)/, "the copied start rectangle is removed before the end shape");
+    assert.match(code, /pushTweenRow\(0\)/);
+    const directory = await mkdtemp(join(tmpdir(), "mask-shape-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live Shape-tween mask fixture returned (shape of
+ * verification-runs/mask-shape-tween-probe-20261129T073420Z).
+ * @returns Tab-delimited readback text.
+ */
+function shapeTweenMaskReadback() {
+    return [
+        "layer\t0\tmask_layer\tmask\t\t1\t12",
+        "layer\t1\tmasked_layer\tmasked\tmask_layer\t1\t12",
+        "mask-start\t100\t100\t260\t220\t4\tsolid\t#00FF00",
+        "mask-end\t4\t2\t10\t150\t90\t420\t250",
+        "tween\t0\t0\t11\tshape\t1\t1,0,0,1,0,0",
+        "tween\t6\t0\t11\tshape\t1\t1,0,0,1,0,0",
+        "tween\t11\t11\t1\tnone\t1\t1,0,0,1,0,0",
+        "masked\t0\t60\t60\t470\t320\t4\tsolid\t#0000FF",
+        "masked\t11\t60\t60\t470\t320\t4\tsolid\t#0000FF",
+    ].join("\n");
+}
+
+test("Shape-tween mask readback requires the authored span, matrix and masked rectangle", () => {
+    assert.doesNotThrow(() => assertShapeTweenMaskReadback(shapeTweenMaskReadback()));
+    // A Classic tween, an unconverted terminal keyframe or a moved mask is not this fixture.
+    assert.throws(
+        () => assertShapeTweenMaskReadback(shapeTweenMaskReadback().replace("\t11\tshape\t1\t", "\t11\tmotion\t1\t")),
+        /Shape tween/,
+    );
+    assert.throws(
+        () => assertShapeTweenMaskReadback(shapeTweenMaskReadback().replace("\t11\t1\tnone\t", "\t10\t1\tnone\t")),
+        /terminal keyframe starts on the last frame/,
+    );
+    // A translated mask would ride a non-identity matrix, so its raw contour is not stage-space.
+    assert.throws(
+        () =>
+            assertShapeTweenMaskReadback(
+                shapeTweenMaskReadback().replace("\t1\tnone\t1\t1,0,0,1,0,0", "\t1\tnone\t1\t1,0,0,1,20,0"),
+            ),
+        /identity matrix/,
+    );
+    assert.throws(
+        () =>
+            assertShapeTweenMaskReadback(
+                shapeTweenMaskReadback().replace("\t100\t100\t260\t220\t", "\t100\t100\t160\t220\t"),
+            ),
+        /mask start bounds/,
+    );
+    assert.throws(
+        () => assertShapeTweenMaskReadback(shapeTweenMaskReadback().replace("masked\t0\t60", "masked\t0\t70")),
+        /masked bounds/,
+    );
+});
+
+/**
+ * Builds one padded straight path for the exported-mask assertion.
+ * @param points Vertices.
+ * @param count Padded vertex count.
+ * @returns Lottie path value.
+ */
+function paddedPath(points, count) {
+    const vertices = points.map((point) => [...point]);
+    while (vertices.length < count) {
+        vertices.push([...vertices.at(-1)]);
+    }
+    return { c: true, v: vertices, i: vertices.map(() => [0, 0]), o: vertices.map(() => [0, 0]) };
+}
+
+/**
+ * Builds the exported animation shape the live Shape-tween mask writes.
+ * @returns Lottie animation JSON.
+ */
+function animatedMaskAnimation() {
+    const start = [
+        [MASK_TWEEN_START_RECT.left, MASK_TWEEN_START_RECT.bottom],
+        [MASK_TWEEN_START_RECT.right, MASK_TWEEN_START_RECT.bottom],
+        [MASK_TWEEN_START_RECT.right, MASK_TWEEN_START_RECT.top],
+        [MASK_TWEEN_START_RECT.left, MASK_TWEEN_START_RECT.top],
+    ];
+    const middle = MASK_TWEEN_END_POINTS.map(([x, y]) => [x - 30, y - 20]);
+    const keys = Array.from({ length: MASK_TWEEN_FRAMES }, (_, frame) => {
+        let points = middle;
+        if (frame === 0) {
+            points = start;
+        } else if (frame === MASK_TWEEN_FRAMES - 1) {
+            points = MASK_TWEEN_END_POINTS;
+        }
+        return { t: frame, s: [paddedPath(points, 6)], h: 1 };
+    });
+    keys.push({ t: MASK_TWEEN_FRAMES, s: [paddedPath(MASK_TWEEN_END_POINTS, 6)] });
+    return {
+        w: WIDTH,
+        h: HEIGHT,
+        layers: [
+            {
+                ty: 4,
+                hasMask: true,
+                masksProperties: [
+                    {
+                        inv: false,
+                        mode: "a",
+                        pt: { a: 1, k: keys },
+                        o: { a: 0, k: 100 },
+                        x: { a: 0, k: 0 },
+                        nm: "Mask",
+                    },
+                ],
+                shapes: [
+                    {
+                        ty: "sh",
+                        ks: {
+                            a: 0,
+                            k: paddedPath(
+                                [
+                                    [MASK_TWEEN_MASKED_RECT.left, MASK_TWEEN_MASKED_RECT.top],
+                                    [MASK_TWEEN_MASKED_RECT.right, MASK_TWEEN_MASKED_RECT.top],
+                                    [MASK_TWEEN_MASKED_RECT.right, MASK_TWEEN_MASKED_RECT.bottom],
+                                    [MASK_TWEEN_MASKED_RECT.left, MASK_TWEEN_MASKED_RECT.bottom],
+                                ],
+                                4,
+                            ),
+                        },
+                    },
+                ],
+            },
+        ],
+    };
+}
+
+test("Shape-tween mask export assertion requires padded hold keys and authored hulls", () => {
+    const animation = animatedMaskAnimation();
+    const measured = assertShapeTweenMaskJson(animation);
+    assert.deepEqual(measured.vertexCounts, Array(MASK_TWEEN_FRAMES + 1).fill(6));
+    const property = animation.layers[0].masksProperties[0];
+    // An unpadded shorter key renders truncated in lottie-web, so the assertion must reject it.
+    property.pt.k[5].s = [paddedPath([[150, 170]], 5)];
+    assert.throws(() => assertShapeTweenMaskJson(animation), /shares one vertex count/);
+    // A key that interpolates instead of holding would drift off Animate's per-frame contour.
+    const interpolating = animatedMaskAnimation();
+    interpolating.layers[0].masksProperties[0].pt.k[3].h = 0;
+    assert.throws(() => assertShapeTweenMaskJson(interpolating), /holds instead of interpolating/);
+    const wrongHull = animatedMaskAnimation();
+    wrongHull.layers[0].masksProperties[0].pt.k[MASK_TWEEN_FRAMES - 1].s = [
+        paddedPath([[MASK_TWEEN_START_RECT.left, MASK_TWEEN_START_RECT.top]], 6),
+    ];
+    assert.throws(() => assertShapeTweenMaskJson(wrongHull), /terminal polygon/);
+});
+
+test("Shape-tween mask pixel probe reads the start and terminal windows", () => {
+    /**
+     * Builds a white stage showing blue only where the probe mask covers the masked rectangle.
+     * @param covered Whether the start-only probe pixel is covered.
+     * @returns Decoded PNG.
+     */
+    const framePng = (covered) => {
+        const png = new PNG({ width: WIDTH, height: HEIGHT });
+        png.data.fill(255);
+        for (const [x, y] of [
+            [MASK_TWEEN_PROBES.held.x, MASK_TWEEN_PROBES.held.y],
+            [MASK_TWEEN_PROBES.startOnly.x, MASK_TWEEN_PROBES.startOnly.y],
+        ]) {
+            if (x === MASK_TWEEN_PROBES.startOnly.x && !covered) {
+                continue;
+            }
+            setOpaquePixel(png, x, y, [0, 0, 255]);
+        }
+        return png;
+    };
+    assert.doesNotThrow(() => assertShapeTweenMaskPng(framePng(true), "start frame", 0));
+    assert.doesNotThrow(() => assertShapeTweenMaskPng(framePng(false), "terminal frame", MASK_TWEEN_FRAMES - 1));
+    // The terminal frame must clip the pixel the morphed window no longer covers.
+    assert.throws(
+        () => assertShapeTweenMaskPng(framePng(true), "terminal frame", MASK_TWEEN_FRAMES - 1),
+        /clips the masked fill where the morphed window no longer covers it/,
+    );
+    // A middle frame's interpolated window is not probed by fixed pixels.
+    assert.throws(() => assertShapeTweenMaskPng(framePng(true), "middle frame", 6), /first and last frame only/);
 });
