@@ -8,6 +8,8 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 - Range-dependent work: rule 26 (`Range-dependent conversion`) — span at the range start, end and middle, and a range that starts inside a hold or leading frame after a span.
 - Span/run edges: rule 33 (`Span and run edges`) — span lengths 1, 2 and 3, plus a requested range start or end on the span edge.
 - A tween feature also gets a mixed case: a Classic/Shape span plus a separate non-tween keyframe in the same layer and range.
+- Lifting an omission (e.g. mask/masked layers no longer skipped): grep every place that special-cases that kind (`symbolBounds`/viewport, pivot, bounds) and add a fixture made of ONLY that kind; an extra normal layer or `boundsRect` hides the clipping bug.
+- A new JSFL branch ships its fixture knob and a dedicated test in the same lane.
 
 ## Wire formats
 
