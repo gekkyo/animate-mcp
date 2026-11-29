@@ -137,9 +137,10 @@ function endSwapBakeFrames(frames, start, end, itemName, multiFrame) {
  * @param layerIndex Zero-based mask or masked layer index.
  * @param from First zero-based frame that must be baked.
  * @param to Last zero-based frame that must be baked.
- * @param allowShape Whether a Shape span on this layer is converted (mask layer only).
+ * @param isMaskLayer Whether this layer is the mask layer (a Shape span, or a MovieClip target on a
+ *     Classic span, is converted only there).
  */
-function convertMaskSpans(state, spanTimeline, layerIndex, from, to, allowShape) {
+function convertMaskSpans(state, spanTimeline, layerIndex, from, to, isMaskLayer) {
     var frames = spanTimeline.layers[layerIndex].frames;
     var spanIndex = 0;
     while (spanIndex < frames.length) {
@@ -148,9 +149,11 @@ function convertMaskSpans(state, spanTimeline, layerIndex, from, to, allowShape)
         var validLength = isFinite(readLength) && readLength > 0 && Math.floor(readLength) === readLength;
         var next = spanIndex + (validLength ? readLength : 1);
         var kind = frame && frame.tweenType;
-        // A Classic span converts only when its target is the single-frame Graphic the mask plan
-        // reads; a MovieClip, multi-frame or nested target stays authored and the pair is omitted.
-        var convertible = (allowShape && kind === "shape") || (kind === "motion" && !!maskInstanceFrame(frame));
+        // A Classic span converts only when its target is the single-frame Graphic or MovieClip the
+        // mask plan reads (a MovieClip only on the mask layer, which passes isMaskLayer); a
+        // multi-frame, nested or unsupported target stays authored and the pair is omitted.
+        var convertible = (isMaskLayer && kind === "shape") ||
+            (kind === "motion" && !!maskInstanceFrame(frame, isMaskLayer));
         if (convertible && validLength && Number(frame.startFrame) === spanIndex &&
             spanIndex <= to && next - 1 >= from && frames[next]) {
             try {
@@ -201,9 +204,10 @@ function bakeSpans(state, spanTimeline, scope, from, to) {
     for (var spanLayer = 0; spanLayer < spanTimeline.layers.length; spanLayer++) {
         var spanLayerInfo = spanTimeline.layers[spanLayer];
         // A mask layer writes no drawable row, so only a Shape span or a readable Classic
-        // Graphic-instance span needs converting: the mask plan reads one contour per converted
-        // frame. A masked layer's Classic instance span is converted the same way for its moving
-        // content; its Shape spans and other Classic spans stay omitted.
+        // Graphic/MovieClip mask span needs converting: the mask plan reads one contour per
+        // converted frame. A masked layer's Classic Graphic-content span is converted the same way
+        // for its moving content; its Shape spans, MovieClip content and other Classic spans stay
+        // omitted.
         if (spanLayerInfo.layerType === "mask") {
             if (stageScope) convertMaskSpans(state, spanTimeline, spanLayer, from, to, true);
             continue;

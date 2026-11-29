@@ -86,13 +86,18 @@ function maskPathPoints(mask: { pt: { k: unknown } } | undefined): [number, numb
  * Asserts a rejected mask pair leaves no mask/symbol row and reports both layers as `mask`.
  * @param payload Raw JSFL extraction.
  * @param names Decoded layer names that must carry a `mask` diagnostic.
+ * @param label Optional case label added to failure messages.
  */
-function assertOmittedMaskPair(payload: unknown, names: string[]) {
-    assert.deepEqual(rowsByTag(payload)("K"), []);
-    assert.deepEqual(rowsByTag(payload)("S"), []);
-    assert.ok(rowsByTag(payload)("D").every((row) => row.split("|")[3] === "mask"));
+function assertOmittedMaskPair(payload: unknown, names: string[], label = "") {
+    const where = label ? `${label}: ` : "";
+    assert.deepEqual(rowsByTag(payload)("K"), [], `${where}no K row is written`);
+    assert.deepEqual(rowsByTag(payload)("S"), [], `${where}no S row is written`);
+    assert.ok(
+        rowsByTag(payload)("D").every((row) => row.split("|")[3] === "mask"),
+        `${where}every diagnostic is a mask diagnostic`,
+    );
     for (const name of names) {
-        assert.ok(maskDiagnosticLayers(payload).includes(name), `mask diagnostic names ${name}`);
+        assert.ok(maskDiagnosticLayers(payload).includes(name), `${where}mask diagnostic names ${name}`);
     }
 }
 
@@ -1052,20 +1057,28 @@ test("production export_lottie JSFL omits an instance mask that moves without a 
     assertOmittedMaskPair(result, ["Mask", "Masked"]);
 });
 
-test("production export_lottie JSFL omits an instance mask through an unsupported Classic span", async () => {
+test("production export_lottie JSFL reads a Classic-tweened one-frame MovieClip mask from the converted copy", async () => {
     const matrices: StageMatrix[] = [
         { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
         { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
     ];
-    const { result, error, copyEvents } = await runExportLottieJsfl({
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
         parentFrameCount: 2,
         symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
         stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 0, end: 1, matrices } } },
     });
     assert.equal(error, undefined);
-    // An unsupported mask target never takes the copy: its converted frames could not be read.
-    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
-    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    // The one-frame MovieClip mask takes the same disposable-copy path as its Graphic twin.
+    assert.ok(copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assert.deepEqual(convertCalls, [[0, 0, 1]]);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 2);
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, matrices[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const mask = convert(String(result)).animation.layers[0].masksProperties?.[0];
+    assert.equal(mask?.pt.a, 1, "differing per-frame MovieClip mask contours become an animated mask");
 });
 
 test("production export_lottie JSFL omits a Classic-instance mask when no copy is available", async () => {
@@ -1087,13 +1100,25 @@ test("production export_lottie JSFL omits a Classic-instance mask when no copy i
     assertOmittedMaskPair(result, ["Mask", "Masked"]);
 });
 
-test("production export_lottie JSFL omits a MovieClip-instance mask", async () => {
+test("production export_lottie JSFL exports a static one-frame MovieClip-instance stage mask", async () => {
+    const matrix = { a: 2, b: 0, c: 0, d: 2, tx: 50, ty: 30 };
     const { result, error } = await runExportLottieJsfl({
+        // Only the MovieClip item exists; no Graphic twin or extra normal stage layer is involved.
         symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
-        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", matrix } },
     });
     assert.equal(error, undefined);
-    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    const expected = applyMatrix(localMaskPoints, matrix);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 2);
+    for (const row of kRows) {
+        assert.deepEqual(parseKPoints(row), expected);
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+    const mask = convert(String(result)).animation.layers[0].masksProperties?.[0];
+    assert.equal(mask?.pt.a, 0);
+    assert.deepEqual(mask.pt.k.v, expected);
 });
 
 test("production export_lottie JSFL omits a multi-frame Graphic mask instance", async () => {
@@ -2388,4 +2413,345 @@ test("production export_lottie JSFL keeps a stage mask when the masked raw shape
             [0, 0],
         ],
     });
+});
+
+test("production export_lottie JSFL applies a one-frame MovieClip mask's rotation and scale", async () => {
+    const matrix = poseMatrix(1.2, 0.8, 20, 0, 63, 461.95);
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", matrix } },
+    });
+    assert.equal(error, undefined);
+    const expected = applyMatrix(localMaskPoints, matrix);
+    for (const row of rowsByTag(result)("K")) {
+        assert.deepEqual(parseKPoints(row), expected);
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL composes a one-frame MovieClip mask's inner shape offset", async () => {
+    const innerMatrix = { a: 1, b: 0, c: 0, d: 1, tx: 40, ty: 15 };
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 188 };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", shapeMatrix: innerMatrix }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", matrix } },
+    });
+    assert.equal(error, undefined);
+    const expected = applyMatrix(applyMatrix(localMaskPoints, innerMatrix), matrix);
+    assert.deepEqual(parseKPoints(rowsByTag(result)("K")[0]), expected);
+});
+
+test("production export_lottie JSFL reads a one-frame MovieClip mask authored with convertToSymbol center", async () => {
+    // convertToSymbol("center") leaves the inner element matrix identity, centres the contour on the
+    // symbol origin and compensates in the instance matrix (probe ...-rerun3-20261129T231310Z).
+    const centered: [number, number][] = [
+        [-40, -30],
+        [40, -30],
+        [40, 30],
+        [-40, 30],
+    ];
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 100, ty: 50 };
+    const { result, error } = await runExportLottieJsfl({
+        shapePoints: centered,
+        symbols: [{ name: "MaskConvMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskConvMc", matrix } },
+    });
+    assert.equal(error, undefined);
+    const expected = applyMatrix(centered, matrix);
+    assert.deepEqual(parseKPoints(rowsByTag(result)("K")[0]), expected);
+});
+
+test("production export_lottie JSFL keeps a one-frame MovieClip mask's single-keyframe span static", async () => {
+    const matrix = { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 };
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: {
+            points: [maskPoints],
+            instance: { symbol: "MaskMc", span: { start: 1, end: 1, matrices: [matrix] } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assert.deepEqual(convertCalls, []);
+    const expected = applyMatrix(localMaskPoints, matrix);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 2);
+    for (const row of kRows) {
+        assert.deepEqual(parseKPoints(row), expected);
+    }
+});
+
+test("production export_lottie JSFL reads a one-frame MovieClip mask's Classic span ending inside the range", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 180, ty: 60 },
+    ];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 1,
+        endFrame: 2,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 0, end: 2, matrices } } },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 0, 2]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1"],
+    );
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, matrices[frame]));
+    }
+});
+
+test("production export_lottie JSFL reads a one-frame MovieClip mask's leading hold before its span", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 1, end: 2, matrices } } },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 1, 2]]);
+    const expected = [matrices[0], matrices[0], matrices[1]];
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 3);
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, expected[frame]));
+    }
+});
+
+test("production export_lottie JSFL omits a one-frame MovieClip mask with a non-tween keyframe after its span", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: {
+            points: [maskPoints],
+            instance: {
+                symbol: "MaskMc",
+                span: { start: 0, end: 1, matrices },
+                laterKeyframe: { frame: 2, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 210, ty: 60 } },
+            },
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("convert writes the same masksProperties for MovieClip- and Graphic-instance mask rows", async () => {
+    const matrix = { a: 1.2, b: 0.1, c: -0.2, d: 0.9, tx: 80, ty: 40 };
+    const graphic = await runExportLottieJsfl({
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", matrix } },
+    });
+    const clip = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", matrix } },
+    });
+    assert.equal(graphic.error, undefined);
+    assert.equal(clip.error, undefined);
+    assert.deepEqual(
+        convert(String(clip.result)).animation.layers[0].masksProperties,
+        convert(String(graphic.result)).animation.layers[0].masksProperties,
+    );
+    assert.deepEqual(rowsByTag(clip.result)("D"), []);
+});
+
+test("production export_lottie JSFL omits a multi-frame MovieClip mask", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"]] }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "multi-frame MovieClip");
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with several filled contours", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", innerDuplicateSolid: true }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "several filled contours");
+});
+
+test("production export_lottie JSFL omits a nested definition used as a MovieClip mask", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            { name: "MaskMc", onStage: false, itemType: "movie clip", contents: [["nested:Inner"]] },
+            { name: "Inner", onStage: false },
+        ],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "nested symbol definition");
+});
+
+test("production export_lottie JSFL omits a MovieClip mask whose definition is not a raw shape", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", contents: [["text"]] }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "non-raw-shape content");
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with a stroked contour", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#000000",
+        alpha: 255,
+        thickness: 1,
+        capType: "none",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "MaskMc",
+                onStage: false,
+                itemType: "movie clip",
+                edgeOverrides: Array.from({ length: 4 }, () => ({ stroke })),
+            },
+        ],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "stroked contour");
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with a gradient contour", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", gradientContent: true }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "gradient contour");
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with an interior hole", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", innerNoFill: true }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "interior hole");
+});
+
+test("production export_lottie JSFL takes no copy for an unsupported MovieClip Classic mask", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error, copyEvents } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", contents: [["shape"], ["shape"]] }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 0, end: 1, matrices } } },
+    });
+    assert.equal(error, undefined);
+    // A multi-frame MovieClip target cannot be read after conversion, so the pair avoids the copy.
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "multi-frame MovieClip Classic span");
+});
+
+test("production export_lottie JSFL still omits a one-frame MovieClip as masked content", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "ContentMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], maskedInstance: { symbol: "ContentMc" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL reads a one-frame MovieClip mask's Classic span from a range starting inside it", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 180, ty: 60 },
+    ];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 2,
+        endFrame: 3,
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", span: { start: 0, end: 2, matrices } } },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[0, 0, 2]]);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["1", "2"],
+    );
+    for (const [offset, row] of kRows.entries()) {
+        assert.deepEqual(parseKPoints(row), applyMatrix(localMaskPoints, matrices[1 + offset]));
+    }
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with filters", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", filters: true } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a hidden MovieClip mask", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", visible: false } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a MovieClip mask with a non-normal blend mode", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip" }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskMc", blendMode: "multiply" } },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL keeps a Graphic mask with filters and a hidden flag", async () => {
+    // The filters/visibility/blend gate is MovieClip-only: a Graphic mask keeps the existing rule.
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "MaskSym", onStage: false }],
+        stageMask: { points: [maskPoints], instance: { symbol: "MaskSym", filters: true, visible: false } },
+    });
+    assert.equal(error, undefined);
+    assert.equal(rowsByTag(result)("K").length, 2);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL keeps a Classic-tweened MovieClip as masked content out", async () => {
+    const matrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 60, ty: 60 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 120, ty: 60 },
+    ];
+    const { result, error, copyEvents } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "ContentMc", onStage: false, itemType: "movie clip" }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentMc", span: { start: 0, end: 1, matrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The mask-side MovieClip allowance must not leak into masked content, even on a Classic span.
+    assert.ok(!copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assertOmittedMaskPair(result, ["Mask", "Masked"], "MovieClip masked content span");
 });

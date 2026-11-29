@@ -109,10 +109,14 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     var elements = frame.elements;
     if (!elements || elements.length !== 1) return null;
     var element = elements[0], tweenType = frame.tweenType;
+    // Only the stage mask layer takes a MovieClip: a symbol scope has no instance content, and the
+    // masked layer's own Classic-hold rule plus the span converter's mask-side gate keep its content
+    // on the Graphic rule.
+    var allowMovieClip = allowInstance;
     if (!tweenType || tweenType === "none") {
         if (isRawShape(element)) return { element: element, instance: false };
         if (!allowInstance) return null;
-        var staticInstance = maskGraphicInstance(element);
+        var staticInstance = maskInstanceEligible(element, allowMovieClip);
         if (staticInstance && (!instanceNeedsSpan ||
             maskContentHold(classicSpans, layerFrames, Number(frame.startFrame)))) {
             return { element: staticInstance, instance: true };
@@ -132,7 +136,7 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     // verification-runs/mask-instance-probe-20261129T090101Z-props); the span record proves the copy
     // converted it rather than the authored frames still holding the start pose.
     if (tweenType === "motion" && maskSpanAt(classicSpans, frameIndex)) {
-        var spanInstance = maskGraphicInstance(element);
+        var spanInstance = maskInstanceEligible(element, allowMovieClip);
         return spanInstance ? { element: spanInstance, instance: true } : null;
     }
     return null;
@@ -343,7 +347,7 @@ function maskElementMatrix(element) {
  * stroke, a hole or several contours are outside the mask slice. The definition is cached per item
  * name because every exported frame reads the same shape.
  * @param state Shared export state owned by export-lottie.jsfl.
- * @param instance Graphic instance on the mask or masked layer.
+ * @param instance Symbol instance on the mask or masked layer.
  * @returns `{ orientation, points, matrix, closed, fill }` in symbol-local coordinates, or null when
  *     unsupported.
  */
@@ -351,7 +355,7 @@ function maskInstanceShape(state, instance) {
     var maskSymbolShapes = state.maskSymbolShapes, item = instance.libraryItem, key = "$" + item.name;
     if (maskSymbolShapes[key] !== undefined) return maskSymbolShapes[key];
     var shape = null;
-    if (maskGraphicInstance(instance)) {
+    if (maskInstanceEligible(instance, true)) {
         var layers = item.timeline.layers || [];
         var layer = layers.length === 1 ? layers[0] : null;
         var frame = layer && layer.frames ? layer.frames[0] : null;
@@ -374,7 +378,7 @@ function maskInstanceShape(state, instance) {
  * The instance matrix places the symbol and the inner element matrix places its raw shape, matching
  * the composed contour the mask probe measured (verification-runs/mask-instance-probe-20261129T090101Z-props).
  * @param state Shared export state owned by export-lottie.jsfl.
- * @param instance Graphic instance on the exported frame.
+ * @param instance Symbol instance on the exported frame.
  * @returns Rectangle record with transformed points, closed/fill kept for a shape row, or null.
  */
 function maskInstanceRectangle(state, instance) {

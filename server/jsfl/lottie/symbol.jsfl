@@ -409,17 +409,17 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
             var elements = frame ? frame.elements : null;
             if (!elements) continue;
             if (layer.layerType === "mask") {
-                // A stage mask's Shape span and a Classic span on a readable single-frame Graphic
-                // are converted on the disposable copy so every frame carries its own mask contour;
-                // every other mask span stays omitted.
+                // A stage mask's Shape span and a Classic span on a readable single-frame Graphic or
+                // MovieClip are converted on the disposable copy so every frame carries its own mask
+                // contour; every other mask span stays omitted.
                 if (frame.tweenType === "shape" ||
-                    (frame.tweenType === "motion" && maskInstanceFrame(frame))) found = true;
+                    (frame.tweenType === "motion" && maskInstanceFrame(frame, true))) found = true;
                 continue;
             }
             if (layer.layerType === "masked") {
                 // The masked layer's Classic span on a readable single-frame Graphic is the moving
-                // content the mask plan reads from the converted copy; its other spans stay omitted.
-                if (frame.tweenType === "motion" && maskInstanceFrame(frame)) found = true;
+                // content the mask plan reads from the converted copy; a MovieClip stays omitted.
+                if (frame.tweenType === "motion" && maskInstanceFrame(frame, false)) found = true;
                 continue;
             }
             if (isBakeableTween(frame)) found = true;
@@ -612,31 +612,57 @@ function symbolViewportOffset(state, item) {
 }
 
 /**
- * Tells whether one element is the single-frame Graphic instance a stage mask reads.
- * The mask contour is the symbol's one local shape, so a MovieClip or a multi-frame Graphic has no
- * single contour to place. A single-frame Graphic shows that frame in every playback mode, so its
+ * Tells whether one element is the single-frame symbol instance a stage mask reads.
+ * The mask contour is the symbol's one local shape, so a multi-frame Graphic or MovieClip has no
+ * single contour to place. A MovieClip is accepted only on the mask side (`allowMovieClip`), whose
+ * one-frame published window matches its Graphic twin (probe
+ * verification-runs/mask-movieclip-instance-probe-rerun3-20261129T231310Z/), and only when it is
+ * visible, unfiltered and has the normal blend mode; masked content keeps the Graphic rule. A
+ * single-frame symbol shows that frame in every playback mode, so its
  * `loop`/`firstFrame` metadata is not read; a missing value must not reject the mask.
  * Lives here because the predicate reuses the symbol helpers, while lottie/mask.jsfl depends on
  * this file.
  * @param element Animate element.
+ * @param allowMovieClip Whether a one-frame MovieClip is accepted (stage mask layer only).
  * @returns The element when supported, else null.
  */
-function maskGraphicInstance(element) {
-    if (!symbolElement(element) || instanceBehavior(element) !== SYMBOL_GRAPHIC) return null;
+function maskInstanceEligible(element, allowMovieClip) {
+    if (!symbolElement(element)) return null;
+    var behavior = instanceBehavior(element);
+    if (behavior !== SYMBOL_GRAPHIC && !(allowMovieClip && behavior === SYMBOL_MOVIE_CLIP)) return null;
+    // A MovieClip mask's published window was probed only for a plain visible, unfiltered clip with
+    // the normal blend mode; an effect or hidden instance changes that window, so omit the pair.
+    if (behavior === SYMBOL_MOVIE_CLIP && movieClipMaskHidden(element)) return null;
     var item = element.libraryItem;
     var frameCount = item && item.timeline ? Number(item.timeline.frameCount) : NaN;
     return isFinite(frameCount) && frameCount === 1 ? element : null;
 }
 
 /**
- * Reads the instance a mask-layer frame holds when it is one supported Graphic instance.
+ * Tells whether a MovieClip instance carries a state the one-frame mask slice cannot reproduce.
+ * Only filters, a hidden instance or a non-normal blend mode do; alpha and color effects stay
+ * ignored exactly as for a Graphic instance.
+ * @param element Animate element.
+ * @returns True when the mask pair must be omitted.
+ */
+function movieClipMaskHidden(element) {
+    var filters = element.filters;
+    if (filters && typeof filters.length === "number" && filters.length > 0) return true;
+    if (element.visible === false) return true;
+    var blendMode = element.blendMode;
+    return blendMode !== undefined && blendMode !== null && String(blendMode) !== "normal";
+}
+
+/**
+ * Reads the instance a mask-layer frame holds when it is one supported symbol instance.
  * @param frame Frame record.
+ * @param allowMovieClip Whether the mask layer accepts a one-frame MovieClip.
  * @returns The instance element, or null when the frame holds another element count or kind.
  */
-function maskInstanceFrame(frame) {
+function maskInstanceFrame(frame, allowMovieClip) {
     var elements = frame && frame.elements;
     if (!elements || elements.length !== 1) return null;
-    return maskGraphicInstance(elements[0]);
+    return maskInstanceEligible(elements[0], allowMovieClip);
 }
 
 /**

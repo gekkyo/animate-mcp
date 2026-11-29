@@ -428,7 +428,6 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
         elementType: "instance",
         instanceType: "symbol",
         nestedName: itemName,
-        symbolType: "graphic",
         firstFrame: 0,
         loop: "loop",
         matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },

@@ -243,6 +243,12 @@ type TweenSpanFixture = {
  * @param options.stageMask.instance.span.matrices One matrix per frame from start to end.
  * @param options.stageMask.instance.loop Playback mode; `null` models an unreadable/missing `loop`.
  * @param options.stageMask.instance.firstFrame First inner frame; `null` models a missing `firstFrame`.
+ * @param options.stageMask.instance.filters Add one filter entry (a MovieClip mask with filters is outside the slice).
+ * @param options.stageMask.instance.visible Visibility write (`false` omits a MovieClip mask).
+ * @param options.stageMask.instance.blendMode Blend mode write (a MovieClip mask accepts only `normal`).
+ * @param options.stageMask.instance.laterKeyframe A plain keyframe after the span holding another pose.
+ * @param options.stageMask.instance.laterKeyframe.frame Zero-based frame that starts the keyframe.
+ * @param options.stageMask.instance.laterKeyframe.matrix Pose that keyframe and its holds keep.
  * @param options.stageMask.maskedInstance Masked-layer content as one Graphic symbol instance.
  * @param options.stageMask.maskedInstance.symbol Library item name, built from a `symbols` fixture with `onStage: false`.
  * @param options.stageMask.maskedInstance.matrix Pose used on every static frame.
@@ -418,6 +424,14 @@ export async function runExportLottieJsfl(options: {
             loop?: string | null;
             /** First inner frame; `null` models a missing `firstFrame`. */
             firstFrame?: number | null;
+            /** Add one filter entry (a MovieClip mask with filters is outside the slice). */
+            filters?: boolean;
+            /** Visibility write (`false` omits a MovieClip mask). */
+            visible?: boolean;
+            /** Blend mode write (a MovieClip mask accepts only `normal`). */
+            blendMode?: string;
+            /** A plain (non-tween) keyframe after the span holding another pose. */
+            laterKeyframe?: { frame: number; matrix: StageMatrix };
         };
     };
     shapePoints?: [number, number][];
@@ -995,6 +1009,9 @@ export async function runExportLottieJsfl(options: {
                       loop?: string | null;
                       firstFrame?: number | null;
                       alpha?: number;
+                      filters?: boolean;
+                      visible?: boolean;
+                      blendMode?: string;
                   }
                 | undefined,
             item: typeof maskInstanceItem,
@@ -1032,6 +1049,9 @@ export async function runExportLottieJsfl(options: {
                         ...(instance?.alpha !== undefined
                             ? { colorMode: "alpha", colorAlphaPercent: instance.alpha }
                             : {}),
+                        ...(instance?.filters ? { filters: [{ name: "blur" }] } : {}),
+                        ...(instance?.visible !== undefined ? { visible: instance.visible } : {}),
+                        ...(instance?.blendMode !== undefined ? { blendMode: instance.blendMode } : {}),
                     },
                 ],
                 startFrame,
@@ -1125,12 +1145,22 @@ export async function runExportLottieJsfl(options: {
          */
         const maskFrame = (maskOption: typeof firstMaskSpec, frameIndex: number) => {
             if (maskOption.instance) {
-                return instanceSpanFrame(
+                const frame = instanceSpanFrame(
                     frameIndex,
                     maskOption.instance,
                     maskInstanceItem,
                     maskInstanceSpec?.symbolType,
                 );
+                const later = maskOption.instance.laterKeyframe;
+                if (later && frameIndex >= later.frame) {
+                    return {
+                        elements: [{ ...frame.elements[0], matrix: later.matrix }],
+                        startFrame: later.frame,
+                        duration: 1,
+                        tweenType: "none",
+                    };
+                }
+                return frame;
             }
             // Before conversion Animate returns the start shape on every in-span frame; the terminal
             // keyframe holds the authored end shape (live probe, verification-runs/mask-shape-tween-probe).

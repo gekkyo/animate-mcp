@@ -12,6 +12,8 @@ import {
     assertInstanceMaskReadback,
     assertMaskPixelsPng,
     assertMaskReadback,
+    assertMovieClipMaskJson,
+    assertMovieClipMaskReadback,
     assertMovingContentMaskJson,
     assertMovingContentMaskReadback,
     assertMultiContourMaskJson,
@@ -25,6 +27,7 @@ import {
     assertSymbolInternalMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
+    buildMovieClipMaskFixtureCode,
     buildMovingMaskFixtureCode,
     buildMultiContourMaskFixtureCode,
     buildMultipleMaskFixtureCode,
@@ -35,6 +38,8 @@ import {
     MASK_INSTANCE_FRAMES,
     MASK_INSTANCE_SYMBOL_RECT,
     MASK_INSTANCE_TURN_MASKED_RECT,
+    MASK_MC_MASKED_RECT,
+    MASK_MC_SYMBOL_RECT,
     MASK_MOVING_END_X,
     MASK_MOVING_FRAMES,
     MASK_MOVING_MASK_RECT,
@@ -57,6 +62,8 @@ import {
     MASK_TWEEN_MASKED_RECT,
     MASK_TWEEN_PROBES,
     MASK_TWEEN_START_RECT,
+    movieClipMaskPoses,
+    movieClipMaskProbes,
 } from "../smoke/lib/lottie/render/sections-mask.mjs";
 import { assertMotionBoundsFixtureState, assertTweenDocumentUnchanged } from "../smoke/lib/lottie/tween/assertions.mjs";
 import { compareLottieFrames, toolHandler } from "../smoke/lib/smoke-lib.mjs";
@@ -1262,4 +1269,97 @@ test("symbol-internal mask JSON assertion keeps the ring additive and the hole s
         () => assertSymbolInternalMaskJson({ ...animation, layers: [{ refId: "comp_other" }, animation.layers[1]] }),
         /shared comp/,
     );
+});
+
+test("MovieClip mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildMovieClipMaskFixtureCode("file:///tmp/lottie-mask-movieclip-smoke.fla");
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /library\.addNewItem\("movie clip", SYMBOL\)/, "the mask symbol is a MovieClip");
+    assert.match(code, /addNewLayer\("mask_mc", "mask", true\)/);
+    assert.match(code, /maskElement\.rotation = 20/, "the instance pose is written by property");
+    assert.match(code, /library\.addItemToDocument\(\{ x: 0, y: 0 \}, SYMBOL\)/);
+    const directory = await mkdtemp(join(tmpdir(), "mask-movieclip-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live one-frame MovieClip mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function movieClipMaskReadback() {
+    return [
+        "symbol\tmc_mask\tmovie clip\tmovie clip\t1\t1\t1,0,0,1,0,0\t0\t0\t80\t60",
+        "layer\t0\tmask_mc\tmask\t\t1\t1",
+        "layer\t1\tmasked_mc\tmasked\tmask_mc\t1\t1",
+        "pose\t1.1276,0.4104,-0.2736,0.7518,220,180\t1.2\t0.8\t20\t220\t180",
+        `masked\t${MASK_MC_MASKED_RECT.left}\t${MASK_MC_MASKED_RECT.top}\t${MASK_MC_MASKED_RECT.right}\t${MASK_MC_MASKED_RECT.bottom}\t4\tsolid\t#0000FF`,
+        "document\t#FFFFFF\t550\t400\thtmlcanvas",
+    ].join("\n");
+}
+
+test("MovieClip mask readback composes the instance pose into the published quad", () => {
+    const poses = assertMovieClipMaskReadback(movieClipMaskReadback());
+    const expected = { left: 203.58, top: 180, right: 310.21, bottom: 257.94 };
+    assert.ok(
+        ["left", "top", "right", "bottom"].every((edge) => Math.abs(poses.bounds[edge] - expected[edge]) <= 1),
+        `the composed quad bounds read back as ${JSON.stringify(poses.bounds)}`,
+    );
+    const probes = movieClipMaskProbes(poses);
+    assert.ok(
+        probes.outside.x < poses.bounds.left || probes.outside.y < poses.bounds.top,
+        "the outside probe clears the window bounding box",
+    );
+    // A moves the inner rectangle's corners: an uncomposed readback cannot pass.
+    assert.throws(
+        () =>
+            assertMovieClipMaskReadback(
+                movieClipMaskReadback().replace(
+                    "symbol\tmc_mask\tmovie clip\tmovie clip\t1\t1\t1,0,0,1,0,0\t0\t0\t80\t60",
+                    "symbol\tmc_mask\tmovie clip\tmovie clip\t1\t1\t1,0,0,1,0,0\t-40\t-30\t40\t30",
+                ),
+            ),
+        /inner raw rectangle/,
+    );
+    assert.throws(
+        () =>
+            assertMovieClipMaskReadback(
+                movieClipMaskReadback().replace(
+                    "\t1\t1\t1,0,0,1,0,0\t0\t0\t80\t60",
+                    "\t2\t1\t1,0,0,1,0,0\t0\t0\t80\t60",
+                ),
+            ),
+        /one frame/,
+    );
+    assert.equal(MASK_MC_SYMBOL_RECT.right, 80);
+});
+
+test("MovieClip mask JSON assertion accepts the composed quad and rejects another window", () => {
+    const poses = movieClipMaskPoses(movieClipMaskReadback());
+    const animation = {
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [{ mode: "a", pt: { a: 0, k: { c: true, v: poses.quad } } }],
+            },
+        ],
+    };
+    assert.doesNotThrow(() => assertMovieClipMaskJson(animation, poses.quad));
+    const shifted = poses.quad.map(([x, y]) => [x + 5, y]);
+    assert.throws(() => assertMovieClipMaskJson(animation, shifted), /matches a composed-quad corner/);
+    const animated = {
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [{ mode: "a", pt: { a: 1, k: [] } }],
+            },
+        ],
+    };
+    assert.throws(() => assertMovieClipMaskJson(animated, poses.quad), /stays static/);
 });

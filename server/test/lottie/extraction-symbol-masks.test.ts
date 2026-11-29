@@ -416,3 +416,19 @@ test("production export_lottie JSFL omits out-of-subset symbol masks with a mask
         assert.doesNotMatch(String(result), /^S\|0\|\d+\|masked_shape\|/m, `${label} writes no masked row`);
     }
 });
+
+test("production export_lottie JSFL keeps symbol-scope instance masks out regardless of item type", async () => {
+    // Regression guard for the symbol-scope allowInstance rule, not the MovieClip path itself: the
+    // one-frame MovieClip support is stage-mask-only, so an instance inside a symbol stays `mask`.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            { name: "SymInstMask", innerMask: { points: [maskPoints], maskInstance: "InnerClip" } },
+            { name: "InnerClip", onStage: false, itemType: "movie clip", contents: [[]] },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
+    assert.doesNotThrow(() => convert(String(result)));
+});
