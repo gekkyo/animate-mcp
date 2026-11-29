@@ -8,6 +8,7 @@
 - JSFL files are concatenated by `server/src/runtime/jsfl-bundle.ts`. Shared files hold top-level functions taking `timeline`/`document`/`ctx`; only entry files (`index.jsfl`, `tween.jsfl`, ...) open and close an IIFE, whose completion value is the Run result.
 - `timeline.pasteFrames(offset)` after cutting a whole layer can extend that layer to the timeline-wide length with an empty trailing span. `shiftLayerFrames` removes it only when every trailing frame is verifiably empty.
 - The JSFL host has no standard `JSON` global (`JSON is not defined`). Return primitives or delimiter-joined strings from a Run; build JSON on the Node side.
+- `doc.selection = [...]` adds to the current selection instead of replacing it (also after `addItemToDocument`, which leaves the new instance selected). Call `doc.selectNone()` before every selection assignment in a fixture, and read the selection count back.
 - Animate renames a layer called `static` to `static_idn`. Use another name in tests.
 - Direct writes to a tween's middle frame change the start keyframe (classic) or insert a `Motion_X` keyframe (motion). Never write them.
 - Direct assignment ignores layer locks. `edit_timeline` and `edit_elements` unlock and restore explicitly.
