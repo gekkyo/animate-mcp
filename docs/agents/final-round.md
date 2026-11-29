@@ -12,7 +12,7 @@ Read this before closing a ticket or starting the final round.
 
 ## The round (once, not per lane)
 
-1. Skip the live smoke when `git diff HEAD --stat -- server/jsfl server/src` is empty (test-only or docs-only); run `npm test` instead. Otherwise run the live smoke (`SMOKE_TESTS.md`) first, then `npm test` and `smoke:replay` only when it is green: a red live smoke makes a parallel `npm test` stale. Use the Shell tool's `background: true`; read the `ℹ tests|pass|fail|skipped` line or the run's `summary.json` once, after the completion notification.
+1. Check all ticket changes against the commit before work began, including committed and uncommitted changes: `git diff <base> --stat -- server/jsfl server/src` and `git ls-files --others --exclude-standard -- server/jsfl server/src`. Skip the live smoke and run `npm test` instead only when both are empty and the base is known. Otherwise run the live smoke (`SMOKE_TESTS.md`) first, then `npm test` and `smoke:replay` only when it is green: a red live smoke makes a parallel `npm test` stale. Use the Shell tool's `background: true`; read the `ℹ tests|pass|fail|skipped` line or the run's `summary.json` once, after the completion notification.
 2. `smoke:replay` takes a recorded run: `npm run smoke:replay -- verification-runs/<run>` (the script adds `--strict`). Replays of runs recorded before the change fail by design; only a new live run closes them. When a change adds a fixture band, pass the new run's directory explicitly: the no-argument run skips a band the recording predates and counts it under `skipped:`.
 3. If JSFL or `convert` changes after the round, rerun `smoke:replay` and the live smoke; earlier run evidence is stale. Test-only or docs-only changes keep it valid.
 
