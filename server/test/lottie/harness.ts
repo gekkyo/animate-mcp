@@ -208,7 +208,10 @@ type TweenSpanFixture = {
  * @param options.stageMask.maskedFrames Per-frame masked-layer overrides: a replacement polygon and/or
  *   element matrix (the last entry is held), for a masked shape that changes or moves.
  * @param options.stageMask.frameCount Frames held by the mask and masked layers (defaults to parentFrameCount).
- * @param options.stageMask.extraSolidContour Whether the mask also holds a second solid interior contour.
+ * @param options.stageMask.maskFills Extra solid interior contours held on every mask frame.
+ * @param options.stageMask.maskHoles Interior no-fill hole contours held on every mask frame.
+ * @param options.stageMask.maskFrameSets Per-frame mask contour-set overrides without a tween.
+ * @param options.stageMask.shapeTweenSets Shape-tween spans whose per-frame fills/holes keep both counts.
  * @param options.stageMask.unsupportedFillContour Whether the mask also holds an unsupported bitmap-filled contour.
  * @param options.stageMask.secondMaskLayer Whether a second mask pair sits below the first.
  * @param options.stageMask.secondMask Overrides for the second mask layer's contour.
@@ -220,7 +223,8 @@ type TweenSpanFixture = {
  * @param options.stageMask.secondMask.shapeTween.end Terminal keyframe of the span.
  * @param options.stageMask.secondMask.shapeTween.points One straight polygon per span frame.
  * @param options.stageMask.secondMask.shapeTweens Several Shape-tween spans of the second mask.
- * @param options.stageMask.secondMask.extraSolidContour Whether the second mask holds a second solid contour.
+ * @param options.stageMask.secondMask.maskFills Extra solid contours of the second mask.
+ * @param options.stageMask.secondMask.maskHoles Interior no-fill holes of the second mask.
  * @param options.stageMask.secondMask.unsupportedFillContour Whether the second mask holds an unsupported fill.
  * @param options.stageMask.aboveSecondPair Whether a normal layer between the pairs grows after frame 0.
  * @param options.stageMask.maskOnMask Whether an outer mask layer makes the first mask itself masked.
@@ -343,8 +347,24 @@ export async function runExportLottieJsfl(options: {
         shapeTweens?: { start: number; end: number; points: [number, number][][] }[];
         /** Per-frame masked-layer shape/matrix overrides; the last entry is held on later frames. */
         maskedFrames?: { points?: [number, number][]; matrix?: StageMatrix }[];
-        /** Add a second solid interior contour to the mask shape (multiple-contours rejection). */
-        extraSolidContour?: boolean;
+        /** Extra solid interior contours held on every mask frame (additive mask entries). */
+        maskFills?: [number, number][][];
+        /** Interior no-fill contours held on every mask frame (subtractive mask entries). */
+        maskHoles?: [number, number][][];
+        /**
+         * Per-frame mask contour-set overrides without a tween (the last entry is held), for a
+         * contour that changes on an ordinary keyframe. `fills` replaces the primary + extra fills.
+         */
+        maskFrameSets?: { fills?: [number, number][][]; holes?: [number, number][][] }[];
+        /**
+         * Shape-tween spans carrying a full contour set per frame: the add/hole counts must stay
+         * constant, while each contour's vertices may change (the copy conversion writes them).
+         */
+        shapeTweenSets?: {
+            start: number;
+            end: number;
+            frames: { fills: [number, number][][]; holes: [number, number][][] }[];
+        }[];
         /** Add an unsupported bitmap-filled contour beside the mask's solid contour. */
         unsupportedFillContour?: boolean;
         /** Frames held by the mask/masked layers; defaults to parentFrameCount. */
@@ -361,7 +381,8 @@ export async function runExportLottieJsfl(options: {
             tween?: boolean;
             shapeTween?: { start: number; end: number; points: [number, number][][] };
             shapeTweens?: { start: number; end: number; points: [number, number][][] }[];
-            extraSolidContour?: boolean;
+            maskFills?: [number, number][][];
+            maskHoles?: [number, number][][];
             unsupportedFillContour?: boolean;
         };
         /**
@@ -795,6 +816,11 @@ export async function runExportLottieJsfl(options: {
         layerType: string;
         parentLayer?: object | null;
         shapeSpans?: { start: number; end: number; points: [number, number][][] }[];
+        shapeSets?: {
+            start: number;
+            end: number;
+            frames: { fills: [number, number][][]; holes: [number, number][][] }[];
+        }[];
         maskClassicSpan?: { start: number; end: number; matrices: StageMatrix[] };
         maskedClassicSpan?: { start: number; end: number; matrices: StageMatrix[] };
         frames: {
@@ -812,9 +838,10 @@ export async function runExportLottieJsfl(options: {
      * Builds a straight-edged contour for a stage mask fixture.
      * @param vertices Polygon vertices.
      * @param stroked Whether every edge carries a solid stroke (outside the mask slice).
+     * @param fillStyle Interior fill style (`solid` for a fill, `noFill` for a mask hole).
      * @returns Animate contour record the extraction reads.
      */
-    const stageMaskContour = (vertices: [number, number][], stroked: boolean) => {
+    const stageMaskContour = (vertices: [number, number][], stroked: boolean, fillStyle = "solid") => {
         const edges = vertices.map((vertex, index) => ({
             id: index + 1,
             getVertex: () => ({ x: vertex[0], y: vertex[1] }),
@@ -839,7 +866,7 @@ export async function runExportLottieJsfl(options: {
         return {
             interior: true,
             orientation: 1,
-            fill: { style: "solid", color: "#000000" },
+            fill: { style: fillStyle, color: "#000000" },
             getHalfEdge: () => edges[0],
         };
     };
@@ -868,12 +895,53 @@ export async function runExportLottieJsfl(options: {
             }
             return spans;
         };
+        /**
+         * Validates the multi-contour Shape spans one mask layer authors.
+         * @param shapeSets Span options, if set.
+         * @returns Sorted spans.
+         */
+        const shapeSetsOf = (shapeSets: NonNullable<typeof maskOption.shapeTweenSets> | undefined) => {
+            const spans = [...(shapeSets ?? [])].sort((left, right) => left.start - right.start);
+            for (const span of spans) {
+                if (span.frames.length !== span.end - span.start + 1) {
+                    throw new Error("stageMask shapeTweenSets span needs one contour set per span frame");
+                }
+            }
+            return spans;
+        };
+        /**
+         * Converts single-contour Shape spans to the per-frame contour-set form.
+         * @param spans Validated single-contour spans.
+         * @param fills Extra solid contours held on every mask frame.
+         * @param holes Interior no-fill holes held on every mask frame.
+         * @returns The same spans with one contour set per frame.
+         */
+        const pointSetsOf = (
+            spans: { start: number; end: number; points: [number, number][][] }[],
+            fills: [number, number][][],
+            holes: [number, number][][],
+        ) =>
+            spans.map((span) => ({
+                start: span.start,
+                end: span.end,
+                frames: span.points.map((points) => ({ fills: [points, ...fills], holes })),
+            }));
+        const firstMaskFills = maskOption.maskFills ?? [];
+        const firstMaskHoles = maskOption.maskHoles ?? [];
+        const firstMaskSpans = spansOf(maskOption.shapeTween, maskOption.shapeTweens);
+        const secondMaskFills = maskOption.secondMask?.maskFills ?? [];
+        const secondMaskHoles = maskOption.secondMask?.maskHoles ?? [];
+        const secondMaskSpans = spansOf(maskOption.secondMask?.shapeTween, maskOption.secondMask?.shapeTweens);
         const firstMaskSpec = {
             points: maskOption.points,
             stroke: maskOption.stroke,
             tween: maskOption.tween,
-            shapeSpans: spansOf(maskOption.shapeTween, maskOption.shapeTweens),
-            extraSolidContour: maskOption.extraSolidContour,
+            fills: firstMaskFills,
+            holes: firstMaskHoles,
+            frameSets: maskOption.maskFrameSets ?? [],
+            shapeSpans: firstMaskSpans,
+            pointSets: pointSetsOf(firstMaskSpans, firstMaskFills, firstMaskHoles),
+            shapeSets: shapeSetsOf(maskOption.shapeTweenSets),
             unsupportedFillContour: maskOption.unsupportedFillContour,
             instance: maskOption.instance,
         };
@@ -881,8 +949,12 @@ export async function runExportLottieJsfl(options: {
             points: maskOption.secondMask?.points ?? maskOption.points,
             stroke: maskOption.secondMask?.stroke,
             tween: maskOption.secondMask?.tween,
-            shapeSpans: spansOf(maskOption.secondMask?.shapeTween, maskOption.secondMask?.shapeTweens),
-            extraSolidContour: maskOption.secondMask?.extraSolidContour,
+            fills: secondMaskFills,
+            holes: secondMaskHoles,
+            frameSets: [],
+            shapeSpans: secondMaskSpans,
+            pointSets: pointSetsOf(secondMaskSpans, secondMaskFills, secondMaskHoles),
+            shapeSets: [],
             unsupportedFillContour: maskOption.secondMask?.unsupportedFillContour,
             instance: undefined,
         };
@@ -997,6 +1069,55 @@ export async function runExportLottieJsfl(options: {
         }
         const secondMaskedContent: object[] = secondMaskedStageInstance ? [secondMaskedStageInstance] : maskedContent;
         /**
+         * Resolves the contour set one frame reads from a Shape span.
+         * @param spans Spans with one contour set per frame.
+         * @param frameIndex Zero-based frame.
+         * @returns Fills, holes and keyframe metadata, or undefined outside every span.
+         */
+        const spanSetAt = (
+            spans: (typeof firstMaskSpec)["pointSets"],
+            frameIndex: number,
+        ):
+            | {
+                  fills: [number, number][][];
+                  holes: [number, number][][];
+                  startFrame: number;
+                  duration: number;
+                  tweenType?: string;
+              }
+            | undefined => {
+            let held:
+                | {
+                      fills: [number, number][][];
+                      holes: [number, number][][];
+                      startFrame: number;
+                      duration: number;
+                      tweenType?: string;
+                  }
+                | undefined;
+            for (const span of spans) {
+                if (frameIndex >= span.start && frameIndex <= span.end) {
+                    const endOfSpan = frameIndex === span.end;
+                    const set = span.frames[endOfSpan ? span.frames.length - 1 : 0];
+                    // Real Animate reports one keyframe start per held run; a Shape span's frames hold
+                    // its start until conversion writes one keyframe per frame.
+                    return {
+                        fills: set.fills,
+                        holes: set.holes,
+                        startFrame: endOfSpan ? span.end : span.start,
+                        duration: endOfSpan ? 1 : span.end - span.start,
+                        ...(endOfSpan ? {} : { tweenType: "shape" }),
+                    };
+                }
+                if (frameIndex > span.end) {
+                    // A frame after a span holds the terminal keyframe's shape.
+                    const set = span.frames[span.frames.length - 1];
+                    held = { fills: set.fills, holes: set.holes, startFrame: span.end, duration: 1 };
+                }
+            }
+            return held;
+        };
+        /**
          * Builds one mask layer frame for one mask spec.
          * @param maskOption One mask layer's fixture spec.
          * @param frameIndex Zero-based frame.
@@ -1013,35 +1134,40 @@ export async function runExportLottieJsfl(options: {
             }
             // Before conversion Animate returns the start shape on every in-span frame; the terminal
             // keyframe holds the authored end shape (live probe, verification-runs/mask-shape-tween-probe).
-            let vertices = maskOption.points[Math.min(frameIndex, maskOption.points.length - 1)];
             let startFrame = 0;
             let duration = 1;
             let tweenType = maskOption.tween ? "motion" : "none";
-            for (const span of maskOption.shapeSpans) {
-                if (frameIndex >= span.start && frameIndex <= span.end) {
-                    const endOfSpan = frameIndex === span.end;
-                    vertices = span.points[endOfSpan ? span.points.length - 1 : 0];
-                    // Real Animate reports one keyframe start per held run; a Shape span's frames hold
-                    // its start until conversion writes one keyframe per frame.
-                    if (!endOfSpan) {
-                        startFrame = span.start;
-                        duration = span.end - span.start;
-                        tweenType = "shape";
-                    } else {
-                        startFrame = span.end;
-                    }
-                    break;
-                }
-                if (frameIndex > span.end) {
-                    // A frame after a span holds the terminal keyframe's shape.
-                    vertices = span.points[span.points.length - 1];
-                    startFrame = span.end;
+            let filled: [number, number][][] = [
+                maskOption.points[Math.min(frameIndex, maskOption.points.length - 1)],
+                ...maskOption.fills,
+            ];
+            let holes: [number, number][][] = [...maskOption.holes];
+            // Multi-contour sets win over the single-contour spans, as each list did in turn.
+            const spanSet = spanSetAt(maskOption.shapeSets, frameIndex) ?? spanSetAt(maskOption.pointSets, frameIndex);
+            if (spanSet) {
+                filled = spanSet.fills;
+                holes = spanSet.holes;
+                startFrame = spanSet.startFrame;
+                duration = spanSet.duration;
+                if (spanSet.tweenType !== undefined) {
+                    tweenType = spanSet.tweenType;
                 }
             }
-            const shapeContours: object[] = [stageMaskContour(vertices, Boolean(maskOption.stroke))];
-            if (maskOption.extraSolidContour) {
-                const offsetVertices = vertices.map(([x, y]) => [x + 5, y + 5] as [number, number]);
-                shapeContours.push(stageMaskContour(offsetVertices, false));
+            if (maskOption.frameSets.length) {
+                const frameSet = maskOption.frameSets[Math.min(frameIndex, maskOption.frameSets.length - 1)];
+                if (frameSet.fills) {
+                    filled = frameSet.fills;
+                }
+                if (frameSet.holes) {
+                    holes = frameSet.holes;
+                }
+            }
+            const shapeContours: object[] = [];
+            for (const [fillIndex, fill] of filled.entries()) {
+                shapeContours.push(stageMaskContour(fill, Boolean(maskOption.stroke) && fillIndex === 0));
+            }
+            for (const hole of holes) {
+                shapeContours.push(stageMaskContour(hole, false, "noFill"));
             }
             if (maskOption.unsupportedFillContour) {
                 // readRectangle reports a supported solid contour beside this fill as `non-solid-fill`,
@@ -1129,6 +1255,7 @@ export async function runExportLottieJsfl(options: {
             name,
             layerType: "mask",
             shapeSpans: spec.shapeSpans,
+            shapeSets: spec.shapeSets,
             maskClassicSpan: spec.instance?.span,
             frames: Array.from({ length: maskFrameCount }, (_, frameIndex) => maskFrame(spec, frameIndex)),
         });
@@ -1792,6 +1919,30 @@ export async function runExportLottieJsfl(options: {
                                     contours: [stageMaskContour(span.points[frameIndex - span.start], false)],
                                 },
                             ],
+                        };
+                    }
+                    return;
+                }
+                // Multi-contour Shape spans: every converted frame keeps the set's fill/hole counts
+                // and writes that frame's own contours.
+                const maskSets = copyLayers[copyTimeline.currentLayer].shapeSets ?? [];
+                if (copyLayers[copyTimeline.currentLayer].layerType === "mask" && maskSets.length > 0) {
+                    for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                        const span = maskSets.find((entry) => frameIndex >= entry.start && frameIndex <= entry.end);
+                        if (!span) {
+                            continue;
+                        }
+                        const set = span.frames[frameIndex - span.start];
+                        const contours = [
+                            ...set.fills.map((points) => stageMaskContour(points, false)),
+                            ...set.holes.map((points) => stageMaskContour(points, false, "noFill")),
+                        ];
+                        copyFrames[frameIndex] = {
+                            ...copyFrames[frameIndex],
+                            startFrame: frameIndex,
+                            duration: 1,
+                            tweenType: "shape",
+                            elements: [{ elementType: "shape", contours }],
                         };
                     }
                     return;

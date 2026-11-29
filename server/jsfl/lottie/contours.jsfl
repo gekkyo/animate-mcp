@@ -530,6 +530,18 @@ function readRectangle(shape, allowPolygon) {
     if (!contour) {
         return { kind: "non-solid-fill" };
     }
+    return readClosedContour(contour, allowPolygon, unsupportedFill ? "non-solid-fill" : undefined, false);
+}
+
+/**
+ * Reads one closed interior contour with its fill, uniform stroke and point list.
+ * @param contour Animate interior contour.
+ * @param allowPolygon Whether a straight contour may have any vertex count from 3 up.
+ * @param diagnosticText Diagnostic an ignored interior fill adds to the record, or undefined.
+ * @param allowEmptyFill Whether a contour without fill or stroke is still read (a no-fill mask hole).
+ * @returns The contour record, a skip, or an unsupported kind.
+ */
+function readClosedContour(contour, allowPolygon, diagnosticText, allowEmptyFill) {
     var orientation = Number(contour.orientation);
     var edge;
     try {
@@ -663,10 +675,9 @@ function readRectangle(shape, allowPolygon) {
     if (gradient && gradient.overflow !== "extend" && curved) {
         return { kind: "non-solid-fill" };
     }
-    // The ignored fill names an existing kind, so one diagnostic field rides the path.
-    var diagnostic = unsupportedFill ? "non-solid-fill" : undefined;
-    if (!stroke && !fillColor && !gradient) {
-        return { skip: true, diagnostic: diagnostic };
+    // The ignored fill's diagnostic rides the path as one field.
+    if (!allowEmptyFill && !stroke && !fillColor && !gradient) {
+        return { skip: true, diagnostic: diagnosticText };
     }
     // The gradient transform would also scale the stroke; a stroke beside a gradient stays unsupported.
     if (gradient && stroke) {
@@ -677,12 +688,12 @@ function readRectangle(shape, allowPolygon) {
     }
     if (curved) {
         return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
-            points: points, diagnostic: diagnostic };
+            points: points, diagnostic: diagnosticText };
     }
     // A Shape-tweened mask's intermediate contour is any straight polygon, not a rectangle.
     if (allowPolygon) {
         return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
-            points: points, diagnostic: diagnostic };
+            points: points, diagnostic: diagnosticText };
     }
     var minX = points[0][0];
     var maxX = points[0][0];
@@ -707,5 +718,34 @@ function readRectangle(shape, allowPolygon) {
         return { kind: "non-rectangle" };
     }
     return { fill: fillColor, gradient: gradient, stroke: stroke, orientation: String(orientation), closed: true,
-        points: points, diagnostic: diagnostic };
+        points: points, diagnostic: diagnosticText };
+}
+
+
+/**
+ * Reads every solid-filled contour and every no-fill hole of one raw mask shape.
+ * A non-interior contour (Animate's outer outline) is ignored; a gradient or other fill rejects the
+ * whole shape because a Lottie mask cannot express it. The caller applies the mask bbox rules.
+ * @param shape Raw Animate shape.
+ * @param allowPolygon Whether a straight contour may have any vertex count from 3 up (Shape span).
+ * @returns `{ filled, holes }` contour records, or `{ kind }` when the shape is unsupported.
+ */
+function readMaskContours(shape, allowPolygon) {
+    var contours = shape.contours;
+    if (!contours || !contours.length) return { kind: "open-contour" };
+    var filled = [], holes = [];
+    for (var contourIndex = 0; contourIndex < contours.length; contourIndex++) {
+        var contour = contours[contourIndex];
+        if (!contour.interior) continue;
+        var style = contour.fill ? String(contour.fill.style) : "";
+        if (style !== "solid" && style !== "noFill") return { kind: "non-solid-fill" };
+        var isHole = style === "noFill";
+        var read = readClosedContour(contour, allowPolygon, undefined, isHole);
+        if (read.kind) return { kind: read.kind };
+        if (read.skip || read.stroke || read.gradient) return { kind: "non-solid-fill" };
+        if (isHole) holes.push(read);
+        else filled.push(read);
+    }
+    if (!filled.length) return { kind: "hole" };
+    return { filled: filled, holes: holes };
 }

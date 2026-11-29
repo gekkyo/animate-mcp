@@ -384,11 +384,24 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                                 // layer's content on some frame: omit this pair instead of masking it.
                                 throw { exportKind: "mask-slot", layer: layerIndex };
                             }
-                            // One K row per exported frame: a static mask repeats its contour, a Shape
-                            // or Classic-instance span carries that converted frame's contour.
-                            var maskContour = layerMaskPlan.contours[frameIndex];
-                            output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + maskContour.orientation +
-                                "|" + maskPointsText(maskContour.points));
+                            // One K row per mask entry per masked slot per frame, adds first then
+                            // subtracts; the row index orders one frame's entries for convert.
+                            var maskSet = layerMaskPlan.contours[frameIndex];
+                            var maskGroups = [
+                                { mode: "a", entries: maskSet.adds },
+                                { mode: "s", entries: maskSet.subtracts }
+                            ];
+                            var maskEntryIndex = 0, maskGroup, maskGroupIndex, maskGroupEntry, maskEntry;
+                            for (maskGroupIndex = 0; maskGroupIndex < maskGroups.length; maskGroupIndex++) {
+                                maskGroup = maskGroups[maskGroupIndex];
+                                for (maskGroupEntry = 0; maskGroupEntry < maskGroup.entries.length; maskGroupEntry++) {
+                                    maskEntry = maskGroup.entries[maskGroupEntry];
+                                    output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + maskEntryIndex +
+                                        "|" + maskGroup.mode + "|" + maskEntry.orientation + "|" +
+                                        maskPointsText(maskEntry.points));
+                                    maskEntryIndex++;
+                                }
+                            }
                         }
                     }
                     for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {

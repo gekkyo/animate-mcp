@@ -160,6 +160,164 @@ function maskRectangle(element, isMask, allowPolygon) {
 }
 
 /**
+ * Reads the bounding box of one contour's vertices and quadratic controls.
+ * @param contour Contour record with a points list.
+ * @returns `{ left, top, right, bottom }`.
+ */
+function maskContourBounds(contour) {
+    var bounds = { left: null, top: null, right: null, bottom: null };
+    for (var pointIndex = 0; pointIndex < contour.points.length; pointIndex++) {
+        var point = contour.points[pointIndex];
+        for (var coordinate = 0; coordinate + 1 < point.length; coordinate += 2) {
+            var x = point[coordinate], y = point[coordinate + 1];
+            if (bounds.left === null || x < bounds.left) bounds.left = x;
+            if (bounds.right === null || x > bounds.right) bounds.right = x;
+            if (bounds.top === null || y < bounds.top) bounds.top = y;
+            if (bounds.bottom === null || y > bounds.bottom) bounds.bottom = y;
+        }
+    }
+    return bounds;
+}
+
+/**
+ * Tells whether one bounding box is contained in another, equal edges included.
+ * @param inner Tested box.
+ * @param outer Container box.
+ * @returns True when the inner box lies inside or on the outer box.
+ */
+function maskBoundsContained(inner, outer) {
+    return inner.left >= outer.left && inner.top >= outer.top &&
+        inner.right <= outer.right && inner.bottom <= outer.bottom;
+}
+
+/**
+ * Tells whether two bounding boxes overlap with positive area; touching edges do not.
+ * @param first First box.
+ * @param second Second box.
+ * @returns True when the boxes share area.
+ */
+function maskBoundsOverlap(first, second) {
+    return Math.min(first.right, second.right) > Math.max(first.left, second.left) &&
+        Math.min(first.bottom, second.bottom) > Math.max(first.top, second.top);
+}
+
+/**
+ * Applies the mask bbox rules to one frame's contour set.
+ * A filled contour inside any other contour is an island (nesting depth two), and every hole must
+ * sit inside at least one filled contour; otherwise the pair cannot be one union/subtract mask.
+ * @param filled Filled contour records.
+ * @param holes No-fill hole contour records.
+ * @returns True when the set is expressible as additive and subtractive mask entries.
+ */
+function maskContourSetValid(filled, holes) {
+    var allBounds = [], fillBounds = [], holeBounds = [], index;
+    for (index = 0; index < filled.length; index++) {
+        var filledBounds = maskContourBounds(filled[index]);
+        fillBounds.push(filledBounds);
+        allBounds.push(filledBounds);
+    }
+    for (index = 0; index < holes.length; index++) {
+        var holeBox = maskContourBounds(holes[index]);
+        holeBounds.push(holeBox);
+        allBounds.push(holeBox);
+    }
+    // A fill nested in another contour (a fill or a hole) cannot stay one additive union.
+    for (index = 0; index < fillBounds.length; index++) {
+        for (var other = 0; other < allBounds.length; other++) {
+            if (other === index) continue;
+            if (maskBoundsContained(fillBounds[index], allBounds[other])) return false;
+        }
+    }
+    for (index = 0; index < holeBounds.length; index++) {
+        var contained = false;
+        for (var fillIndex = 0; fillIndex < fillBounds.length; fillIndex++) {
+            if (maskBoundsContained(holeBounds[index], fillBounds[fillIndex])) contained = true;
+        }
+        if (!contained) return false;
+    }
+    return true;
+}
+
+/**
+ * Tells whether one contour list keeps its order between two frames.
+ * Every entry must overlap its previous-frame counterpart and no other entry; Animate may bake a
+ * Shape span's contours in a new order, and pairing by position would morph one into another.
+ * @param previous Previous frame's records.
+ * @param current Current frame's records.
+ * @returns True when the positional pairing is unambiguous.
+ */
+function maskContourListOrderStable(previous, current) {
+    var previousBounds = [], index, other;
+    for (index = 0; index < previous.length; index++) previousBounds.push(maskContourBounds(previous[index]));
+    for (index = 0; index < current.length; index++) {
+        var bounds = maskContourBounds(current[index]);
+        if (!maskBoundsOverlap(previousBounds[index], bounds)) return false;
+        for (other = 0; other < previousBounds.length; other++) {
+            if (other !== index && maskBoundsOverlap(previousBounds[other], bounds)) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Tells whether two frames' contour sets keep a trustworthy entry order.
+ * A list with one entry has no order to confuse; several entries must stay put between frames.
+ * @param previous Previous frame's contour set.
+ * @param current Current frame's contour set.
+ * @returns True when every multi-entry list pairs unambiguously.
+ */
+function maskContourOrderStable(previous, current) {
+    if (previous.adds.length > 1 && !maskContourListOrderStable(previous.adds, current.adds)) return false;
+    if (previous.subtracts.length > 1 && !maskContourListOrderStable(previous.subtracts, current.subtracts)) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Compares two contour sets (adds and subtracts, in order) exactly.
+ * @param left First contour set.
+ * @param right Second contour set.
+ * @returns True when both sets carry the same contours in the same order.
+ */
+function sameMaskContourSets(left, right) {
+    if (!left || !right) return false;
+    if (left.adds.length !== right.adds.length || left.subtracts.length !== right.subtracts.length) return false;
+    var index;
+    for (index = 0; index < left.adds.length; index++) {
+        if (!sameMaskPoints(left.adds[index].points, right.adds[index].points)) return false;
+    }
+    for (index = 0; index < left.subtracts.length; index++) {
+        if (!sameMaskPoints(left.subtracts[index].points, right.subtracts[index].points)) return false;
+    }
+    return true;
+}
+
+/**
+ * Reads one mask layer's raw element into additive and subtractive contours.
+ * A read kind (a stroke, gradient, hole without a fill) only omits the pair: the mask layer writes
+ * no S row, so the caller reports the one `mask` diagnostic for both layers.
+ * @param element Raw shape element.
+ * @param allowPolygon Whether a straight contour may have any vertex count from 3 up.
+ * @returns `{ adds, subtracts }` contour records, or null when unsupported.
+ */
+function maskContoursOf(element, allowPolygon) {
+    var read = readMaskContours(element.contours ? element : element.shape, allowPolygon);
+    if (!read || read.kind) return null;
+    if (!maskContourSetValid(read.filled, read.holes)) return null;
+    return { adds: read.filled, subtracts: read.holes };
+}
+
+/**
+ * Wraps one mask instance's single contour as an additive-only contour set.
+ * @param rectangle Contour record from maskInstanceRectangle.
+ * @returns `{ adds, subtracts }` with one additive entry.
+ */
+function maskInstanceSet(rectangle) {
+    return { adds: [{ orientation: String(rectangle.orientation), points: rectangle.points }], subtracts: [] };
+}
+
+/**
  * Reads one element matrix as an object, treating a missing matrix as identity.
  * @param element Animate element.
  * @returns Matrix object, or null when a component is unreadable.
@@ -260,7 +418,7 @@ function maskContoursFor(state, layers, layerIndex, from, to) {
     // vertex count, while a Classic span moves one Graphic instance's contour.
     var spans = state.maskShapeSpans["$" + layerIndex] || null;
     var classicSpans = state.maskClassicSpans["$" + layerIndex] || null;
-    var contours = {}, first = null, firstInstanceName = null, instanceMask = null;
+    var contours = {}, first = null, previous = null, firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
         var maskFrame = layer.frames[frameIndex];
         var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null);
@@ -278,15 +436,35 @@ function maskContoursFor(state, layers, layerIndex, from, to) {
         var keyframeIndex = Number(maskFrame.startFrame);
         var span = maskSpanAt(spans, keyframeIndex) || maskSpanAt(classicSpans, keyframeIndex);
         if (!span && maskSpanEndsAt(layer.frames, keyframeIndex, "shape")) span = true;
-        var rectangle = maskEntry.instance ? maskInstanceRectangle(state, maskEntry.element)
-            : maskRectangle(maskEntry.element, true, !!span);
-        if (!rectangle) return null;
-        if (!first) first = rectangle;
-        else if (!span && !sameMaskPoints(first.points, rectangle.points)) {
+        var contourSet = null;
+        if (maskEntry.instance) {
+            var instanceRectangle = maskInstanceRectangle(state, maskEntry.element);
+            contourSet = instanceRectangle ? maskInstanceSet(instanceRectangle) : null;
+        } else {
+            // A raw mask keeps every solid fill as an add entry and every interior no-fill contour as
+            // a subtract entry; a Shape span's converted frame may carry a different vertex count.
+            contourSet = maskContoursOf(maskEntry.element, !!span);
+        }
+        if (!contourSet) return null;
+        if (!first) {
+            first = contourSet;
+        } else if (
+            contourSet.adds.length !== first.adds.length ||
+            contourSet.subtracts.length !== first.subtracts.length
+        ) {
+            // Every baked frame must keep the same add/subtract counts: one mask cannot change shape
+            // count mid-span.
+            return null;
+        } else if (span) {
+            // A Shape span morphs each contour; a list with several entries keeps its order only
+            // when each entry still overlaps its previous-frame counterpart.
+            if (previous && !maskContourOrderStable(previous, contourSet)) return null;
+        } else if (!sameMaskContourSets(first, contourSet)) {
             // A moved or keyframed mask outside a span stays omitted; only a span is animated.
             return null;
         }
-        contours[frameIndex] = { orientation: String(rectangle.orientation), points: rectangle.points };
+        previous = contourSet;
+        contours[frameIndex] = contourSet;
     }
     return { maskLayer: layerIndex, contours: contours };
 }

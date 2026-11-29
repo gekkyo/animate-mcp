@@ -14,6 +14,8 @@ import {
     assertMaskReadback,
     assertMovingContentMaskJson,
     assertMovingContentMaskReadback,
+    assertMultiContourMaskJson,
+    assertMultiContourMaskReadback,
     assertMultipleMaskJson,
     assertMultipleMaskReadback,
     assertShapeTweenMaskJson,
@@ -22,6 +24,7 @@ import {
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
     buildMovingMaskFixtureCode,
+    buildMultiContourMaskFixtureCode,
     buildMultipleMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
@@ -34,6 +37,12 @@ import {
     MASK_MOVING_MASK_RECT,
     MASK_MOVING_START_X,
     MASK_MOVING_SYMBOL_RECT,
+    MASK_MULTI_FRAMES,
+    MASK_MULTI_HOLE_RECT,
+    MASK_MULTI_MASKED_RECT,
+    MASK_MULTI_RECT_A,
+    MASK_MULTI_RECT_B,
+    MASK_MULTI_RING_RECT,
     MASK_MULTIPLE_FRAMES,
     MASK_MULTIPLE_STACK,
     MASK_RECT,
@@ -1021,4 +1030,109 @@ test("multiple mask JSON assertion checks every layer's own window", () => {
         ),
     };
     assert.throws(() => assertMultipleMaskJson(wrongWindow), /layer 3 mask matches its window/);
+});
+
+test("multi-contour mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildMultiContourMaskFixtureCode("file:///tmp/lottie-mask-multi-contour-smoke.fla");
+    assert.match(code, /drawingLayer\.newPath\(\)/, "the whole mask shape is one drawingLayer path");
+    assert.match(code, /newContour\(\)/, "the fills and the hole are separate path contours");
+    assert.match(code, /addHoleRectContour\(/, "the hole contour is wound against its parent");
+    assert.match(code, /makeShape\(false, true\)/, "the path becomes one filled raw shape");
+    assert.match(code, /interior/, "the fixture asserts the contour interior readback");
+    assert.match(code, /contour\.fill\.style/, "the fixture reads each contour's fill style");
+    assert.match(code, /"elements"/, "the fixture records the mask layer's element count");
+    const directory = await mkdtemp(join(tmpdir(), "mask-multi-contour-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live multi-contour mask fixture returns.
+ * @param {string} [holeStyle] Fill style of the interior hole record.
+ * @param {string} [interior] Interior flag used on every contour row.
+ * @returns {string} Tab-delimited readback text.
+ */
+function multiContourReadback(holeStyle = "noFill", interior = "true") {
+    /** Builds one contour readback row.
+     * @param {number} index Contour index.
+     * @param {object} rect Contour bounds.
+     * @param {string} style Fill style.
+     * @returns {string} Tab-delimited contour row.
+     */
+    const contour = (index, rect, style) =>
+        `contour\t0\t${index}\t${interior}\t${style}\t${rect.left}\t${rect.top}\t${rect.right}\t${rect.bottom}\t4`;
+    return [
+        "layer\t0\tmask_layer\tmask\t\t1\t2",
+        "layer\t1\tmasked_layer\tmasked\tmask_layer\t1\t2",
+        "elements\t1\troute=drawingLayer-path",
+        "element\t0\tshape\t\tfalse\tcontours",
+        contour(0, MASK_MULTI_RING_RECT, "solid"),
+        contour(1, MASK_MULTI_RECT_A, "solid"),
+        contour(2, MASK_MULTI_RECT_B, "solid"),
+        contour(3, MASK_MULTI_HOLE_RECT, holeStyle),
+        `masked\t${MASK_MULTI_MASKED_RECT.left}\t${MASK_MULTI_MASKED_RECT.top}\t${MASK_MULTI_MASKED_RECT.right}\t${MASK_MULTI_MASKED_RECT.bottom}\t4\tsolid\t#0000FF`,
+        `document\t#FFFFFF\t${WIDTH}\t${HEIGHT}\thtmlcanvas`,
+    ].join("\n");
+}
+
+test("multi-contour mask readback requires the interior no-fill hole", () => {
+    assert.doesNotThrow(() => assertMultiContourMaskReadback(multiContourReadback()));
+    assert.throws(() => assertMultiContourMaskReadback(multiContourReadback("solid")), /three filled contours/);
+    assert.throws(() => assertMultiContourMaskReadback(multiContourReadback("noFill", "false")), /interior=true/);
+});
+
+test("multi-contour mask JSON assertion keeps adds before the subtract", () => {
+    /** Builds one Lottie path from rectangle corners.
+     * @param {object} rect Rectangle.
+     * @returns {{ c: boolean, v: number[][] }} Lottie path.
+     */
+    const quad = (rect) => ({
+        c: true,
+        v: [
+            [rect.left, rect.top],
+            [rect.right, rect.top],
+            [rect.right, rect.bottom],
+            [rect.left, rect.bottom],
+        ],
+    });
+    /** Builds one exported static mask property.
+     * @param {object} rect Mask bounds.
+     * @param {string} mode Mask mode.
+     * @returns {object} Mask property.
+     */
+    const property = (rect, mode) => ({ mode, pt: { a: 0, k: quad(rect) } });
+    const animation = {
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [
+                    property(MASK_MULTI_RING_RECT, "a"),
+                    property(MASK_MULTI_RECT_A, "a"),
+                    property(MASK_MULTI_RECT_B, "a"),
+                    property(MASK_MULTI_HOLE_RECT, "s"),
+                ],
+            },
+        ],
+    };
+    assert.doesNotThrow(() => assertMultiContourMaskJson(animation, multiContourReadback()));
+    const swapped = {
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [
+                    property(MASK_MULTI_HOLE_RECT, "s"),
+                    property(MASK_MULTI_RING_RECT, "a"),
+                    property(MASK_MULTI_RECT_A, "a"),
+                    property(MASK_MULTI_RECT_B, "a"),
+                ],
+            },
+        ],
+    };
+    assert.throws(() => assertMultiContourMaskJson(swapped, multiContourReadback()), /before the subtractive hole/);
 });

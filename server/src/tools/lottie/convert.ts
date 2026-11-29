@@ -236,30 +236,35 @@ function sameStaticContour(frames: readonly (ExportShape | undefined)[]): boolea
 }
 
 /**
- * Builds one Lottie mask from one slot's per-frame stage contours.
- * A slot whose rows repeat one contour stays the static `a: 0` mask; a Shape-tweened mask writes a
- * hold key per exported frame for Animate's converted contour, padded to one vertex count because
- * lottie-web fixes an animated path's length from the first key.
- * @param masks Mask rows of one slot.
+ * Builds one Lottie mask entry from one mask position's per-frame stage contours.
+ * Rows that repeat one contour stay the static `a: 0` mask; a Shape-tweened mask writes a hold key
+ * per exported frame for Animate's converted contour, padded to one vertex count because lottie-web
+ * fixes an animated path's length from the first key.
+ * @param masks Mask rows of one entry position in one slot.
  * @param slot Sibling slot the mask belongs to.
  * @param frameCount Exported frame count.
+ * @param mode Lottie mask mode recorded for the entry (`a` or `s`).
  * @returns Lottie masksProperties entry.
  */
-function maskProperty(masks: readonly ExportMask[], slot: number, frameCount: number): LottieMask {
+function maskProperty(masks: readonly ExportMask[], slot: number, frameCount: number, mode: "a" | "s"): LottieMask {
     // masksBySlot only holds slots that received at least one K row.
     const opacity = { a: 0 as const, k: 100 };
     const expansion = { a: 0 as const, k: 0 };
-    // The JSFL writes one K row per exported frame; a gap would hold a contour over frames it does
-    // not describe, so refuse the slot before choosing the static or the animated form.
+    // The JSFL writes one K row per mask entry per exported frame; a gap would hold a contour over
+    // frames it does not describe, so refuse the entry before choosing the static or animated form.
     const ordered = [...masks].sort((left, right) => left.frame - right.frame);
     if (ordered.length !== frameCount || ordered.some((mask, index) => mask.frame !== index)) {
         throw new Error(`Animate returned an incomplete Lottie mask in slot ${slot}.`);
+    }
+    // The counts the JSFL validates make one entry keep one mode; refuse a hand-written mix.
+    if (ordered.some((mask) => mask.mode !== mode)) {
+        throw new Error(`Animate returned mixed Lottie mask modes in slot ${slot}.`);
     }
     const first = ordered[0].shape;
     if (ordered.every((mask) => sameParentContour(first, mask.shape))) {
         return {
             inv: false,
-            mode: "a",
+            mode,
             pt: { a: 0, k: pathShape(first, first.vertices.length) },
             o: opacity,
             x: expansion,
@@ -279,12 +284,46 @@ function maskProperty(masks: readonly ExportMask[], slot: number, frameCount: nu
     keys.push({ t: frameCount, s: [pathShape(last, vertexCount)] });
     return {
         inv: false,
-        mode: "a",
+        mode,
         pt: { a: 1, k: keys },
         o: opacity,
         x: expansion,
         nm: "Mask",
     };
+}
+
+/**
+ * Builds a slot's ordered masksProperties from its per-frame mask rows.
+ * One frame carries one row per entry position for every masked layer; adds must come first, then
+ * subtracts, and every entry must cover every exported frame.
+ * @param rows Mask rows of one slot.
+ * @param slot Sibling slot the mask belongs to.
+ * @param frameCount Exported frame count.
+ * @returns Lottie masksProperties entries in wire order.
+ */
+function maskProperties(rows: readonly ExportMask[], slot: number, frameCount: number): LottieMask[] {
+    const byIndex = new Map<number, ExportMask[]>();
+    for (const row of rows) {
+        const entry = byIndex.get(row.index) ?? [];
+        entry.push(row);
+        byIndex.set(row.index, entry);
+    }
+    const indexes = [...byIndex.keys()].sort((left, right) => left - right);
+    if (indexes.length === 0 || indexes.some((index, position) => index !== position)) {
+        throw new Error(`Animate returned a non-contiguous Lottie mask entry in slot ${slot}.`);
+    }
+    const modes = indexes.map((index) => byIndex.get(index)![0].mode);
+    if (modes[0] === "s") {
+        throw new Error(`Animate returned a subtractive Lottie mask entry without an additive entry in slot ${slot}.`);
+    }
+    const firstSubtract = modes.indexOf("s");
+    if (firstSubtract >= 0 && modes.slice(firstSubtract).some((mode) => mode === "a")) {
+        throw new Error(`Animate returned an additive Lottie mask entry after a subtractive one in slot ${slot}.`);
+    }
+    return indexes.map((index) => {
+        const entry = byIndex.get(index)!;
+        return maskProperty(entry, slot, frameCount, entry[0].mode);
+    });
 }
 
 /**
@@ -304,22 +343,26 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
     const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
     let nextExtraLayerIndex = maxShapeIndex + 2;
     const emitted: { index: number; pathIndex: number; layer: LottieLayer }[] = [];
-    // The JSFL writes one K row per exported frame for the one supported mask slot; identical rows
-    // are a static mask, differing rows are a Shape-tweened mask's converted per-frame contours.
+    // The JSFL writes one K row per mask entry per exported frame for each masked slot; identical
+    // entry rows are a static mask, differing ones are a Shape-tweened mask's converted contours.
     const masksBySlot = new Map<number, ExportMask[]>();
+    const seenMaskEntries = new Set<string>();
     for (const mask of scope.masks) {
-        const rows = masksBySlot.get(mask.slot) ?? [];
-        if (rows.some((row) => row.frame === mask.frame)) {
+        const entryKey = `${mask.slot}:${mask.frame}:${mask.index}`;
+        if (seenMaskEntries.has(entryKey)) {
             throw new Error(
-                `Animate returned duplicate Lottie mask rows in slot ${mask.slot} at frame ${scope.frameBase + mask.frame + 1}.`,
+                `Animate returned duplicate Lottie mask entries in slot ${mask.slot} at frame ${scope.frameBase + mask.frame + 1}.`,
             );
         }
+        seenMaskEntries.add(entryKey);
+        const rows = masksBySlot.get(mask.slot) ?? [];
         rows.push(mask);
         masksBySlot.set(mask.slot, rows);
     }
     const appliedMaskSlots = new Set<number>();
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
-        const mask = masksBySlot.get(shapeIndex);
+        const maskRows = masksBySlot.get(shapeIndex);
+        const mask = maskRows ? maskProperties(maskRows, shapeIndex, frameCount) : undefined;
         const sourceFrames: (ExportShape | undefined)[] = scope.frames.map((frame) => frame[slot]);
         const groupSpans = scope.groupSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
         const easeSpans = scope.easeSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
@@ -630,7 +673,7 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     op: frameCount,
                     st: 0,
                     bm: 0,
-                    ...(mask ? { hasMask: true, masksProperties: [maskProperty(mask, shapeIndex, frameCount)] } : {}),
+                    ...(mask ? { hasMask: true, masksProperties: mask } : {}),
                 },
             });
             if (mask) {

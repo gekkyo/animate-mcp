@@ -67,7 +67,15 @@ export type ExportInstance = {
 /** One flattened layer's alpha at one scope-local frame. */
 export type LayerOpacity = { frame: number; slot: number; alpha: number };
 /** One mask row: the mask contour at one exported frame, attached to that stage shape slot. */
-export type ExportMask = { frame: number; slot: number; shape: ExportShape };
+export type ExportMask = {
+    frame: number;
+    slot: number;
+    /** Entry position on that frame; adds first, then subtracts. */
+    index: number;
+    /** Lottie mask mode: additive union or subtractive hole. */
+    mode: "a" | "s";
+    shape: ExportShape;
+};
 /** One Motion alpha curve key: frame, value and its outgoing/incoming handles in frames. */
 export type LayerOpacityCurveKey = {
     frame: number;
@@ -372,22 +380,28 @@ function parseShapeRow(
 }
 
 /**
- * Parses one mask row for one exported frame.
+ * Parses one mask entry row for one exported frame.
+ * Each masked layer gets its own rows for one frame, adds first and then subtracts; the index
+ * orders them.
  * @param fields Row fields.
  * @param localFrame Zero-based scope frame.
  * @param where Scope description used in errors.
- * @returns Masked sibling slot and the closed mask contour.
+ * @returns Masked sibling slot, entry index, mode and the closed mask contour.
  */
 function parseMaskRow(fields: string[], localFrame: number, where: string): ExportMask {
-    // K: frame, masked shape index, orientation, points; one row per exported frame. A static mask
-    // repeats one contour; a Shape-tweened mask carries Animate's converted contour for that frame.
-    const [, , slotText, orientation, rawPoints] = fields;
+    // K: frame, masked shape index, entry index, mode, orientation, points.
+    const [, , slotText, indexText, mode, orientation, rawPoints] = fields;
     const slot = Number(slotText);
+    const index = Number(indexText);
     if (
-        fields.length !== 5 ||
+        fields.length !== 7 ||
         !slotText ||
         !Number.isInteger(slot) ||
         slot < 0 ||
+        !indexText ||
+        !Number.isInteger(index) ||
+        index < 0 ||
+        (mode !== "a" && mode !== "s") ||
         (orientation !== "1" && orientation !== "-1") ||
         rawPoints === undefined
     ) {
@@ -396,6 +410,8 @@ function parseMaskRow(fields: string[], localFrame: number, where: string): Expo
     return {
         frame: localFrame,
         slot,
+        index,
+        mode,
         shape: {
             layer: "",
             closed: true,

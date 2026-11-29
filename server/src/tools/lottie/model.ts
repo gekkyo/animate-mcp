@@ -107,7 +107,8 @@ export type LottieTimeRemap =
 /** One mask shape attached to a layer (Lottie masksProperties entry). */
 export type LottieMask = {
     inv: false;
-    mode: "a";
+    /** `a` unions a filled contour; `s` subtracts a hole. */
+    mode: "a" | "s";
     /** One static contour, or hold keys carrying a Shape-tweened contour per exported frame. */
     pt: { a: 0; k: LottiePath } | { a: 1; k: LottieKey<LottiePath[]>[] };
     o: { a: 0; k: number };

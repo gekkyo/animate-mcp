@@ -12,19 +12,30 @@ const threeFrameMeta = "META|/tmp/movie.fla|movie.fla|24|550|400|3|0|2";
  */
 const rectangle = (frame: number) => `S|${frame}|0|Masked|16711680|1|0,0;40,0;40,40;0,40`;
 /**
- * Builds one static mask row.
+ * Builds one mask entry row.
  * @param frame Zero-based frame.
  * @param points Mask contour points.
+ * @param index Entry position on that frame (adds first, then subtracts).
+ * @param mode Mask mode, additive or subtractive.
  * @returns Extraction row.
  */
-const mask = (frame: number, points = "0,0;20,0;20,20;0,20") => `K|${frame}|0|1|${points}`;
+const maskEntry = (frame: number, points: string, index = 0, mode: "a" | "s" = "a") =>
+    `K|${frame}|0|${index}|${mode}|1|${points}`;
 /** A five-vertex straight mask contour, like a Shape-tween intermediate frame. */
 const pentagon = "0,0;30,0;40,20;15,35;-10,20";
 /** A six-vertex straight mask contour, like the converted Shape-tween terminal frame. */
 const hexagon = "0,0;30,0;40,20;20,40;-10,40;-10,20";
 
 test("convert attaches a static K contour as the masked shape layer's masksProperties", () => {
-    const result = convert([meta, rectangle(0), mask(0), rectangle(1), mask(1)].join("\n"));
+    const result = convert(
+        [
+            meta,
+            rectangle(0),
+            maskEntry(0, "0,0;20,0;20,20;0,20"),
+            rectangle(1),
+            maskEntry(1, "0,0;20,0;20,20;0,20"),
+        ].join("\n"),
+    );
     assert.equal(result.animation.layers.length, 1);
     const layer = result.animation.layers[0];
     assert.equal(layer.hasMask, true);
@@ -71,7 +82,7 @@ test("convert attaches the mask to every path layer of one masked shape slot", (
             "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
             "S|0|0|Masked|16711680|1|0,0;40,0;40,40;0,40|#000000|1|none|miter|3|0",
             "S|0|0|Masked||-1|0,0;10,0;10,10;0,10||||||1",
-            mask(0),
+            maskEntry(0, "0,0;20,0;20,20;0,20"),
         ].join("\n"),
     );
     assert.equal(result.animation.layers.length, 2);
@@ -85,9 +96,15 @@ test("convert attaches the mask to every path layer of one masked shape slot", (
 
 test("convert writes a Shape-tweened mask as one hold path key per exported frame", () => {
     const result = convert(
-        [threeFrameMeta, rectangle(0), mask(0), rectangle(1), mask(1, pentagon), rectangle(2), mask(2, hexagon)].join(
-            "\n",
-        ),
+        [
+            threeFrameMeta,
+            rectangle(0),
+            maskEntry(0, "0,0;20,0;20,20;0,20"),
+            rectangle(1),
+            maskEntry(1, pentagon),
+            rectangle(2),
+            maskEntry(2, hexagon),
+        ].join("\n"),
     );
     const maskProperty = result.animation.layers[0].masksProperties?.[0];
     assert.ok(maskProperty);
@@ -132,42 +149,92 @@ test("convert refuses a static mask whose K rows skip an exported frame", () => 
     // Frames 0 and 1 repeat one contour; without a coverage check the static branch would apply
     // frame 0's contour to frame 2, which has no K row of its own.
     assert.throws(
-        () => convert([threeFrameMeta, rectangle(0), mask(0), rectangle(1), mask(1), rectangle(2)].join("\n")),
+        () =>
+            convert(
+                [
+                    threeFrameMeta,
+                    rectangle(0),
+                    maskEntry(0, "0,0;20,0;20,20;0,20"),
+                    rectangle(1),
+                    maskEntry(1, "0,0;20,0;20,20;0,20"),
+                    rectangle(2),
+                ].join("\n"),
+            ),
         /incomplete Lottie mask in slot 0/,
     );
 });
 
 test("convert refuses a mask whose changing contour skips an exported frame", () => {
     assert.throws(
-        () => convert([threeFrameMeta, rectangle(0), mask(0), rectangle(1), rectangle(2), mask(2, hexagon)].join("\n")),
+        () =>
+            convert(
+                [
+                    threeFrameMeta,
+                    rectangle(0),
+                    maskEntry(0, "0,0;20,0;20,20;0,20"),
+                    rectangle(1),
+                    rectangle(2),
+                    maskEntry(2, hexagon),
+                ].join("\n"),
+            ),
         /incomplete Lottie mask in slot 0/,
     );
 });
 
 test("convert refuses a mask that repeats one frame", () => {
     assert.throws(
-        () => convert([meta, rectangle(0), mask(0), mask(0, pentagon), rectangle(1), mask(1)].join("\n")),
-        /duplicate Lottie mask rows in slot 0/,
+        () =>
+            convert(
+                [
+                    meta,
+                    rectangle(0),
+                    maskEntry(0, "0,0;20,0;20,20;0,20"),
+                    maskEntry(0, pentagon),
+                    rectangle(1),
+                    maskEntry(1, "0,0;20,0;20,20;0,20"),
+                ].join("\n"),
+            ),
+        /duplicate Lottie mask entries in slot 0/,
     );
 });
 
 test("convert refuses a mask without a masked contour", () => {
-    assert.throws(() => convert([meta, mask(0)].join("\n")), /mask for slot 0 without a masked contour/);
+    assert.throws(
+        () => convert([meta, maskEntry(0, "0,0;20,0;20,20;0,20")].join("\n")),
+        /mask for slot 0 without a masked contour/,
+    );
 });
 
 test("protocol refuses malformed K rows", () => {
     assert.throws(
-        () => convert([meta, rectangle(0), "K|0|0|open|0,0;20,0;20,20;0,20"].join("\n")),
+        () => convert([meta, rectangle(0), "K|0|0|0|a|open|0,0;20,0;20,20;0,20"].join("\n")),
         /invalid Lottie mask/,
     );
-    assert.throws(() => convert([meta, rectangle(0), mask(0, "0,0;20,0")].join("\n")), /Invalid contour vertices/);
+    assert.throws(() => convert([meta, rectangle(0), maskEntry(0, "0,0;20,0")].join("\n")), /Invalid contour vertices/);
     assert.throws(
-        () => convert([meta, rectangle(0), "K|0|-1|1|0,0;20,0;20,20;0,20"].join("\n")),
+        () => convert([meta, rectangle(0), "K|0|-1|0|a|1|0,0;20,0;20,20;0,20"].join("\n")),
         /invalid Lottie mask/,
     );
     assert.throws(
-        () => convert([meta, rectangle(0), "K|5|0|1|0,0;20,0;20,20;0,20"].join("\n")),
+        () => convert([meta, rectangle(0), "K|5|0|0|a|1|0,0;20,0;20,20;0,20"].join("\n")),
         /row outside the requested frame range/,
+    );
+    // A non-integer, negative or empty entry index, and an unknown mode, are refused.
+    assert.throws(
+        () => convert([meta, rectangle(0), "K|0|0|x|a|1|0,0;20,0;20,20;0,20"].join("\n")),
+        /invalid Lottie mask/,
+    );
+    assert.throws(
+        () => convert([meta, rectangle(0), "K|0|0|-1|a|1|0,0;20,0;20,20;0,20"].join("\n")),
+        /invalid Lottie mask/,
+    );
+    assert.throws(
+        () => convert([meta, rectangle(0), "K|0|0||a|1|0,0;20,0;20,20;0,20"].join("\n")),
+        /invalid Lottie mask/,
+    );
+    assert.throws(
+        () => convert([meta, rectangle(0), "K|0|0|0|c|1|0,0;20,0;20,20;0,20"].join("\n")),
+        /invalid Lottie mask/,
     );
 });
 
@@ -178,9 +245,148 @@ test("protocol refuses a K row inside a symbol section", () => {
                 [
                     "META|/tmp/movie.fla|movie.fla|24|550|400|1|0|0",
                     "A|sym|Sym|1|0|0",
-                    "K|0|0|1|0,0;20,0;20,20;0,20",
+                    "K|0|0|0|a|1|0,0;20,0;20,20;0,20",
                 ].join("\n"),
             ),
         /unknown Lottie symbol record K/,
+    );
+});
+
+test("convert writes additive entries then subtractive holes in wire order", () => {
+    const result = convert(
+        [
+            meta,
+            rectangle(0),
+            maskEntry(0, "0,0;40,0;40,40;0,40"),
+            maskEntry(0, "10,10;20,10;20,20;10,20", 1, "s"),
+            rectangle(1),
+            maskEntry(1, "0,0;40,0;40,40;0,40"),
+            maskEntry(1, "10,10;20,10;20,20;10,20", 1, "s"),
+        ].join("\n"),
+    );
+    const masks = result.animation.layers[0].masksProperties ?? [];
+    assert.equal(masks.length, 2);
+    assert.deepEqual(
+        masks.map((entry) => entry.mode),
+        ["a", "s"],
+    );
+    assert.equal(masks[0].pt.a, 0);
+    assert.equal(masks[1].pt.a, 0);
+    const add = masks[0].pt.k as { v: [number, number][] };
+    const hole = masks[1].pt.k as { v: [number, number][] };
+    assert.deepEqual(add.v, [
+        [0, 0],
+        [40, 0],
+        [40, 40],
+        [0, 40],
+    ]);
+    assert.deepEqual(hole.v, [
+        [10, 10],
+        [20, 10],
+        [20, 20],
+        [10, 20],
+    ]);
+});
+
+test("convert pads each animated mask entry independently", () => {
+    const result = convert(
+        [
+            threeFrameMeta,
+            rectangle(0),
+            maskEntry(0, "0,0;20,0;20,20;0,20"),
+            maskEntry(0, "10,10;20,10;20,20;10,20", 1, "s"),
+            rectangle(1),
+            maskEntry(1, pentagon),
+            maskEntry(1, "10,10;20,10;20,20;10,20", 1, "s"),
+            rectangle(2),
+            maskEntry(2, hexagon),
+            maskEntry(2, "10,10;20,10;20,20;10,20", 1, "s"),
+        ].join("\n"),
+    );
+    const masks = result.animation.layers[0].masksProperties ?? [];
+    assert.equal(masks.length, 2);
+    const addKeys = masks[0].pt.k as { s: { v: [number, number][] }[] }[];
+    assert.deepEqual(
+        addKeys.map((key) => key.s[0].v.length),
+        [6, 6, 6, 6],
+    );
+    // The static hole keeps one path value rather than being padded to the add entry's count.
+    assert.equal(masks[1].pt.a, 0);
+});
+
+test("convert refuses one mask entry whose mode changes between frames", () => {
+    assert.throws(
+        () =>
+            convert(
+                [
+                    meta,
+                    rectangle(0),
+                    maskEntry(0, "0,0;20,0;20,20;0,20"),
+                    rectangle(1),
+                    maskEntry(1, "0,0;20,0;20,20;0,20", 0, "s"),
+                ].join("\n"),
+            ),
+        /mixed Lottie mask modes in slot 0/,
+    );
+});
+
+test("convert refuses a non-contiguous mask entry index", () => {
+    assert.throws(
+        () =>
+            convert(
+                [
+                    meta,
+                    rectangle(0),
+                    maskEntry(0, "0,0;20,0;20,20;0,20"),
+                    maskEntry(0, "10,10;20,10;20,20;10,20", 2, "s"),
+                    rectangle(1),
+                    maskEntry(1, "0,0;20,0;20,20;0,20"),
+                    maskEntry(1, "10,10;20,10;20,20;10,20", 2, "s"),
+                ].join("\n"),
+            ),
+        /non-contiguous Lottie mask entry in slot 0/,
+    );
+});
+
+test("convert refuses an additive mask entry after a subtractive one", () => {
+    const fill = "0,0;40,0;40,40;0,40";
+    const hole = "10,10;20,10;20,20;10,20";
+    const secondFill = "50,0;90,0;90,40;50,40";
+    assert.throws(
+        () =>
+            convert(
+                [
+                    meta,
+                    rectangle(0),
+                    maskEntry(0, fill),
+                    maskEntry(0, hole, 1, "s"),
+                    maskEntry(0, secondFill, 2, "a"),
+                    rectangle(1),
+                    maskEntry(1, fill),
+                    maskEntry(1, hole, 1, "s"),
+                    maskEntry(1, secondFill, 2, "a"),
+                ].join("\n"),
+            ),
+        /additive Lottie mask entry after a subtractive one in slot 0/,
+    );
+});
+
+test("convert refuses a subtractive mask entry without an additive entry", () => {
+    const fill = "0,0;40,0;40,40;0,40";
+    const hole = "10,10;20,10;20,20;10,20";
+    assert.throws(
+        () =>
+            convert(
+                [
+                    meta,
+                    rectangle(0),
+                    maskEntry(0, hole, 0, "s"),
+                    maskEntry(0, fill, 1),
+                    rectangle(1),
+                    maskEntry(1, hole, 0, "s"),
+                    maskEntry(1, fill, 1),
+                ].join("\n"),
+            ),
+        /subtractive Lottie mask entry without an additive entry in slot 0/,
     );
 });
