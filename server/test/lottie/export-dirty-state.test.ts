@@ -411,6 +411,45 @@ test("Lottie export takes the copy when a hoisted child first needs its Motion p
     );
 });
 
+test("Lottie export replaces the first pass with the copy pass on a Motion retry", async () => {
+    const run = await runGroupExport({
+        symbols: [
+            { name: "Host", contents: [["nested:Clip"]] },
+            { name: "Clip", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] },
+        ],
+        parentFrameCount: 3,
+        tweenSpan: {
+            start: 0,
+            end: 2,
+            motionObject: true,
+            matrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
+        },
+    });
+    assert.equal(run.error, undefined, String(run.error));
+    assert.ok(
+        run.copyEvents.some((event) => event.startsWith("saveAsCopy:")),
+        run.copyEvents.join(","),
+    );
+    const rows = String(run.result).split("\n");
+    // The first pass runs on the original before the copy exists, so its omitted Motion frames
+    // would report copy-required; only the copy pass's rows may reach the wire.
+    assert.equal(rows.filter((row) => row.startsWith("META|")).length, 1, rows.join(";"));
+    assert.ok(!rows.some((row) => row.includes("copy-required")), rows.join(";"));
+    assert.ok(!rows.some((row) => row.includes("motion-not-supported")), rows.join(";"));
+    // The first pass left the hoist origin uncertain; the copy pass sampled the span, so no
+    // range-level phase-uncertain row may survive either.
+    assert.ok(!rows.some((row) => row.includes("phase-uncertain")), rows.join(";"));
+    for (const frame of [0, 1, 2]) {
+        assert.ok(rows.includes(`D|${frame}|Host|tween-baked|motion`), rows.join(";"));
+    }
+    // Re-extracting on the copy rebuilds the hoist plan and its placement caches; keeping the
+    // first pass's state would leave the hoisted clip without its sampled origin rows.
+    const clipOrigins = rows
+        .filter((row) => row.startsWith("I|") && row.split("|")[2] === "Clip")
+        .map((row) => Number(row.split("|")[12]));
+    assert.deepEqual(clipOrigins, [10, 110, 210], rows.join(";"));
+});
+
 test("Lottie export warns at the range for a Motion read only by the hoist walk before the range", async () => {
     const run = await runGroupExport({
         startFrame: 4,
