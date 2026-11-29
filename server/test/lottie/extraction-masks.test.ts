@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { convert } from "../../src/tools/lottie/convert.js";
+import { shapeItems } from "./convert-helpers.js";
 import { rotation } from "./group-helpers.js";
 import { runExportLottieJsfl, type StageMatrix } from "./harness.js";
 import { assertUnchangedFromHead, stageLayerNames } from "./payload.js";
@@ -1101,4 +1102,443 @@ test("production export_lottie JSFL reads a Classic instance mask whose span sta
     }
     assert.deepEqual(rowsByTag(result)("D"), []);
     assert.deepEqual(stageLayerNames(result), ["Rectangle"]);
+});
+
+// Three horizontal poses of the masked layer's Graphic instance; the content moves across the mask.
+const movingContentMatrices: StageMatrix[] = [
+    { a: 1, b: 0, c: 0, d: 1, tx: 40, ty: 40 },
+    { a: 1.2, b: 0, c: 0, d: 1.2, tx: 90, ty: 40 },
+    { a: 1.2, b: 0.2, c: -0.2, d: 1.2, tx: 140, ty: 40 },
+];
+
+/**
+ * Reads the points of one S row.
+ * @param row S row.
+ * @returns Numeric contour points.
+ */
+function parseSPoints(row: string): number[][] {
+    return row
+        .split("|")[6]
+        .split(";")
+        .map((point) => point.split(",").map(Number));
+}
+
+/**
+ * Reads the one content contour key of an exported masked layer.
+ * @param animation Exported Lottie animation.
+ * @returns The shape item's path property.
+ */
+function maskedContentPath(animation: ReturnType<typeof convert>["animation"]) {
+    const content = shapeItems(animation.layers[0]).find((item) => item.ty === "sh");
+    assert.ok(content && content.ty === "sh", "the masked layer keeps its contour");
+    return content.ks;
+}
+
+test("production export_lottie JSFL exports a Classic-tweened Graphic masked content per frame", async () => {
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 2, matrices: movingContentMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The content span needs the disposable copy's converted per-frame matrices.
+    assert.ok(copyEvents.some((event) => event.startsWith("saveAsCopy:")));
+    assert.deepEqual(convertCalls, [[1, 0, 2]]);
+    // The mask stays static while the masked content moves.
+    assert.deepEqual(rowsByTag(result)("K"), [
+        "K|0|0|1|0,0;30,0;30,30;0,30",
+        "K|1|0|1|0,0;30,0;30,30;0,30",
+        "K|2|0|1|0,0;30,0;30,30;0,30",
+    ]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(
+        sRows.map((row) => row.split("|").slice(0, 4).join("|")),
+        ["S|0|0|Masked", "S|1|0|Masked", "S|2|0|Masked"],
+    );
+    for (const [frame, row] of sRows.entries()) {
+        assert.deepEqual(parseSPoints(row), applyMatrix(localMaskPoints, movingContentMatrices[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    assert.deepEqual(rowsByTag(result)("I"), []);
+    const animation = convert(String(result)).animation;
+    assert.equal(animation.layers.length, 1, "the mask layer emits no drawable layer");
+    const layer = animation.layers[0];
+    assert.equal(layer.hasMask, true, "the masked content carries hasMask");
+    assert.equal(layer.masksProperties?.[0]?.pt.a, 0, "a static mask stays one path value");
+    const path = maskedContentPath(animation);
+    assert.equal(path.a, 1, "the moving content writes one hold key per frame");
+    assert.deepEqual(
+        path.k.map((key: { t: number }) => key.t),
+        [0, 1, 2, 3],
+    );
+    assert.ok(
+        path.k.slice(0, 3).every((key: { h?: number }) => key.h === 1),
+        "each per-frame content key holds",
+    );
+});
+
+test("production export_lottie JSFL exports moving masked content under a Shape-tween mask", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [tweenFrame0],
+            shapeTween: { start: 0, end: 2, points: [tweenFrame0, tweenFrame1, tweenFrame2] },
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 2, matrices: movingContentMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The mask layer converts first, then the masked layer's content span.
+    assert.deepEqual(convertCalls, [
+        [0, 0, 2],
+        [1, 0, 2],
+    ]);
+    assert.deepEqual(
+        rowsByTag(result)("K").map((row) => row.split("|").slice(0, 3).join("|")),
+        ["K|0|0", "K|1|0", "K|2|0"],
+    );
+    const sRows = rowsByTag(result)("S");
+    assert.equal(sRows.length, 3);
+    for (const [frame, row] of sRows.entries()) {
+        assert.deepEqual(parseSPoints(row), applyMatrix(localMaskPoints, movingContentMatrices[frame]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const mask = convert(String(result)).animation.layers[0].masksProperties?.[0];
+    assert.equal(mask?.pt.a, 1, "the Shape-tween mask stays animated");
+});
+
+test("production export_lottie JSFL reads moving masked content whose span starts after the range", async () => {
+    // The span covers frames 1-2; frame 0 is its lead hold at the span's start pose.
+    const spanMatrices = [movingContentMatrices[0], movingContentMatrices[1]];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 1, end: 2, matrices: spanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[1, 1, 2]]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(
+        sRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    const expected = [
+        applyMatrix(localMaskPoints, spanMatrices[0]),
+        applyMatrix(localMaskPoints, spanMatrices[0]),
+        applyMatrix(localMaskPoints, spanMatrices[1]),
+    ];
+    for (const [frame, row] of sRows.entries()) {
+        assert.deepEqual(parseSPoints(row), expected[frame]);
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads moving masked content from a range that ends mid-tween", async () => {
+    const midTweenMatrices: StageMatrix[] = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 40, ty: 40 },
+        { a: 1.1, b: 0, c: 0, d: 1.1, tx: 70, ty: 40 },
+        { a: 1.2, b: 0.1, c: -0.1, d: 1.2, tx: 100, ty: 40 },
+        { a: 1.3, b: 0.2, c: -0.2, d: 1.3, tx: 130, ty: 40 },
+    ];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 5,
+        startFrame: 1,
+        endFrame: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 3, matrices: midTweenMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The whole span converts, so the exported frames read their own pose.
+    assert.deepEqual(convertCalls, [[1, 0, 3]]);
+    const sRows = rowsByTag(result)("S");
+    assert.equal(sRows.length, 3);
+    for (const [offset, row] of sRows.entries()) {
+        assert.deepEqual(parseSPoints(row), applyMatrix(localMaskPoints, midTweenMatrices[offset]));
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL reads moving masked content from a one-frame range inside its span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 2,
+        endFrame: 2,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 2, matrices: movingContentMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[1, 0, 2]]);
+    assert.deepEqual(rowsByTag(result)("K").length, 1);
+    const sRows = rowsByTag(result)("S");
+    assert.equal(sRows.length, 1);
+    assert.deepEqual(parseSPoints(sRows[0]), applyMatrix(localMaskPoints, movingContentMatrices[1]));
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL omits a graphic content move without a Classic span", async () => {
+    // Frame-by-frame poses are outside the slice: only a Classic span names a moving content.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", matrices: movingContentMatrices },
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a non-Graphic moving content", async () => {
+    for (const content of [
+        { name: "ContentMc", itemType: "movie clip" },
+        { name: "ContentMulti", contents: [["shape"], ["shape"]] },
+    ]) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 3,
+            symbols: [{ ...content, onStage: false }],
+            stageMask: {
+                points: [maskPoints],
+                maskedInstance: {
+                    symbol: content.name,
+                    span: {
+                        start: 0,
+                        end: 2,
+                        matrices: [movingContentMatrices[0], movingContentMatrices[1], movingContentMatrices[2]],
+                    },
+                },
+            },
+        });
+        assert.equal(error, undefined);
+        assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    }
+});
+
+test("production export_lottie JSFL omits a Shape-tweened or Classic raw-shape masked content", async () => {
+    for (const maskedTween of ["shape", "motion"] as const) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 3,
+            stageMask: { points: [maskPoints], maskedTween },
+        });
+        assert.equal(error, undefined);
+        assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    }
+});
+
+test("production export_lottie JSFL omits a moving content whose symbol contour is unsupported", async () => {
+    const stroke = {
+        style: "solid",
+        color: "#000000",
+        alpha: 255,
+        thickness: 1,
+        capType: "none",
+        joinType: "miter",
+        miterLimit: 3,
+    };
+    const cases = [
+        { name: "ContentTwo", onStage: false, innerDuplicateSolid: true },
+        { name: "ContentHole", onStage: false, innerNoFill: true },
+        {
+            name: "ContentStroke",
+            onStage: false,
+            edgeOverrides: Array.from({ length: 4 }, () => ({ stroke })),
+        },
+        { name: "ContentGuide", onStage: false, innerLayerType: "guide" },
+        { name: "ContentNested", onStage: false, contents: [["nested:Inner"]] },
+    ];
+    for (const content of cases) {
+        const { result, error, convertCalls } = await runExportLottieJsfl({
+            parentFrameCount: 3,
+            symbols: [...cases, { name: "Inner", onStage: false }],
+            stageMask: {
+                points: [maskPoints],
+                maskedInstance: {
+                    symbol: content.name,
+                    span: { start: 0, end: 2, matrices: movingContentMatrices },
+                },
+            },
+        });
+        assert.equal(error, undefined);
+        // The span converts; the shared content-symbol guard then rejects the pair.
+        assert.deepEqual(convertCalls, [[1, 0, 2]], `${content.name} reaches the content guard`);
+        assertOmittedMaskPair(result, ["Mask", "Masked"]);
+    }
+});
+
+test("production export_lottie JSFL omits a moving content with an alpha effect", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: {
+                symbol: "ContentSym",
+                span: { start: 0, end: 2, matrices: movingContentMatrices },
+                alpha: 50,
+            },
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL omits a range that mixes moving instance content with a raw shape", async () => {
+    // The span covers frames 1-2; the lead keyframe is replaced by a raw shape, which is frame-by-
+    // frame content and outside the one-kind slice.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: {
+                symbol: "ContentSym",
+                span: { start: 1, end: 2, matrices: [movingContentMatrices[0], movingContentMatrices[1]] },
+            },
+            maskedFrames: [{ points: movedPoints }, {}, {}],
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL holds moving masked content's terminal pose after its span", async () => {
+    // A two-frame span; the later exported frames hold the converted terminal pose.
+    const spanMatrices = [movingContentMatrices[0], movingContentMatrices[1]];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 1, matrices: spanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, [[1, 0, 1]]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(
+        sRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2", "3"],
+    );
+    const expected = [0, 1, 1, 1].map((matrix) => applyMatrix(localMaskPoints, spanMatrices[matrix]));
+    for (const [frame, row] of sRows.entries()) {
+        assert.deepEqual(parseSPoints(row), expected[frame]);
+    }
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL omits a content pose change on a plain keyframe after the span", async () => {
+    // The layer has one converted Classic span; a plain keyframe then jumps the instance's pose.
+    // Frame-by-frame content stays unsupported instead of being read as the span's tail hold.
+    const spanMatrices = [movingContentMatrices[0], movingContentMatrices[1]];
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: {
+                symbol: "ContentSym",
+                span: { start: 0, end: 1, matrices: spanMatrices },
+                laterKeyframe: { frame: 2, matrix: movingContentMatrices[2] },
+            },
+        },
+    });
+    assert.equal(error, undefined);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL exports the held terminal pose of a content span before the range", async () => {
+    // The tween covers frames 0-1 and lies before the exported range, so no span is converted; the
+    // held terminal keyframe is still a supported static masked content.
+    const spanMatrices = [movingContentMatrices[0], movingContentMatrices[1]];
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 3,
+        endFrame: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 1, matrices: spanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, []);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|2|0|1|0,0;30,0;30,30;0,30"]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(
+        sRows.map((row) => row.split("|").slice(0, 2).join("|")),
+        ["S|2"],
+    );
+    assert.deepEqual(parseSPoints(sRows[0]), applyMatrix(localMaskPoints, spanMatrices[1]));
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL exports a hold after a three-frame content span", async () => {
+    const spanMatrices = movingContentMatrices;
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 4,
+        startFrame: 4,
+        endFrame: 4,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 2, matrices: spanMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, []);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|3|0|1|0,0;30,0;30,30;0,30"]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(parseSPoints(sRows[0]), applyMatrix(localMaskPoints, spanMatrices[2]));
+    assert.deepEqual(rowsByTag(result)("D"), []);
+});
+
+test("production export_lottie JSFL omits a one-frame content span that never tweens", async () => {
+    // start == end is a single keyframe, not a Classic span; a static Graphic content stays out.
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: {
+                symbol: "ContentSym",
+                span: { start: 0, end: 0, matrices: [movingContentMatrices[0]] },
+            },
+        },
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(convertCalls, []);
+    assertOmittedMaskPair(result, ["Mask", "Masked"]);
+});
+
+test("production export_lottie JSFL exports a range starting on the terminal keyframe of a content span", async () => {
+    const { result, error, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        startFrame: 3,
+        endFrame: 3,
+        symbols: [{ name: "ContentSym", onStage: false }],
+        stageMask: {
+            points: [maskPoints],
+            maskedInstance: { symbol: "ContentSym", span: { start: 0, end: 2, matrices: movingContentMatrices } },
+        },
+    });
+    assert.equal(error, undefined);
+    // The terminal keyframe is not tweened, so the range never takes the copy; the authored span
+    // still proves the keyframe is its held terminal pose.
+    assert.deepEqual(convertCalls, []);
+    assert.deepEqual(rowsByTag(result)("K"), ["K|2|0|1|0,0;30,0;30,30;0,30"]);
+    const sRows = rowsByTag(result)("S");
+    assert.deepEqual(parseSPoints(sRows[0]), applyMatrix(localMaskPoints, movingContentMatrices[2]));
+    assert.deepEqual(rowsByTag(result)("D"), []);
 });

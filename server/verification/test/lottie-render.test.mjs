@@ -12,17 +12,25 @@ import {
     assertInstanceMaskReadback,
     assertMaskPixelsPng,
     assertMaskReadback,
+    assertMovingContentMaskJson,
+    assertMovingContentMaskReadback,
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
+    buildMovingMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
     instanceMaskFixturePoses,
     MASK_INSTANCE_FRAMES,
     MASK_INSTANCE_SYMBOL_RECT,
     MASK_INSTANCE_TURN_MASKED_RECT,
+    MASK_MOVING_END_X,
+    MASK_MOVING_FRAMES,
+    MASK_MOVING_MASK_RECT,
+    MASK_MOVING_START_X,
+    MASK_MOVING_SYMBOL_RECT,
     MASK_RECT,
     MASK_TWEEN_END_POINTS,
     MASK_TWEEN_FRAMES,
@@ -787,5 +795,125 @@ test("Classic instance mask pixel probe requires the eased window to clip", () =
     assert.throws(
         () => assertInstanceMaskFramePng(probePng([probes.inside, probes.startOnly]), "last frame", 11, probes),
         /clips its start corner/,
+    );
+});
+
+test("moving-content mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildMovingMaskFixtureCode("file:///tmp/lottie-mask-moving-content-smoke.fla");
+    assert.match(code, /createMotionTween\(0, LAST\)/, "the fixture authors the content Classic span");
+    assert.match(
+        code,
+        /timeline\.layers\[findLayer\("masked_layer"\)\]\.layerType = "masked"/,
+        "the layer below stays masked",
+    );
+    assert.match(code, /addNewLayer\("mask_layer", "mask", true\)/, "the mask layer is inserted above the content");
+    const directory = await mkdtemp(join(tmpdir(), "mask-moving-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live moving-content mask fixture returns.
+ * @returns Tab-delimited readback text.
+ */
+function movingContentMaskReadback() {
+    return [
+        "layer\t0\tmask_layer\tmask\t\t1\t12",
+        "layer\t1\tmasked_layer\tmasked\tmask_layer\t1\t12",
+        `mask\t${MASK_MOVING_MASK_RECT.left}\t${MASK_MOVING_MASK_RECT.top}\t${MASK_MOVING_MASK_RECT.right}\t${MASK_MOVING_MASK_RECT.bottom}\t4\tsolid\t#00FF00`,
+        `symbol\t${MASK_MOVING_SYMBOL_RECT.left}\t${MASK_MOVING_SYMBOL_RECT.top}\t${MASK_MOVING_SYMBOL_RECT.right}\t${MASK_MOVING_SYMBOL_RECT.bottom}\t4\tsolid\t#0000FF\t1\tgraphic`,
+        `pose\tmasked_layer\t0\t1,0,0,1,${MASK_MOVING_START_X},0\tmotion\t0`,
+        `pose\tmasked_layer\t${MASK_MOVING_FRAMES - 1}\t1,0,0,1,${MASK_MOVING_END_X},0\tnone\t0`,
+        `document\t#FFFFFF\t${WIDTH}\t${HEIGHT}`,
+    ].join("\n");
+}
+
+test("moving-content mask readback rejects a missing span or mask parent", () => {
+    assert.doesNotThrow(() => assertMovingContentMaskReadback(movingContentMaskReadback()));
+    // A content without a Classic span would export the start pose on every frame.
+    assert.throws(
+        () => assertMovingContentMaskReadback(movingContentMaskReadback().replace("\tmotion\t0", "\tnone\t0")),
+        /starts a Classic span/,
+    );
+    // The masked layer must read back parented to its mask, or the pair is not associated.
+    assert.throws(
+        () =>
+            assertMovingContentMaskReadback(movingContentMaskReadback().replace("masked\tmask_layer\t", "masked\t\t")),
+        /parentLayer\.name as mask_layer/,
+    );
+});
+
+test("moving-content mask JSON assertion requires a hold key on every exported frame", () => {
+    /** Builds one axis-aligned quad.
+     * @param left Left edge.
+     * @param top Top edge.
+     * @param width Quad width.
+     * @param height Quad height.
+     * @returns Four corner points.
+     */
+    const quad = (left, top, width, height) => [
+        [left, top],
+        [left + width, top],
+        [left + width, top + height],
+        [left, top + height],
+    ];
+    const start = quad(20, 140, 160, 120);
+    const end = quad(200, 140, 160, 120);
+    const windowQuad = quad(
+        MASK_MOVING_MASK_RECT.left,
+        MASK_MOVING_MASK_RECT.top,
+        MASK_MOVING_MASK_RECT.right - MASK_MOVING_MASK_RECT.left,
+        MASK_MOVING_MASK_RECT.bottom - MASK_MOVING_MASK_RECT.top,
+    );
+    /** Builds one path record.
+     * @param points Quad points.
+     * @returns Lottie path.
+     */
+    const path = (points) => ({ c: true, v: points });
+    /** Builds the exported animation the live fixture produces.
+     * @param frameKeys Frame indexes that carry a content key.
+     * @returns Lottie animation.
+     */
+    const animation = (frameKeys) => ({
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [{ pt: { a: 0, k: path(windowQuad) } }],
+                shapes: [
+                    {
+                        ty: "gr",
+                        it: [
+                            {
+                                ty: "sh",
+                                ks: {
+                                    a: 1,
+                                    k: [
+                                        ...frameKeys.map((frame) => ({
+                                            t: frame,
+                                            h: 1,
+                                            s: [path(frame === 0 ? start : end)],
+                                        })),
+                                        { t: MASK_MOVING_FRAMES, s: [path(end)] },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+    });
+    // The mask window corner list the exporter writes; only its bounds are asserted.
+    const poses = { start, end };
+    assert.doesNotThrow(() => assertMovingContentMaskJson(animation([...Array(MASK_MOVING_FRAMES).keys()]), poses));
+    assert.throws(
+        () => assertMovingContentMaskJson(animation([...Array(MASK_MOVING_FRAMES - 1).keys()]), poses),
+        /content keys name every exported frame/,
     );
 });

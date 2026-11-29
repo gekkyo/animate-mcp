@@ -223,6 +223,21 @@ type TweenSpanFixture = {
  * @param options.stageMask.instance.span.matrices One matrix per frame from start to end.
  * @param options.stageMask.instance.loop Playback mode; `null` models an unreadable/missing `loop`.
  * @param options.stageMask.instance.firstFrame First inner frame; `null` models a missing `firstFrame`.
+ * @param options.stageMask.maskedInstance Masked-layer content as one Graphic symbol instance.
+ * @param options.stageMask.maskedInstance.symbol Library item name, built from a `symbols` fixture with `onStage: false`.
+ * @param options.stageMask.maskedInstance.matrix Pose used on every static frame.
+ * @param options.stageMask.maskedInstance.matrices Per-frame poses without a tween; the last entry is held.
+ * @param options.stageMask.maskedInstance.span Classic span: frames start..end (inclusive) carry one matrix each.
+ * @param options.stageMask.maskedInstance.span.start First zero-based span frame.
+ * @param options.stageMask.maskedInstance.span.end Terminal keyframe of the span.
+ * @param options.stageMask.maskedInstance.span.matrices One matrix per frame from start to end.
+ * @param options.stageMask.maskedInstance.loop Playback mode; `null` models an unreadable/missing `loop`.
+ * @param options.stageMask.maskedInstance.firstFrame First inner frame; `null` models a missing `firstFrame`.
+ * @param options.stageMask.maskedInstance.alpha Instance alpha percent; a content alpha below 100 is rejected.
+ * @param options.stageMask.maskedInstance.laterKeyframe A plain keyframe after the span holding another pose.
+ * @param options.stageMask.maskedInstance.laterKeyframe.frame Zero-based frame that starts the keyframe.
+ * @param options.stageMask.maskedInstance.laterKeyframe.matrix Pose that keyframe and its holds keep.
+ * @param options.stageMask.maskedTween Tween type on the masked layer's authored frames (raw-shape content).
  * @param options.convertFails How the copy's convertToKeyframes fails.
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
@@ -267,6 +282,33 @@ export async function runExportLottieJsfl(options: {
         secondMaskedLayer?: boolean;
         /** Hold this Library symbol on the masked layer instead of the rectangle. */
         maskedSymbol?: string;
+        /** The masked layer holds one Graphic symbol instance instead of the raw shape. */
+        maskedInstance?: {
+            /** Library item name, built from a `symbols` fixture with `onStage: false`. */
+            symbol: string;
+            /** Pose used on every static frame. */
+            matrix?: StageMatrix;
+            /** Per-frame poses without a tween; the last entry is held. */
+            matrices?: StageMatrix[];
+            /** Classic span with one matrix per frame from start to end (inclusive). */
+            span?: { start: number; end: number; matrices: StageMatrix[] };
+            /** Playback mode; `null` models an unreadable/missing `loop`. */
+            loop?: string | null;
+            /** First inner frame; `null` models a missing `firstFrame`. */
+            firstFrame?: number | null;
+            /** Instance alpha percent; the mask slice rejects a content alpha below 100. */
+            alpha?: number;
+            /**
+             * A plain (non-tween) keyframe after the span that holds another pose: models a
+             * frame-by-frame content change the mask slice must reject instead of exporting.
+             */
+            laterKeyframe?: { frame: number; matrix: StageMatrix };
+        };
+        /**
+         * Tween type on the masked layer's raw-shape frames: `shape` models a Shape-tweened
+         * content and `motion` a Classic tween on a raw shape, both outside the supported slice.
+         */
+        maskedTween?: "shape" | "motion";
         /** Give both layers this name, to prove the association uses layer indexes. */
         name?: string;
         /** Tween the mask layer, which the mask slice omits (only a Shape span is supported). */
@@ -780,16 +822,35 @@ export async function runExportLottieJsfl(options: {
             throw new Error("stageMask instance span needs one matrix per span frame");
         }
         /**
-         * Builds one mask layer frame for a Graphic-instance mask.
+         * Builds one layer frame for a Classic-tweened Graphic instance, shared by the mask layer
+         * and the masked layer's moving content.
          * Before conversion Animate keeps the start pose on every in-span frame; the terminal keyframe
          * reads the end pose (probe verification-runs/mask-instance-probe-20261129T090101Z-props).
          * @param frameIndex Zero-based frame.
-         * @returns Mask frame record holding the instance element.
+         * @param instance Fixture instance option, or undefined for a raw-shape frame.
+         * @param item Library item for the option's symbol.
+         * @param symbolType Instance behavior written on the element, or undefined for the item type.
+         * @returns Frame record holding the instance element.
          */
-        const maskInstanceFrameRecord = (frameIndex: number) => {
-            const span = maskInstance?.span;
-            let matrix = maskInstance?.matrices?.[Math.min(frameIndex, maskInstance.matrices.length - 1)] ??
-                maskInstance?.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+        const instanceSpanFrame = (
+            frameIndex: number,
+            instance:
+                | {
+                      symbol: string;
+                      matrix?: StageMatrix;
+                      matrices?: StageMatrix[];
+                      span?: { start: number; end: number; matrices: StageMatrix[] };
+                      loop?: string | null;
+                      firstFrame?: number | null;
+                      alpha?: number;
+                  }
+                | undefined,
+            item: typeof maskInstanceItem,
+            symbolType: string | undefined,
+        ) => {
+            const span = instance?.span;
+            let matrix = instance?.matrices?.[Math.min(frameIndex, instance.matrices.length - 1)] ??
+                instance?.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
             let startFrame = 0;
             let duration = 1;
             let tweenType = "none";
@@ -811,11 +872,14 @@ export async function runExportLottieJsfl(options: {
                     {
                         elementType: "instance",
                         instanceType: "symbol",
-                        symbolType: maskInstanceSpec?.symbolType,
-                        libraryItem: maskInstanceItem,
+                        symbolType,
+                        libraryItem: item,
                         matrix,
-                        ...(maskInstance?.firstFrame === null ? {} : { firstFrame: maskInstance?.firstFrame ?? 0 }),
-                        ...(maskInstance?.loop === null ? {} : { loop: maskInstance?.loop ?? "loop" }),
+                        ...(instance?.firstFrame === null ? {} : { firstFrame: instance?.firstFrame ?? 0 }),
+                        ...(instance?.loop === null ? {} : { loop: instance?.loop ?? "loop" }),
+                        ...(instance?.alpha !== undefined
+                            ? { colorMode: "alpha", colorAlphaPercent: instance.alpha }
+                            : {}),
                     },
                 ],
                 startFrame,
@@ -823,13 +887,35 @@ export async function runExportLottieJsfl(options: {
                 tweenType,
             };
         };
-        const maskedInstance = maskOption.maskedSymbol
+        /**
+         * Builds one mask layer frame for a Graphic-instance mask.
+         * @param frameIndex Zero-based frame.
+         * @returns Mask frame record holding the instance element.
+         */
+        const maskInstanceFrameRecord = (frameIndex: number) =>
+            instanceSpanFrame(frameIndex, maskInstance, maskInstanceItem, maskInstanceSpec?.symbolType);
+        const maskedContentInstance = maskOption.maskedInstance;
+        const maskedContentSpec = maskedContentInstance
+            ? (options.symbols ?? []).find((symbol) => symbol.name === maskedContentInstance.symbol)
+            : undefined;
+        const maskedContentItem = maskedContentSpec ? symbolTimelines.get(maskedContentSpec.name) : undefined;
+        if (maskedContentInstance && !maskedContentItem) {
+            throw new Error(`Unknown stage masked instance symbol ${maskedContentInstance.symbol}`);
+        }
+        if (
+            maskedContentInstance?.span &&
+            maskedContentInstance.span.matrices.length !==
+                maskedContentInstance.span.end - maskedContentInstance.span.start + 1
+        ) {
+            throw new Error("stageMask maskedInstance span needs one matrix per span frame");
+        }
+        const maskedStageInstance = maskOption.maskedSymbol
             ? symbolInstances.find((instance) => instance.libraryItem?.name === maskOption.maskedSymbol)
             : undefined;
-        if (maskOption.maskedSymbol && !maskedInstance) {
+        if (maskOption.maskedSymbol && !maskedStageInstance) {
             throw new Error(`Unknown stage mask symbol ${maskOption.maskedSymbol}`);
         }
-        const maskedContent: object[] = maskedInstance ? [maskedInstance] : [shape];
+        const maskedContent: object[] = maskedStageInstance ? [maskedStageInstance] : [shape];
         /**
          * Builds one mask layer frame.
          * @param frameIndex Zero-based frame.
@@ -901,15 +987,43 @@ export async function runExportLottieJsfl(options: {
         const maskedFrame = (frameIndex: number) => {
             const overrides = maskOption.maskedFrames;
             const override =
-                maskedInstance || !overrides ? undefined : overrides[Math.min(frameIndex, overrides.length - 1)];
-            let element: object = maskedContent[0];
+                maskedStageInstance || !overrides ? undefined : overrides[Math.min(frameIndex, overrides.length - 1)];
             if (override?.points) {
-                element = { elementType: "shape", contours: [stageMaskContour(override.points, false)] };
+                return {
+                    elements: [
+                        {
+                            elementType: "shape",
+                            contours: [stageMaskContour(override.points, false)],
+                            ...(override.matrix ? { matrix: override.matrix } : {}),
+                        },
+                    ],
+                    startFrame: 0,
+                    tweenType: "none",
+                };
             }
+            if (maskedContentInstance) {
+                const frame = instanceSpanFrame(
+                    frameIndex,
+                    maskedContentInstance,
+                    maskedContentItem,
+                    maskedContentSpec?.symbolType,
+                );
+                const laterKeyframe = maskedContentInstance.laterKeyframe;
+                if (laterKeyframe && frameIndex >= laterKeyframe.frame) {
+                    return {
+                        elements: [{ ...frame.elements[0], matrix: laterKeyframe.matrix }],
+                        startFrame: laterKeyframe.frame,
+                        duration: 1,
+                        tweenType: "none",
+                    };
+                }
+                return frame;
+            }
+            let element: object = maskedContent[0];
             if (override?.matrix) {
                 element = { ...element, matrix: override.matrix };
             }
-            return { elements: [element], startFrame: 0, tweenType: "none" };
+            return { elements: [element], startFrame: 0, tweenType: maskOption.maskedTween ?? "none" };
         };
         /**
          * Builds the normal layer above the mask; its second frame holds two elements.
@@ -1492,6 +1606,26 @@ export async function runExportLottieJsfl(options: {
                     return;
                 }
                 const copyFrames = copyLayers[copyTimeline.currentLayer].frames;
+                // A converted masked-content Classic span keeps reading "motion" per frame, with its
+                // own interpolated matrix, exactly like the mask layer's converted instance.
+                const maskedClassic = options.stageMask?.maskedInstance?.span;
+                if (copyLayers[copyTimeline.currentLayer].layerType === "masked" && maskedClassic) {
+                    for (let frameIndex = from; frameIndex < to; frameIndex++) {
+                        copyFrames[frameIndex] = {
+                            ...copyFrames[frameIndex],
+                            startFrame: frameIndex,
+                            duration: 1,
+                            tweenType: "motion",
+                            elements: [
+                                {
+                                    ...copyFrames[frameIndex].elements[0],
+                                    matrix: maskedClassic.matrices[frameIndex - maskedClassic.start],
+                                },
+                            ],
+                        };
+                    }
+                    return;
+                }
                 // A converted Classic mask instance keeps reading "motion" on every converted
                 // keyframe, with its own interpolated matrix (probe mask-instance-probe-20261129T090101Z-props).
                 const maskClassic = options.stageMask?.instance?.span;

@@ -416,7 +416,12 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
                     (frame.tweenType === "motion" && maskInstanceFrame(frame))) found = true;
                 continue;
             }
-            if (layer.layerType === "masked") continue;
+            if (layer.layerType === "masked") {
+                // The masked layer's Classic span on a readable single-frame Graphic is the moving
+                // content the mask plan reads from the converted copy; its other spans stay omitted.
+                if (frame.tweenType === "motion" && maskInstanceFrame(frame)) found = true;
+                continue;
+            }
             if (isBakeableTween(frame)) found = true;
             for (var elementIndex = 0; elementIndex < elements.length; elementIndex++) {
                 var element = elements[elementIndex];

@@ -329,7 +329,11 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                             shapes.push({ skip: true });
                             continue;
                         }
-                        if (skipTweenFrame(state, layerFrame, bakeKey(scopeKey, layerIndex, frameIndex), frameIndex, layerName)) continue;
+                        // A converted content span's frames legitimately read "motion"; the mask plan
+                        // already read their per-frame contour, so the tween gate must not drop them.
+                        if (!(isMaskTarget && layerMaskPlan.contents) &&
+                            skipTweenFrame(state, layerFrame, bakeKey(scopeKey, layerIndex, frameIndex), frameIndex,
+                                layerName)) continue;
                         if (groupStarts[groupStartKey]) {
                             var grouped = groupInstanceSlot(state, elements, layer, from, scopeKey, layerIndex, shapes.length);
                             if (grouped) {
@@ -357,12 +361,21 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                             continue;
                         }
                         var maskSlotStart = shapes.length;
-                        for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
-                            pushElement(state, shapes, elements[elementIndex], layerName, frameIndex, layerFrame,
-                                false, scopeKey, layerIndex, elementIndex);
+                        // A moving Graphic-instance content brings its own plan rectangle already in
+                        // stage coordinates, so it takes the static shape-row path instead of an
+                        // instance row: the mask is attached to its shape slot.
+                        var maskContent = isMaskTarget && layerMaskPlan.contents
+                            ? layerMaskPlan.contents[frameIndex] : null;
+                        if (maskContent) {
+                            shapes.push({ rectangle: maskContent, layerName: layerName, layerIndex: layerIndex });
+                        } else {
+                            for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
+                                pushElement(state, shapes, elements[elementIndex], layerName, frameIndex, layerFrame,
+                                    false, scopeKey, layerIndex, elementIndex);
+                            }
                         }
                         if (isMaskTarget) {
-                            // The plan pins one raw shape on every exported frame, so the masked layer
+                            // The plan pins one shape on every exported frame, so the masked layer
                             // contributed exactly one sibling slot and no instance row.
                             if (maskedSlot === -1) {
                                 maskedSlot = maskSlotStart;
@@ -371,8 +384,8 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                                 // layer's content on some frame: omit the pair instead of masking it.
                                 throw { exportKind: "mask-slot", layer: layerIndex };
                             }
-                            // One K row per exported frame: a static mask repeats its contour, a
-                            // Shape-tween span carries that converted frame's contour.
+                            // One K row per exported frame: a static mask repeats its contour, a Shape
+                            // or Classic-instance span carries that converted frame's contour.
                             var maskContour = layerMaskPlan.contours[frameIndex];
                             output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + maskContour.orientation +
                                 "|" + maskPointsText(maskContour.points));
