@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { PNG } from "pngjs";
+import { HEIGHT, WIDTH } from "../smoke/lib/lottie/render/fixtures.mjs";
+import {
+    assertMaskPixelsPng,
+    assertMaskReadback,
+    assertTweenMovementMatchesReadback,
+    buildStaticMaskFixtureCode,
+    MASK_RECT,
+} from "../smoke/lib/lottie/render/sections-mask.mjs";
 import { assertMotionBoundsFixtureState, assertTweenDocumentUnchanged } from "../smoke/lib/lottie/tween/assertions.mjs";
 import { compareLottieFrames, toolHandler } from "../smoke/lib/smoke-lib.mjs";
 
@@ -219,5 +231,111 @@ test("MovieClip band measurement counts red, green and blue ink and follows a mo
     assert.ok(
         measureBand(coloredRectPng(20, [255, 0, 0]), 5, 15).cx >
             measureBand(coloredRectPng(10, [255, 0, 0]), 5, 15).cx + 5,
+    );
+});
+
+test("static mask fixture emits syntactically valid JSFL", async () => {
+    for (const withTween of [false, true]) {
+        const code = buildStaticMaskFixtureCode("file:///tmp/lottie-mask-smoke.fla", withTween);
+        // The generated row reader must use character codes, not escapes the host template literal eats.
+        assert.match(code, /String\.fromCharCode\(10\)/);
+        if (withTween) {
+            assert.match(code, /createMotionTween\(0, 1\)/, "the copy fixture authors its Classic tween");
+            assert.match(code, /timeline\.currentFrame = tweenFrameIndex/, "each tween frame sets its playhead");
+            assert.match(code, /instanceType !== "symbol"/, "the tween readback requires symbol instances");
+            assert.match(code, /innerM\.a \* corners/, "shape matrix is composed before the instance matrix");
+            assert.match(code, /m\.a \* localX/, "instance-matrix bounds become stage coordinates");
+        }
+        const directory = await mkdtemp(join(tmpdir(), "mask-jsfl-"));
+        const scriptPath = join(directory, "fixture.js");
+        await writeFile(scriptPath, code);
+        try {
+            const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+            assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    }
+});
+
+test("static mask readback requires Animate's mask-parent relationship", () => {
+    const readback = [
+        "layer\t0\tmask_layer\tmask\t\t1\t1",
+        "bounds\tmask_layer\t100\t100\t180\t180",
+        "edges\tmask_layer\t4",
+        "fill\tmask_layer\tsolid\t#00FF00",
+        "layer\t1\tmasked_layer\tmasked\tmask_layer\t1\t1",
+        "bounds\tmasked_layer\t60\t60\t240\t240",
+        "edges\tmasked_layer\t4",
+        "fill\tmasked_layer\tsolid\t#0000FF",
+    ].join("\n");
+    assert.doesNotThrow(() => assertMaskReadback(readback));
+    const heldReadback = readback.replaceAll("\t1\t1", "\t1\t2");
+    assert.doesNotThrow(() => assertMaskReadback(heldReadback, 2));
+    assert.throws(() => assertMaskReadback(readback, 2), /mask layer holds every exported frame/);
+    // A masked layer parented to nothing, or to another layer, is not this mask's target.
+    assert.throws(
+        () => assertMaskReadback(readback.replace("\tmasked\tmask_layer\t", "\tmasked\t\t")),
+        /parentLayer\.name as mask_layer/,
+    );
+    assert.throws(
+        () => assertMaskReadback(readback.replace("\tmasked\tmask_layer\t", "\tmasked\tother\t")),
+        /parentLayer\.name as mask_layer/,
+    );
+});
+
+/**
+ * Writes one opaque RGB pixel into a decoded PNG.
+ * @param png Target PNG.
+ * @param x Pixel column.
+ * @param y Pixel row.
+ * @param rgb Channel values.
+ */
+function setOpaquePixel(png, x, y, rgb) {
+    const offset = (png.width * y + x) * 4;
+    png.data[offset] = rgb[0];
+    png.data[offset + 1] = rgb[1];
+    png.data[offset + 2] = rgb[2];
+    png.data[offset + 3] = 255;
+}
+
+test("static mask pixel probe accepts a transparent canvas and rejects a blue leak", () => {
+    // The published Canvas movie is transparent outside its content; the probe composites over white.
+    const transparent = new PNG({ width: WIDTH, height: HEIGHT });
+    setOpaquePixel(
+        transparent,
+        (MASK_RECT.left + MASK_RECT.right) / 2,
+        (MASK_RECT.top + MASK_RECT.bottom) / 2,
+        [0, 0, 255],
+    );
+    assert.doesNotThrow(() => assertMaskPixelsPng(transparent, "transparent published frame"));
+    const leakInMasked = new PNG({ width: WIDTH, height: HEIGHT });
+    setOpaquePixel(leakInMasked, 140, 140, [0, 0, 255]);
+    setOpaquePixel(leakInMasked, 70, 70, [0, 0, 255]);
+    assert.throws(() => assertMaskPixelsPng(leakInMasked, "masked leak"), /clips the masked shape at 70,70/);
+    const leakOutside = new PNG({ width: WIDTH, height: HEIGHT });
+    setOpaquePixel(leakOutside, 140, 140, [0, 0, 255]);
+    setOpaquePixel(leakOutside, WIDTH - 10, HEIGHT - 10, [0, 0, 255]);
+    assert.throws(() => assertMaskPixelsPng(leakOutside, "outside leak"), /clips the masked shape at 540,390/);
+});
+
+test("tween movement assertion compares export against fixture readback in stage coordinates", () => {
+    const readback0 = { left: 30, top: 30, right: 60, bottom: 60 };
+    const readback1 = { left: 50, top: 30, right: 80, bottom: 60 };
+    const exported0 = { left: 30, top: 30, right: 60, bottom: 60 };
+    assert.doesNotThrow(() => assertTweenMovementMatchesReadback(readback0, readback1, exported0, readback1));
+    // The failed live run had a 40 px export against a 20 px expectation; a mismatch against the
+    // actual readback must fail rather than be hidden.
+    const exported40 = { left: 70, top: 30, right: 100, bottom: 60 };
+    assert.throws(
+        () => assertTweenMovementMatchesReadback(readback0, readback1, exported0, exported40),
+        /exported tween x delta 40 matches fixture readback 20/,
+    );
+    // A constant offset keeps both deltas equal but shifts every absolute frame bound.
+    const offset0 = { left: 75, top: 30, right: 105, bottom: 60 };
+    const offset1 = { left: 95, top: 30, right: 125, bottom: 60 };
+    assert.throws(
+        () => assertTweenMovementMatchesReadback(readback0, readback1, offset0, offset1),
+        /exported tween frame 0 left 75 matches fixture readback 30/,
     );
 });

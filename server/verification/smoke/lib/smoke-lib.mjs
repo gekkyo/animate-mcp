@@ -179,7 +179,7 @@ export async function closeUnsavedDocumentByName(runJsfl, name) {
  * @param png Decoded PNG image.
  * @returns RGB buffer and foreground mask.
  */
-function whiteForeground(png) {
+export function whiteForeground(png) {
     const rgb = new Uint8Array(png.width * png.height * 3);
     const mask = new Uint8Array(png.width * png.height);
     for (let pixel = 0; pixel < mask.length; pixel++) {

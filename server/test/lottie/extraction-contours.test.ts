@@ -793,3 +793,11 @@ test("production export_lottie JSFL diagnoses a gradient stroke instead of its s
     assert.equal(solid.error, undefined);
     assert.match(String(solid.result), /^S\|0\|0\|Shapes\|\|1\|[^|]+\|#000000\|6\|none\|miter\|3\|0$/m);
 });
+
+test("production export_lottie JSFL keeps stage raw-shape coordinates when the element has a matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        stageShapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: 100, ty: 100 },
+    });
+    assert.equal(error, undefined);
+    assert.match(String(result), /S\|0\|0\|Shapes\|#123456\|1\|10,20;70,20;70,80;10,80/);
+});

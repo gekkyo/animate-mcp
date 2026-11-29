@@ -489,3 +489,125 @@ test("production export_lottie JSFL keeps a tweened gradient symbol as an instan
     assert.doesNotMatch(String(result), /^E\|/m);
     assert.deepEqual(stageLayerNames(result), ["Move"]);
 });
+
+test("production export_lottie JSFL composes a Graphic inner shape matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Shifted",
+                matrix: { a: 1, b: 0, c: 0, d: 1, tx: 45, ty: 45 },
+                shapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: -45, ty: -45 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    const symbolStart = rows.findIndex((row) => row.startsWith("A|"));
+    assert.ok(symbolStart >= 0, "the shifted Graphic exports a symbol definition");
+    const shape = rows.slice(symbolStart + 1).find((row) => row.startsWith("S|"));
+    assert.ok(shape, "the symbol definition exports a shape row");
+    // DOMShape matrix -45 must be composed into the symbol-local contour; the instance matrix (+45)
+    // then lands it at the authored stage position 10,20.
+    assert.equal(
+        shape.split("|")[6].split(";")[0],
+        "-35,-25",
+        "shape matrix is composed into symbol-local coordinates",
+    );
+});
+
+test("production export_lottie JSFL composes a flattened Graphic inner shape matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "Shifted",
+                matrix: { a: 1, b: 0.3, c: 0, d: 1, tx: 45, ty: 45 },
+                shapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: -45, ty: -45 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const shape = String(result)
+        .split("\n")
+        .find((row) => row.startsWith("S|"));
+    assert.ok(shape, "the sheared Graphic flattens to a shape row");
+    assert.equal(
+        shape.split("|")[6].split(";")[0],
+        "10,9.5",
+        "shape matrix is composed before the shear instance matrix",
+    );
+});
+
+test("production export_lottie JSFL omits a non-translation inner shape matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [{ name: "Scaled", shapeMatrix: { a: 2, b: 0, c: 0, d: 2, tx: 0, ty: 0 } }],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.ok(
+        rows.some((row) => row.startsWith("A|")),
+        "the symbol definition is present",
+    );
+    assert.ok(!rows.some((row) => row.startsWith("S|")), "the scaled inner shape is omitted");
+    assert.ok(
+        rows.some((row) => row.split("|")[3] === "matrix"),
+        "the unsupported inner matrix is diagnosed",
+    );
+});
+
+test("production export_lottie JSFL omits a gradient shape with a translated inner matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "GradientShifted",
+                gradientContent: true,
+                shapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: -10, ty: -10 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("S|")), "the gradient shape with a matrix is omitted");
+    assert.ok(
+        rows.some((row) => row.split("|")[3] === "matrix"),
+        "the unsupported gradient matrix is diagnosed",
+    );
+});
+
+test("production export_lottie JSFL keeps a hole diagnostic before applying an inner shape matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "HoleShifted",
+                innerNoFill: true,
+                shapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: -10, ty: -10 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("S|")), "the hole shape is omitted");
+    assert.ok(
+        rows.some((row) => row.split("|")[3] === "hole"),
+        "the hole diagnostic is preserved",
+    );
+    assert.ok(!rows.some((row) => row.split("|")[3] === "matrix"), "the matrix path is not reached first");
+});
+
+test("production export_lottie JSFL keeps a multiple-contours diagnostic before applying an inner shape matrix", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        symbols: [
+            {
+                name: "MultiShifted",
+                innerDuplicateSolid: true,
+                shapeMatrix: { a: 1, b: 0, c: 0, d: 1, tx: -10, ty: -10 },
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    const rows = String(result).split("\n");
+    assert.ok(!rows.some((row) => row.startsWith("S|")), "the multiple-contour shape is omitted");
+    assert.ok(
+        rows.some((row) => row.split("|")[3] === "multiple-contours"),
+        "the multiple-contours diagnostic is preserved",
+    );
+});

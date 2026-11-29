@@ -1,4 +1,49 @@
-// @requires lottie/contours, lottie/tween-group, lottie/symbol, lottie/scope, lottie/diagnostics, lottie/rows, lottie/hoist
+// @requires lottie/contours, lottie/tween-group, lottie/symbol, lottie/scope, lottie/diagnostics, lottie/rows, lottie/hoist, lottie/mask
+/**
+ * Tells whether a shape matrix is a pure translation (the only DOMShape matrix the live
+ * auto-created Graphic evidence covers).
+ * @param matrix Animate DOMShape matrix.
+ * @returns True for a finite translation with an identity linear part.
+ */
+function isTranslationMatrix(matrix) {
+    if (!matrix) return true;
+    var names = ["a", "b", "c", "d", "tx", "ty"];
+    for (var index = 0; index < names.length; index++) {
+        if (!isFinite(matrix[names[index]])) return false;
+    }
+    return Math.abs(matrix.a - 1) <= 1e-6 && Math.abs(matrix.b) <= 1e-6 &&
+        Math.abs(matrix.c) <= 1e-6 && Math.abs(matrix.d - 1) <= 1e-6;
+}
+
+/**
+ * Transforms one parsed contour (or compound paths) by an Animate shape matrix in place.
+ * @param rectangle Parsed rectangle/paths record from readRectangle.
+ * @param matrix Animate DOMShape matrix, or null for identity.
+ * @returns True when the matrix is finite and the points were transformed.
+ */
+function transformContourMatrix(rectangle, matrix) {
+    if (!matrix) return true;
+    var values = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+    for (var valueIndex = 0; valueIndex < values.length; valueIndex++) {
+        if (!isFinite(values[valueIndex])) return false;
+    }
+    var paths = rectangle.paths || [rectangle];
+    for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
+        for (var pointIndex = 0; pointIndex < paths[pathIndex].points.length; pointIndex++) {
+            var point = paths[pathIndex].points[pointIndex];
+            var x = point[0], y = point[1];
+            point[0] = matrix.a * x + matrix.c * y + matrix.tx;
+            point[1] = matrix.b * x + matrix.d * y + matrix.ty;
+            for (var coordinate = 2; coordinate < point.length; coordinate += 2) {
+                var controlX = point[coordinate], controlY = point[coordinate + 1];
+                point[coordinate] = matrix.a * controlX + matrix.c * controlY + matrix.tx;
+                point[coordinate + 1] = matrix.b * controlX + matrix.d * controlY + matrix.ty;
+            }
+        }
+    }
+    return true;
+}
+
 /**
  * Extracts supported rectangles from one symbol instance.
  * @param state Shared export state owned by export-lottie.jsfl.
@@ -109,32 +154,46 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                     } else if (rectangle.skip) {
                         continue;
                     } else {
+                        // A DOMShape matrix places the raw contours in symbol-local space; compose it
+                        // with the instance matrix for stage coordinates (quirks: raw vertices are
+                        // symbol-local, then transformed by the instance matrix). Only translation is
+                        // live-probed; a scaling/rotating DOMShape matrix stays omitted.
+                        if (child.matrix && !isTranslationMatrix(child.matrix)) {
+                            diag(state, parentFrame, layerName, "matrix");
+                            continue;
+                        }
+                        var shapeBase = localOnly ? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 } : matrix;
+                        var shapeMatrix = child.matrix ? composeInstanceMatrix(shapeBase, child.matrix) : shapeBase;
+                        if (!shapeMatrix) {
+                            diag(state, parentFrame, layerName, "matrix");
+                            continue;
+                        }
                         var paths = rectangle.paths || [rectangle];
                         for (var pathIndex = 0; pathIndex < paths.length; pathIndex++) {
                             for (var point = 0; point < paths[pathIndex].points.length; point++) {
                                 var rawPoint = paths[pathIndex].points[point];
-                                var transformed = localOnly ? [rawPoint[0], rawPoint[1]] :
-                                    [matrix.a * rawPoint[0] + matrix.c * rawPoint[1] + matrix.tx,
-                                        matrix.b * rawPoint[0] + matrix.d * rawPoint[1] + matrix.ty];
+                                var transformed = [shapeMatrix.a * rawPoint[0] + shapeMatrix.c * rawPoint[1] + shapeMatrix.tx,
+                                    shapeMatrix.b * rawPoint[0] + shapeMatrix.d * rawPoint[1] + shapeMatrix.ty];
                                 if (rawPoint.length > 2) {
                                     for (var coordinate = 2; coordinate < rawPoint.length; coordinate += 2) {
                                         var controlX = rawPoint[coordinate];
                                         var controlY = rawPoint[coordinate + 1];
-                                        transformed.push(localOnly ? controlX : matrix.a * controlX + matrix.c * controlY + matrix.tx,
-                                            localOnly ? controlY : matrix.b * controlX + matrix.d * controlY + matrix.ty);
+                                        transformed.push(
+                                            shapeMatrix.a * controlX + shapeMatrix.c * controlY + shapeMatrix.tx,
+                                            shapeMatrix.b * controlX + shapeMatrix.d * controlY + shapeMatrix.ty);
                                     }
                                 }
                                 paths[pathIndex].points[point] = transformed;
                             }
                         }
                         var gradientMatrixUnsupported = false;
-                        if (!localOnly) {
-                            // The contour is now in parent coordinates; the gradient matrix must take
-                            // the same parent transform so the two still line up in the converter.
+                        {
+                            // The contour is now in target coordinates (symbol-local for localOnly,
+                            // parent otherwise); the gradient matrix takes the same shape transform.
                             for (var gradientPathIndex = 0; gradientPathIndex < paths.length; gradientPathIndex++) {
                                 var gradientPath = paths[gradientPathIndex];
                                 if (!gradientPath.gradient) continue;
-                                var composedGradient = composeInstanceMatrix(matrix, gradientPath.gradient.matrix);
+                                var composedGradient = composeInstanceMatrix(shapeMatrix, gradientPath.gradient.matrix);
                                 if (!composedGradient ||
                                     composedGradient.a * composedGradient.d - composedGradient.b * composedGradient.c <= 0 ||
                                     Math.abs(composedGradient.a * composedGradient.c + composedGradient.b * composedGradient.d) >
@@ -154,9 +213,9 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                             continue;
                         }
                         if (paths[0].stroke && !localOnly) {
-                            var scaleX = Math.sqrt(matrix.a * matrix.a + matrix.b * matrix.b);
-                            var scaleY = Math.sqrt(matrix.c * matrix.c + matrix.d * matrix.d);
-                            var dot = matrix.a * matrix.c + matrix.b * matrix.d;
+                            var scaleX = Math.sqrt(shapeMatrix.a * shapeMatrix.a + shapeMatrix.b * shapeMatrix.b);
+                            var scaleY = Math.sqrt(shapeMatrix.c * shapeMatrix.c + shapeMatrix.d * shapeMatrix.d);
+                            var dot = shapeMatrix.a * shapeMatrix.c + shapeMatrix.b * shapeMatrix.d;
                             var scaleTolerance = 0.0001 * Math.max(1, scaleX, scaleY);
                             if (
                                 Math.abs(scaleX - scaleY) > scaleTolerance ||
@@ -166,7 +225,8 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
                                 continue;
                             }
                             // open paths share one stroke object.
-                            paths[0].stroke.thickness *= Math.sqrt(Math.abs(matrix.a * matrix.d - matrix.b * matrix.c));
+                            paths[0].stroke.thickness *= Math.sqrt(
+                                Math.abs(shapeMatrix.a * shapeMatrix.d - shapeMatrix.b * shapeMatrix.c));
                         }
                         extracted.push({ layerName: layerName, rectangle: rectangle, alpha: effectiveAlpha });
                     }
@@ -204,6 +264,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var retries = 0;
     var extracted = false;
     var previousTimeline = null;
+    // The supported static mask pair (stage only) is resolved once per scope; every retry reads
+    // the same layers, and an unsupported pair keeps the existing omission and `mask` diagnostic.
+    var maskPlans = readMaskPlans(scopeTimeline, from, to, isStage);
     // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
     var motionOmittedBaseline = state.motionOmittedCount;
     scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;
@@ -219,6 +282,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
             state.instanceProbes = {};
             state.instanceRuns = {};
             var usedCount = usedOrder.length;
+            // The masked layer's K row names a frame-local sibling slot; convert merges one slot
+            // across every frame, so that slot must not move onto another layer's content.
+            var maskedSlot = -1;
             var slots = {};
             var mapKey = scopeMapKey(scopeKey);
             scopeSlots[mapKey] = slots;
@@ -262,12 +328,21 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                             diag(state, frameIndex, layerName, "frame-script");
                         }
                         var isMask = layer.layerType === "mask" || layer.layerType === "masked";
+                        var layerMaskPlan = maskPlans[layerIndex];
+                        var isMaskTarget = !!layerMaskPlan && layerMaskPlan.maskedLayer === layerIndex;
                         if (!elements) {
                             if (!isMask && layerReserves[layerIndex]) shapes.push({ skip: true });
                             continue;
                         }
                         var groupStartKey = bakeKey(scopeKey, layerIndex, frameIndex);
-                        if (isMask) {
+                        if (layer.layerType === "mask") {
+                            // The supported mask contour rides on the masked layer's Lottie layer, so the
+                            // mask layer itself has no drawable row.
+                            if (layerMaskPlan) continue;
+                            diag(state, frameIndex, layerName, "mask");
+                            continue;
+                        }
+                        if (layer.layerType === "masked" && !isMaskTarget) {
                             diag(state, frameIndex, layerName, "mask");
                             continue;
                         }
@@ -310,9 +385,23 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                             groupSlots[scopeMapKey(scopeKey)][layerIndex] = slots[groupStartKey];
                             continue;
                         }
+                        var maskSlotStart = shapes.length;
                         for (var elementIndex = elements.length - 1; elementIndex >= 0; elementIndex--) {
                             pushElement(state, shapes, elements[elementIndex], layerName, frameIndex, layerFrame,
                                 false, scopeKey, layerIndex, elementIndex);
+                        }
+                        if (isMaskTarget) {
+                            // The plan pins one raw shape on every exported frame, so the masked layer
+                            // contributed exactly one sibling slot and no instance row.
+                            if (maskedSlot === -1) {
+                                maskedSlot = maskSlotStart;
+                            } else if (maskedSlot !== maskSlotStart) {
+                                // A layer above changed its element count, so this slot holds another
+                                // layer's content on some frame: omit the pair instead of masking it.
+                                throw { exportKind: "mask-slot", layer: layerIndex };
+                            }
+                            output.push("K|" + frameIndex + "|" + maskSlotStart + "|" + layerMaskPlan.orientation +
+                                "|" + maskPointsText(layerMaskPlan.points));
                         }
                     }
                     for (var shapeIndex = 0; shapeIndex < shapes.length; shapeIndex++) {
@@ -328,6 +417,21 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                         } else if (rectangle.skip) {
                             continue;
                         } else {
+                            // Matrix handling follows the kind/skip checks: a hole or multiple-contour
+                            // record has no points to transform and must keep its own diagnostic.
+                            if (!entry.rectangle && entry.matrix) {
+                                // Only translation is live-probed, and a gradient's matrix would need
+                                // the same shift; omit rather than misplace a gradient or non-rigid shape.
+                                var entryPaths = rectangle.paths || [rectangle];
+                                var shapeMatrixUnsupported = !isTranslationMatrix(entry.matrix);
+                                for (var entryPathIndex = 0; entryPathIndex < entryPaths.length; entryPathIndex++) {
+                                    if (entryPaths[entryPathIndex].gradient) shapeMatrixUnsupported = true;
+                                }
+                                if (shapeMatrixUnsupported || !transformContourMatrix(rectangle, entry.matrix)) {
+                                    diag(state, frameIndex, entry.layerName, "matrix");
+                                    continue;
+                                }
+                            }
                             var outputPaths = rectangle.paths || [rectangle];
                             for (var outputPathIndex = 0; outputPathIndex < outputPaths.length; outputPathIndex++) {
                                 var outputPath = outputPaths[outputPathIndex];
@@ -398,7 +502,7 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                 extracted = true;
             } catch (slotError) {
                 if (!slotError || (slotError.exportKind !== "group-slot" && slotError.exportKind !== "nested-slot" &&
-                    slotError.exportKind !== "hoist-slot")) {
+                    slotError.exportKind !== "hoist-slot" && slotError.exportKind !== "mask-slot")) {
                     throw slotError;
                 }
                 // A hoist-slot retry drops one clip's plan each time, so it cannot loop forever and
@@ -413,6 +517,9 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                     cancelGroupLayer(groupState, scopeKey, slotError.layer, slotError.detail, from, to);
                 } else if (slotError.exportKind === "nested-slot") {
                     nestedDisabled[bakeKey(scopeKey, slotError.layer, from)] = true;
+                } else if (slotError.exportKind === "mask-slot") {
+                    // The masked slot moved across frames; retry with the pair omitted and diagnosed.
+                    maskPlans = [];
                 }
                 // hoist-slot: emitHoistRun already dropped that clip's plan, so the retry flattens it.
                 for (var addedIndex = usedOrder.length - 1; addedIndex >= usedCount; addedIndex--) {
@@ -477,8 +584,9 @@ function pushElement(state, shapes, element, layerName, frameIndex, layerFrame, 
         classicAlphas = state.classicAlphas;
     if (!symbolElement(element)) {
         if (isRawShape(element)) {
-            shapes.push({ shape: element.contours ? element : element.shape, layerName: layerName,
-                layerIndex: layerIndex });
+            shapes.push({ shape: element.contours ? element : element.shape,
+                matrix: scopeKey === "" ? null : (element.matrix || null),
+                layerName: layerName, layerIndex: layerIndex });
         } else {
             diag(state, frameIndex, layerName, elementKind(element));
         }

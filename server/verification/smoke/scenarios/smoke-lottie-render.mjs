@@ -11,6 +11,7 @@ import { FRAME_COUNT } from "../lib/lottie/render/fixtures.mjs";
 import { checkRenderPrerequisites, loggedCall, pingAnimate, runValue } from "../lib/lottie/render/harness.mjs";
 import { PLAYER_VERSION } from "../lib/lottie/render/player.mjs";
 import { runLongSection } from "../lib/lottie/render/sections-long.mjs";
+import { runMaskSection } from "../lib/lottie/render/sections-mask.mjs";
 import { runMovieClipSection } from "../lib/lottie/render/sections-movieclip.mjs";
 import { runLaterRangeSection, runRenderSection, runStrokeSection } from "../lib/lottie/render/sections-render.mjs";
 import { runTweenSection } from "../lib/lottie/render/sections-tween.mjs";
@@ -46,6 +47,7 @@ await writeFile(callsPath, "");
  *   document: object | undefined,
  *   tweenDocuments: object[],
  *   movieClipDocuments: object[],
+ *   maskDocuments: object[],
  *   longDocuments: object[],
  *   browserMetadata: object | undefined,
  *   renderResult: object | undefined,
@@ -67,6 +69,7 @@ const ctx = {
     document: undefined,
     tweenDocuments: [],
     movieClipDocuments: [],
+    maskDocuments: [],
     longDocuments: [],
     browserMetadata: undefined,
     renderResult: undefined,
@@ -124,6 +127,7 @@ try {
     ctx.publishDocument = (args) => loggedCall("publish", args, () => toolHandler(registerPublish)(args), callsPath);
 
     await runRenderSection(ctx);
+    await runMaskSection(ctx);
     await runLaterRangeSection(ctx);
     await runStrokeSection(ctx);
     await runTweenSection(ctx);
@@ -136,7 +140,13 @@ try {
     }
     console.error(`Lottie render smoke failed: ${error?.stack ?? error}`);
 } finally {
-    for (const owned of [...ctx.tweenDocuments, ...ctx.movieClipDocuments, ...ctx.longDocuments, ctx.document]) {
+    for (const owned of [
+        ...ctx.tweenDocuments,
+        ...ctx.movieClipDocuments,
+        ...ctx.maskDocuments,
+        ...ctx.longDocuments,
+        ctx.document,
+    ]) {
         if (owned) {
             try {
                 await closeDocumentByPath(ctx.runJsfl ?? toolHandler(registerRunJsfl), owned.pathURI);
@@ -154,6 +164,7 @@ try {
         documentPathURI: ctx.document?.pathURI ?? null,
         tweenDocumentPathURIs: ctx.tweenDocuments.map(({ pathURI }) => pathURI),
         movieClipDocumentPathURIs: ctx.movieClipDocuments.map(({ pathURI }) => pathURI),
+        maskDocumentPathURIs: ctx.maskDocuments.map(({ pathURI }) => pathURI),
         longDocumentPathURIs: ctx.longDocuments.map(({ pathURI }) => pathURI),
         player: ctx.browserMetadata
             ? { version: PLAYER_VERSION, sha256: ctx.browserMetadata.sha256, path: ctx.browserMetadata.playerPath }

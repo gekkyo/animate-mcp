@@ -23,13 +23,13 @@ async function createTweenFixture(runValue, pathURI, stage, fixture) {
     return String(await runValue(buildTweenFixtureCode(pathURI, stage, fixture), "create tween fixtures"));
 }
 
-/** Reads document state that a tween export must leave unchanged.
+/** Reads document state that a Lottie export must leave unchanged.
  * @param runValue Executes fixture JSFL and returns its result.
  * @param pathURI Exact disposable document URI.
  * @returns Tab-delimited path, modified flag, open document count, current frame, path match,
  *     current layer, one lock digit per stage layer and a stage selection signature.
  */
-async function readTweenDocumentState(runValue, pathURI) {
+export async function readLottieDocumentState(runValue, pathURI) {
     const code = `(function () {
         var doc = fl.getDocumentDOM();
         if (!doc) throw new Error("No active document");
@@ -94,7 +94,7 @@ async function saveTweenDocument(runValue, pathURI) {
  */
 export async function assertTweenDocumentUnchanged(runValue, pathURI, stateBefore) {
     const before = stateBefore.split("\t");
-    const after = (await readTweenDocumentState(runValue, pathURI)).split("\t");
+    const after = (await readLottieDocumentState(runValue, pathURI)).split("\t");
     assert.equal(after[1], "false", "export left the original document unmodified (isModified)");
     assert.equal(after[0], before[0], "export left the original document path unchanged");
     assert.equal(after[2], before[2], "export left the open document count unchanged");
@@ -868,7 +868,7 @@ export async function runTweenComparison({
     const tweenReadback = await createTweenFixture(runValue, pathURI, stage, fixture);
     await writeFile(join(tweenDir, "tween-readback.tsv"), `${tweenReadback}\n`);
     assertTweenReadback(tweenReadback, fixture);
-    const modifiedState = (await readTweenDocumentState(runValue, pathURI)).split("\t");
+    const modifiedState = (await readLottieDocumentState(runValue, pathURI)).split("\t");
     assert.equal(modifiedState[1], "true", "the new tween fixture has unsaved edits");
     const exportArgs = { outputDir: join(tweenDir, "lottie"), endFrame: TWEEN_FRAME_COUNT };
     // Only a document with tweens needs the disposable copy, so only that document is refused unsaved.
@@ -879,7 +879,7 @@ export async function runTweenComparison({
         assert.match(toolMessage(refused), /unsaved edits.*save and run again/i);
     }
     await saveTweenDocument(runValue, pathURI);
-    const stateBefore = await readTweenDocumentState(runValue, pathURI);
+    const stateBefore = await readLottieDocumentState(runValue, pathURI);
     // A fixture that claims to exercise locks and a selection must prove it in the state the
     // comparison reads, or both sides would agree on an empty signature.
     if (fixture.motionBounds) {

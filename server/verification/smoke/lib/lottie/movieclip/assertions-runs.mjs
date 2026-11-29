@@ -138,6 +138,9 @@ export async function runMovieClipTweenSizeComparison({
  * @param outputDir Evidence directory for the captured PNGs.
  * @param browserPath Local Chrome executable.
  * @param expectedSize Expected canvas size, defaulting to the main MovieClip fixture's stage.
+ * @param options Capture length and frame rate, defaulting to the MovieClip fixture's.
+ * @param options.frameCount Frames to capture.
+ * @param options.frameRate Published movie frame rate.
  * @returns Captured PNG paths and the canvas size.
  */
 async function capturePublishedFrames(
@@ -145,7 +148,10 @@ async function capturePublishedFrames(
     outputDir,
     browserPath,
     expectedSize = { width: MOVIECLIP_WIDTH, height: MOVIECLIP_HEIGHT },
+    options = {},
 ) {
+    const frameCount = options.frameCount ?? MOVIECLIP_FRAME_COUNT;
+    const frameRate = options.frameRate ?? MOVIECLIP_FRAME_RATE;
     const createjs = await readCreatejsSource();
     const framesDir = join(outputDir, "published-png");
     await mkdir(framesDir, { recursive: true });
@@ -200,12 +206,12 @@ async function capturePublishedFrames(
             globalThis.stage.update();
         });
         const framePaths = [];
-        for (let step = 0; step < MOVIECLIP_FRAME_COUNT; step++) {
+        for (let step = 0; step < frameCount; step++) {
             if (step > 0) {
                 await page.evaluate((delta) => {
                     globalThis.exportRoot._tick({ delta });
                     globalThis.stage.update();
-                }, 1000 / MOVIECLIP_FRAME_RATE);
+                }, 1000 / frameRate);
             }
             const dataUrl = await page.evaluate(() => globalThis.canvas.toDataURL("image/png"));
             const framePath = join(framesDir, `frame-${String(step).padStart(2, "0")}.png`);

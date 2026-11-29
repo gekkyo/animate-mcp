@@ -3,6 +3,7 @@ import type {
     LottieItem,
     LottieKey,
     LottieLayer,
+    LottieMask,
     LottieStaticTransform,
     LottieTimeRemap,
     LottieValue,
@@ -28,6 +29,7 @@ import {
     type EaseSpan,
     type ExportFrame,
     type ExportInstance,
+    type ExportMask,
     type ExportShape,
     type ExportSymbol,
     type GroupSpan,
@@ -151,6 +153,7 @@ type ScopeInput = {
     easeSpans: EaseSpan[];
     groupSpans: GroupSpan[];
     instances: ExportInstance[];
+    masks: ExportMask[];
     opacities: LayerOpacity[];
     opacityCurves: LayerOpacityCurve[];
     transformCurves: MotionTransformCurve[];
@@ -232,6 +235,22 @@ function sameStaticContour(frames: readonly (ExportShape | undefined)[]): boolea
 }
 
 /**
+ * Builds one static Lottie mask from a stage mask contour.
+ * @param shape Mask contour in stage coordinates.
+ * @returns Lottie masksProperties entry.
+ */
+function maskProperty(shape: ExportShape): LottieMask {
+    return {
+        inv: false,
+        mode: "a",
+        pt: { a: 0, k: pathShape(shape, shape.vertices.length) },
+        o: { a: 0, k: 100 },
+        x: { a: 0, k: 0 },
+        nm: "Mask",
+    };
+}
+
+/**
  * Converts one wire scope into sibling-ordered Lottie layers.
  * @param scope Wire rows of the scope.
  * @param document Document metadata and symbol definitions.
@@ -248,7 +267,19 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
     const maxShapeIndex = Math.max(-1, ...shapeSlots.map(({ shapeIndex }) => shapeIndex));
     let nextExtraLayerIndex = maxShapeIndex + 2;
     const emitted: { index: number; pathIndex: number; layer: LottieLayer }[] = [];
+    // The JSFL writes one K row per exported frame for the one supported static mask; every row
+    // of one slot must carry the same contour, because Lottie would animate a differing pt key.
+    const masksBySlot = new Map<number, ExportShape>();
+    for (const mask of scope.masks) {
+        const existing = masksBySlot.get(mask.slot);
+        if (existing && !sameParentContour(existing, mask.shape)) {
+            throw new Error(`Animate returned a changing Lottie mask in slot ${mask.slot}.`);
+        }
+        masksBySlot.set(mask.slot, mask.shape);
+    }
+    const appliedMaskSlots = new Set<number>();
     for (const { key: slot, shapeIndex, pathIndex } of shapeSlots) {
+        const mask = masksBySlot.get(shapeIndex);
         const sourceFrames: (ExportShape | undefined)[] = scope.frames.map((frame) => frame[slot]);
         const groupSpans = scope.groupSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
         const easeSpans = scope.easeSpans.filter((span) => span.slot === slot).sort((a, b) => a.start - b.start);
@@ -559,8 +590,12 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
                     op: frameCount,
                     st: 0,
                     bm: 0,
+                    ...(mask ? { hasMask: true, masksProperties: [maskProperty(mask)] } : {}),
                 },
             });
+            if (mask) {
+                appliedMaskSlots.add(shapeIndex);
+            }
             if (sliceGroups) {
                 const layer = emitted[emitted.length - 1]?.layer;
                 if (layer) {
@@ -701,6 +736,13 @@ function buildScopeLayers(scope: ScopeInput, document: LottieDocument): LottieLa
             },
         });
     }
+    // A K row names a shape slot; a mask on a missing slot would leave clipped content unmasked,
+    // so refuse the mismatch instead of dropping the contour.
+    for (const slot of masksBySlot.keys()) {
+        if (!appliedMaskSlots.has(slot)) {
+            throw new Error(`Animate returned a Lottie mask for slot ${slot} without a masked contour.`);
+        }
+    }
     // Sibling index ascends like the wire's stacking order, so the first emitted layer stays on top.
     return emitted.sort((a, b) => a.index - b.index || a.pathIndex - b.pathIndex).map(({ layer }) => layer);
 }
@@ -833,6 +875,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
                 easeSpans: symbol.easeSpans,
                 groupSpans: symbol.groupSpans,
                 instances: symbol.instances,
+                masks: [],
                 opacities: symbol.opacities,
                 opacityCurves: symbol.opacityCurves,
                 transformCurves: symbol.transformCurves,
@@ -860,6 +903,7 @@ function convertExtraction(input: ReturnType<typeof parseExtraction>) {
             easeSpans: input.easeSpans,
             groupSpans: input.groupSpans,
             instances: input.instances,
+            masks: input.masks,
             opacities: input.opacities,
             opacityCurves: input.opacityCurves,
             transformCurves: input.transformCurves,

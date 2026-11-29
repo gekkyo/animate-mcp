@@ -104,6 +104,15 @@ export type LottieItem = LottieContour | LottiePaint | LottieTransform | LottieG
 export type LottieTimeRemap =
     | { a: 0; k: number }
     | { a: 1; k: { t: number; s: number[]; o?: { x: number; y: number }; i?: { x: number; y: number } }[] };
+/** One static mask shape attached to a layer (Lottie masksProperties entry). */
+export type LottieMask = {
+    inv: false;
+    mode: "a";
+    pt: { a: 0; k: LottiePath };
+    o: { a: 0; k: number };
+    x: { a: 0; k: number };
+    nm: string;
+};
 export type LottieLayer = {
     ddd: number;
     ind: number;
@@ -121,6 +130,9 @@ export type LottieLayer = {
     shapes?: LottieItem[];
     /** Precomp layers reference one shared symbol asset instead of carrying shapes. */
     refId?: string;
+    /** True with `masksProperties` when the layer is clipped by a static mask. */
+    hasMask?: boolean;
+    masksProperties?: LottieMask[];
     w?: number;
     h?: number;
     tm?: LottieTimeRemap;

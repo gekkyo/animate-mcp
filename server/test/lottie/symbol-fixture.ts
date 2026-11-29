@@ -31,6 +31,8 @@ export type SymbolFixture = {
     contents?: string[][];
     /** Overrides the Library item's frameCount; `null` models an unreadable readback. */
     frameCount?: number | null;
+    /** Animate DOMShape matrix on each inner raw shape (the exporter must compose it). */
+    shapeMatrix?: Matrix;
     scripts?: Record<number, string>;
     labels?: Record<number, string>;
     labelTypes?: Record<number, string>;
@@ -79,6 +81,10 @@ export type SymbolFixture = {
     }[];
     /** Adds an interior gradient contour beside the solid one, like a mixed-filled raw shape. */
     innerGradientFill?: boolean;
+    /** Adds an interior no-fill contour beside the solid one (a hole). */
+    innerNoFill?: boolean;
+    /** Duplicates the solid contour (multiple-contours). */
+    innerDuplicateSolid?: boolean;
     /** Replaces the symbol's solid fill with a supported static gradient. */
     gradientContent?: boolean;
     /** Gradient matrix for `gradientContent` (defaults to identity, so a parent transform composes). */
@@ -262,12 +268,15 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
             };
             return {
                 elementType: "shape",
+                ...(symbol.shapeMatrix ? { matrix: symbol.shapeMatrix } : {}),
                 contours: [
                     { interior: false },
+                    ...(symbol.innerNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
                     ...(symbol.innerGradientFill
                         ? [{ interior: true, fill: { style: "linearGradient", color: "#00000000" } }]
                         : []),
                     contour,
+                    ...(symbol.innerDuplicateSolid ? [contour] : []),
                 ],
             };
         }),

@@ -82,6 +82,13 @@ type TweenSpanFixture = {
  * @param options.stageElementReads Counter incremented on every stage frame `elements` read.
  * @param options.stageElementReads.count Number of reads so far.
  * @param options.shapePoints Optional contour vertices for geometric fixtures.
+ * @param options.stageShapeMatrix DOMShape matrix on the stage raw shape; the exporter must keep stage coordinates unchanged (not live-probed).
+ * @param options.stageShapeMatrix.a Matrix a.
+ * @param options.stageShapeMatrix.b Matrix b.
+ * @param options.stageShapeMatrix.c Matrix c.
+ * @param options.stageShapeMatrix.d Matrix d.
+ * @param options.stageShapeMatrix.tx Matrix tx.
+ * @param options.stageShapeMatrix.ty Matrix ty.
  * @param options.contourOpen Whether contour traversal ends rather than closing.
  * @param options.openPaths Optional open contour edge graphs.
  * @param options.reverseOpenWalk Whether to reverse open graph walk order.
@@ -185,6 +192,20 @@ type TweenSpanFixture = {
  * @param options.symbols[].stageLayer Zero-based stage layer shared with other symbols (defaults to one layer per symbol).
  * @param options.symbols[].shapeFrames Frames where that stage slot holds a raw shape instead of the instance.
  * @param options.symbols[].keyframes Frames that start a new keyframe on that symbol's stage layer.
+ * @param options.stageMask A stage mask pair: per-frame mask polygons and the masked content variant.
+ * @param options.stageMask.points One mask polygon per frame; the last entry is held on later frames.
+ * @param options.stageMask.stroke Whether the mask contour carries a solid stroke.
+ * @param options.stageMask.secondMaskedLayer Whether a second masked layer sits below the first.
+ * @param options.stageMask.maskedSymbol Library symbol held on the masked layer instead of the rectangle.
+ * @param options.stageMask.name Shared name for both layers.
+ * @param options.stageMask.tween Whether the mask layer's frames are a tween.
+ * @param options.stageMask.frameCount Frames held by the mask and masked layers (defaults to parentFrameCount).
+ * @param options.stageMask.extraSolidContour Whether the mask also holds a second solid interior contour.
+ * @param options.stageMask.unsupportedFillContour Whether the mask also holds an unsupported bitmap-filled contour.
+ * @param options.stageMask.secondMaskLayer Whether a second mask pair sits below the first.
+ * @param options.stageMask.aboveLayer Whether a normal layer above the mask grows from one element to two,
+ *   optionally followed by a stage symbol layer (`split-symbol`) to force a nested-slot retry.
+ * @param options.stageMask.maskedParent Parent layer Animate reports for the masked layer.
  * @param options.convertFails How the copy's convertToKeyframes fails.
  * @param options.copyDir Platform path the tool passes for the disposable copy.
  * @param options.docClass AS3 document class.
@@ -220,7 +241,35 @@ export async function runExportLottieJsfl(options: {
     sameLayerSymbolShape?: boolean;
     /** Counts reads of every stage frame's `elements`, to bound per-frame JSFL work. */
     stageElementReads?: { count: number };
+    /** A stage mask pair: per-frame mask polygons, with the masked layer holding the fixture rectangle or a symbol. */
+    stageMask?: {
+        points: [number, number][][];
+        /** Give the mask shape a stroke, which the static slice omits. */
+        stroke?: boolean;
+        /** Add a second masked layer, which the static slice omits. */
+        secondMaskedLayer?: boolean;
+        /** Hold this Library symbol on the masked layer instead of the rectangle. */
+        maskedSymbol?: string;
+        /** Give both layers this name, to prove the association uses layer indexes. */
+        name?: string;
+        /** Tween the mask layer, which the static slice omits. */
+        tween?: boolean;
+        /** Add a second solid interior contour to the mask shape (multiple-contours rejection). */
+        extraSolidContour?: boolean;
+        /** Add an unsupported bitmap-filled contour beside the mask's solid contour. */
+        unsupportedFillContour?: boolean;
+        /** Frames held by the mask/masked layers; defaults to parentFrameCount. */
+        frameCount?: number;
+        /** Add a second mask layer with its own masked layer below the first pair. */
+        secondMaskLayer?: boolean;
+        /** Put a normal raw-shape layer above the mask whose element count grows from one to two. */
+        aboveLayer?: "split" | "split-symbol" | "symbol";
+        /** Parent of the masked layer: its mask layer (default, like Animate), an unrelated layer, or none. */
+        maskedParent?: "mask" | "other" | "none" | "unset";
+    };
     shapePoints?: [number, number][];
+    /** DOMShape matrix on the stage raw-shape element (stage coordinates must stay unchanged). */
+    stageShapeMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
     contourOpen?: boolean;
     openPaths?: {
         from: [number, number];
@@ -499,6 +548,7 @@ export async function runExportLottieJsfl(options: {
     }
     const shape = {
         elementType: "shape",
+        ...(options.stageShapeMatrix ? { matrix: options.stageShapeMatrix } : {}),
         contours,
     };
     const secondShape = {
@@ -611,6 +661,7 @@ export async function runExportLottieJsfl(options: {
     let layers: {
         name: string;
         layerType: string;
+        parentLayer?: object | null;
         frames: {
             startFrame?: number;
             duration?: number;
@@ -622,7 +673,190 @@ export async function runExportLottieJsfl(options: {
             elements: object[];
         }[];
     }[];
-    if (options.sameLayerSymbolShape) {
+    /**
+     * Builds a straight-edged contour for a stage mask fixture.
+     * @param vertices Polygon vertices.
+     * @param stroked Whether every edge carries a solid stroke (outside the static mask slice).
+     * @returns Animate contour record the extraction reads.
+     */
+    const stageMaskContour = (vertices: [number, number][], stroked: boolean) => {
+        const edges = vertices.map((vertex, index) => ({
+            id: index + 1,
+            getVertex: () => ({ x: vertex[0], y: vertex[1] }),
+            getNext: () => edges[(index + 1) % edges.length],
+            getEdge: () => ({
+                id: index + 1,
+                isLine: 1,
+                stroke: stroked
+                    ? {
+                          style: "solid",
+                          color: "#000000",
+                          alpha: 255,
+                          thickness: 1,
+                          capType: "none",
+                          joinType: "miter",
+                          miterLimit: 3,
+                      }
+                    : null,
+                getControl: () => ({ x: vertex[0], y: vertex[1] }),
+            }),
+        }));
+        return {
+            interior: true,
+            orientation: 1,
+            fill: { style: "solid", color: "#000000" },
+            getHalfEdge: () => edges[0],
+        };
+    };
+    if (options.stageMask) {
+        const maskOption = options.stageMask;
+        const maskFrameCount = maskOption.frameCount ?? options.parentFrameCount ?? 2;
+        const maskedInstance = maskOption.maskedSymbol
+            ? symbolInstances.find((instance) => instance.libraryItem?.name === maskOption.maskedSymbol)
+            : undefined;
+        if (maskOption.maskedSymbol && !maskedInstance) {
+            throw new Error(`Unknown stage mask symbol ${maskOption.maskedSymbol}`);
+        }
+        const maskedContent: object[] = maskedInstance ? [maskedInstance] : [shape];
+        /**
+         * Builds one mask layer frame.
+         * @param frameIndex Zero-based frame.
+         * @returns Mask frame record.
+         */
+        const maskFrame = (frameIndex: number) => {
+            const vertices = maskOption.points[Math.min(frameIndex, maskOption.points.length - 1)];
+            return {
+                elements: [
+                    {
+                        elementType: "shape",
+                        contours: [
+                            stageMaskContour(vertices, Boolean(maskOption.stroke)),
+                            ...(maskOption.extraSolidContour
+                                ? [
+                                      stageMaskContour(
+                                          vertices.map(([x, y]) => [x + 5, y + 5] as [number, number]),
+                                          false,
+                                      ),
+                                  ]
+                                : []),
+                            // readRectangle reports a supported solid contour beside this fill as
+                            // `non-solid-fill`, which the mask plan must reject rather than hide.
+                            ...(maskOption.unsupportedFillContour
+                                ? [{ interior: true, fill: { style: "bitmapFill", color: "#00000000" } }]
+                                : []),
+                        ],
+                    },
+                ],
+                startFrame: frameIndex,
+                tweenType: maskOption.tween ? "motion" : "none",
+            };
+        };
+        /**
+         * Builds one masked layer frame.
+         * @returns Masked frame record.
+         */
+        const maskedFrame = () => ({ elements: maskedContent, startFrame: 0, tweenType: "none" });
+        /**
+         * Builds the normal layer above the mask; its second frame holds two elements.
+         * @param frameIndex Zero-based frame.
+         * @returns Layer frame record.
+         */
+        const aboveFrame = (frameIndex: number) => ({
+            elements: frameIndex === 0 ? [shape] : [shape, shape],
+            startFrame: 0,
+            tweenType: "none",
+        });
+        const aboveSymbol =
+            maskOption.aboveLayer === "split-symbol" || maskOption.aboveLayer === "symbol"
+                ? symbolInstances[0]
+                : undefined;
+        if ((maskOption.aboveLayer === "split-symbol" || maskOption.aboveLayer === "symbol") && !aboveSymbol) {
+            throw new Error("stageMask.aboveLayer split-symbol needs one stage symbol");
+        }
+        layers = [
+            ...(maskOption.aboveLayer === "split" || maskOption.aboveLayer === "split-symbol"
+                ? [
+                      {
+                          name: "Above",
+                          layerType: "normal",
+                          frames: Array.from({ length: maskFrameCount }, (_, frameIndex) => aboveFrame(frameIndex)),
+                      },
+                  ]
+                : []),
+            ...(aboveSymbol
+                ? [
+                      {
+                          name: aboveSymbol.libraryItem?.name ?? "AboveClip",
+                          layerType: "normal",
+                          frames: Array.from({ length: maskFrameCount }, () => ({
+                              elements: [aboveSymbol],
+                              startFrame: 0,
+                              tweenType: "none",
+                          })),
+                      },
+                  ]
+                : []),
+            {
+                name: maskOption.name ?? "Mask",
+                layerType: "mask",
+                frames: Array.from({ length: maskFrameCount }, (_, frameIndex) => maskFrame(frameIndex)),
+            },
+            {
+                name: maskOption.name ?? "Masked",
+                layerType: "masked",
+                frames: Array.from({ length: maskFrameCount }, () => maskedFrame()),
+            },
+            ...(maskOption.secondMaskedLayer
+                ? [
+                      {
+                          name: "Masked2",
+                          layerType: "masked",
+                          frames: Array.from({ length: maskFrameCount }, () => maskedFrame()),
+                      },
+                  ]
+                : []),
+            ...(maskOption.secondMaskLayer
+                ? [
+                      {
+                          name: "Mask2",
+                          layerType: "mask",
+                          frames: Array.from({ length: maskFrameCount }, (_, frameIndex) => maskFrame(frameIndex)),
+                      },
+                      {
+                          name: "Masked3",
+                          layerType: "masked",
+                          frames: Array.from({ length: maskFrameCount }, () => maskedFrame()),
+                      },
+                  ]
+                : []),
+        ];
+        // Animate reports the mask layer as the masked layer's parent (stage probe 2026-11-29).
+        for (let index = 0; index + 1 < layers.length; index++) {
+            if (layers[index].layerType === "mask" && layers[index + 1].layerType === "masked") {
+                layers[index + 1].parentLayer = layers[index];
+            }
+        }
+        if (maskOption.maskedParent === "other") {
+            const decoy = {
+                name: "ParentDecoy",
+                layerType: "normal",
+                frames: Array.from({ length: maskFrameCount }, () => ({
+                    elements: [],
+                    startFrame: 0,
+                    tweenType: "none",
+                })),
+            };
+            layers.push(decoy);
+            const maskedIndex = layers.findIndex((layer) => layer.layerType === "masked");
+            layers[maskedIndex].parentLayer = decoy;
+        } else if (maskOption.maskedParent === "none") {
+            const maskedIndex = layers.findIndex((layer) => layer.layerType === "masked");
+            layers[maskedIndex].parentLayer = null;
+        } else if (maskOption.maskedParent === "unset") {
+            const maskedIndex = layers.findIndex((layer) => layer.layerType === "masked");
+            delete layers[maskedIndex].parentLayer;
+        }
+    } else if (options.sameLayerSymbolShape) {
         layers = [
             {
                 name: "Mixed",
@@ -739,7 +973,20 @@ export async function runExportLottieJsfl(options: {
     for (const span of spans) {
         const tweenType = span.motionObject ? "motion object" : "motion";
         const spanLayer = span.layer ?? 0;
-        const instance = symbolInstances[spanLayer];
+        // A mask fixture can keep its span layer below raw layers, where the symbol is not
+        // symbolInstances[spanLayer]; fall back to the instance that layer actually holds.
+        const spanElements = (layers[spanLayer]?.frames?.[span.start]?.elements ?? []) as {
+            elementType?: string;
+            instanceType?: string;
+        }[];
+        const instance =
+            symbolInstances[spanLayer] ??
+            (spanElements.find(
+                (element) => element && element.elementType === "instance" && element.instanceType === "symbol",
+            ) as (typeof symbolInstances)[number] | undefined);
+        if (!instance) {
+            throw new Error(`fixture span layer ${spanLayer} holds no symbol instance`);
+        }
         const spanItem = span.libraryItem ? symbolTimelines.get(span.libraryItem) : undefined;
         const endItem = span.endLibraryItem ? symbolTimelines.get(span.endLibraryItem) : undefined;
         if (span.libraryItem && !spanItem) {
@@ -1044,6 +1291,19 @@ export async function runExportLottieJsfl(options: {
                 }),
             })),
         }));
+        // Real-Animate probe verification-runs/mask-parent-identity-probe-20261129T072250Z/ measured
+        // the copy's masked_layer.parentLayer === the copy's mask_layer (parentInCopy 0,
+        // parentInOriginal -1); model the copy as rebinding to the copied layer.
+        timeline.layers.forEach((layer, index) => {
+            const parentIndex = layer.parentLayer
+                ? timeline.layers.findIndex((candidate) => candidate === layer.parentLayer)
+                : -1;
+            if (parentIndex >= 0) {
+                copyLayers[index].parentLayer = copyLayers[parentIndex];
+            } else if (layer.parentLayer) {
+                delete copyLayers[index].parentLayer;
+            }
+        });
         // The copy shows the same document at its own playhead, which starts where the original was.
         let copyFrame = timeline.currentFrame;
         const copyTimeline = {
