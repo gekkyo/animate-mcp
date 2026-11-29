@@ -1,3 +1,4 @@
+// @ts-check
 // Static stage mask section of the real-Animate Lottie smoke scenario (not in CI).
 // The fixture is built and read back before export; the published Canvas movie is the render reference.
 // Follow docs/animate-quirks.md: every drawn layer, parent, contour and coordinate is asserted from
@@ -14,6 +15,38 @@ import { assertTweenDocumentUnchanged, readLottieDocumentState } from "../tween/
 import { FRAME_RATE, HEIGHT, WIDTH } from "./fixtures.mjs";
 import { requireToolSuccess, shapeItems } from "./harness.mjs";
 import { renderAndCompare } from "./player.mjs";
+
+/**
+ * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
+ * @typedef {{ x: number, y: number }} Point
+ * @typedef {[number, number]} PointPair
+ * @typedef {{ a: number, b: number, c: number, d: number, tx: number, ty: number }} Matrix
+ * @typedef {PointPair[]} Quad
+ * @typedef {{ v: PointPair[] }} Path
+ * @typedef {{ t: number, s: Path[], h?: number }} PathKey
+ * @typedef {{ ty: string, ks: { a: 0, k: Path } | { a: 1, k: PathKey[] } }} ShapeItem
+ * @typedef {{ inv: boolean, mode: string, pt: { a: 0, k: Path } | { a: 1, k: PathKey[] }, o: { k: number }, x: { k: number } }} LottieMask
+ * @typedef {{ hasMask?: boolean, masksProperties: LottieMask[] }} LottieLayer
+ * @typedef {{ layers: LottieLayer[] }} LottieAnimation
+ * @typedef {{ diagnostics: Array<{ kind: string }>, frameCount: number, path: string, ok?: boolean, [key: string]: unknown }} ExportResult
+ * @typedef {{ frames: Array<{ frame: number, metrics: unknown, status: string }> }} RenderResult
+ * @typedef {(code: string, description: string) => Promise<unknown>} RunValue
+ * @typedef {{
+ *   runJsfl: (args: { code: string }) => Promise<unknown>,
+ *   runValue: RunValue,
+ *   runExportLottie: (args: { outputDir: string }) => Promise<unknown>,
+ *   publishDocument: (args: { document: string }) => Promise<unknown>,
+ *   browserMetadata: { browserPath: string, playerBytes: Uint8Array },
+ *   outputDir: string,
+ *   logPath: string,
+ *   document?: { name: string, pathURI: string },
+ *   maskDocuments: Array<{ name: string, pathURI: string }>,
+ * }} MaskContext
+ * @typedef {{ inside: PointPair, startOnly: PointPair, outside: PointPair }} InstanceProbes
+ * @typedef {{ turn: { start: Quad, end: Quad }, probes: InstanceProbes }} InstancePoses
+ * @typedef {{ enters: Point, clipped: Point }} MovingProbes
+ * @typedef {{ start: Quad, end: Quad, probes: MovingProbes }} MovingPoses
+ */
 
 export const MASK_DOCUMENT_NAME = "lottie-mask-smoke";
 /** Larger raw shape clipped by the mask window. */
@@ -34,6 +67,7 @@ export const MASK_TWEEN_START_RECT = { left: 100, top: 100, right: 260, bottom: 
  * Terminal keyframe of the mask Shape span: five authored vertices whose hull is the shape the
  * converted span must end on. Animate normalises authored vertices when the tween is created
  * (probe verification-runs/mask-shape-tween-probe-20261129T073420Z).
+ * @type {PointPair[]}
  */
 export const MASK_TWEEN_END_POINTS = [
     [200, 90],
@@ -103,9 +137,9 @@ const MASK_JSFL_HELPERS = `        // A filled Animate rectangle reads as an out
 
 /**
  * Builds the JSFL source for the static stage mask fixture.
- * @param pathURI Exact disposable document URI.
- * @param withTween Whether to add a tween layer above the pair, forcing the disposable copy path.
- * @returns JSFL expression that creates the fixture and returns its readback rows.
+ * @param {string} pathURI Exact disposable document URI.
+ * @param {boolean} [withTween] Whether to add a tween layer above the pair, forcing the disposable copy path.
+ * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
  */
 export function buildStaticMaskFixtureCode(pathURI, withTween = false) {
     const tweenCode = withTween
@@ -300,8 +334,8 @@ ${tweenCode}        } catch (error) {
  * a mask layer whose span morphs from a rectangle into a five-vertex polygon, so the converted
  * mask contour changes its vertex count between frames (probe
  * verification-runs/mask-shape-tween-probe-20261129T073420Z).
- * @param pathURI Exact disposable document URI.
- * @returns JSFL expression that creates the fixture and returns its readback rows.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
  */
 export function buildShapeTweenMaskFixtureCode(pathURI) {
     return `(function () {
@@ -494,10 +528,10 @@ ${MASK_JSFL_HELPERS}
 
 /**
  * Runs the static mask fixture builder in Animate.
- * @param runValue Runs fixture JSFL and returns its result.
- * @param pathURI Exact disposable document URI.
- * @param withTween Whether the fixture also holds a tween layer above the pair.
- * @returns Tab-delimited readback rows.
+ * @param {RunValue} runValue Runs fixture JSFL and returns its result.
+ * @param {string} pathURI Exact disposable document URI.
+ * @param {boolean} [withTween] Whether the fixture also holds a tween layer above the pair.
+ * @returns {Promise<string>} Tab-delimited readback rows.
  */
 async function createStaticMaskFixture(runValue, pathURI, withTween = false) {
     return String(
@@ -510,9 +544,9 @@ async function createStaticMaskFixture(runValue, pathURI, withTween = false) {
 
 /**
  * Reads a rectangle from consecutive numeric row fields.
- * @param row Tagged readback row.
- * @param offset Index of the left edge.
- * @returns Rectangle with numeric edges.
+ * @param {string[]} row Tagged readback row.
+ * @param {number} offset Index of the left edge.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function rowRectAt(row, offset) {
     return {
@@ -525,8 +559,8 @@ function rowRectAt(row, offset) {
 
 /**
  * Reads the hull of a list of authored points.
- * @param points Point list.
- * @returns Rectangle with numeric edges.
+ * @param {PointPair[]} points Point list.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function pointsRect(points) {
     const xs = points.map(([x]) => x);
@@ -538,7 +572,7 @@ function pointsRect(points) {
  * Asserts the Shape-tween mask fixture readback: the mask layer's span, the identity matrix that
  * keeps its contours in stage coordinates, the terminal keyframe's solid hull and the masked
  * layer's held rectangle.
- * @param readback Tab-delimited fixture readback rows.
+ * @param {string} readback Tab-delimited fixture readback rows.
  */
 export function assertShapeTweenMaskReadback(readback) {
     const byTag = readbackRows(readback);
@@ -618,9 +652,9 @@ export function assertShapeTweenMaskReadback(readback) {
  * a pixel only the start window covers is clipped from the terminal frame on, and the masked shape
  * never shows outside the mask. The probe pixels come from the real-Animate readback cited at
  * MASK_TWEEN_PROBES (run verification-runs/lottie-render-2026-11-29T08-07-20-857Z-45519).
- * @param png Decoded PNG.
- * @param label Capture label used in failures.
- * @param frameIndex Zero-based frame the capture shows.
+ * @param {import("pngjs").PNG} png Decoded PNG.
+ * @param {string} label Capture label used in failures.
+ * @param {number} frameIndex Zero-based frame the capture shows.
  */
 export function assertShapeTweenMaskPng(png, label, frameIndex) {
     const { rgb } = whiteForeground(png);
@@ -654,8 +688,8 @@ export function assertShapeTweenMaskPng(png, label, frameIndex) {
  * Asserts the exported Shape-tweened mask: one hold key per exported frame, every key padded to one
  * vertex count (lottie-web fixes an animated path's length from the first key), and the authored
  * start/terminal hulls.
- * @param animation Exported Lottie JSON.
- * @returns Measured per-frame mask bounds and vertex counts.
+ * @param {LottieAnimation} animation Exported Lottie JSON.
+ * @returns {{ vertexCounts: number[], bounds: Rect[] }} Measured per-frame mask bounds and vertex counts.
  */
 export function assertShapeTweenMaskJson(animation) {
     assert.equal(animation.layers.length, 1, "the mask layer emits no drawable layer");
@@ -666,7 +700,7 @@ export function assertShapeTweenMaskJson(animation) {
     assert.equal(property.inv, false, "the mask is not inverted");
     assert.equal(property.mode, "a", "the mask is an additive mask");
     assert.equal(property.pt.a, 1, "a Shape-tweened mask writes an animated path");
-    const keys = property.pt.k;
+    const keys = /** @type {PathKey[]} */ (property.pt.k);
     assert.equal(keys.length, MASK_TWEEN_FRAMES + 1, "one hold key per exported frame plus the terminal key");
     const frameKeys = keys.slice(0, MASK_TWEEN_FRAMES);
     assert.deepEqual(
@@ -696,7 +730,7 @@ export function assertShapeTweenMaskJson(animation) {
         !sameRect(middleBounds, bounds[0], 1) && !sameRect(middleBounds, bounds[MASK_TWEEN_FRAMES - 1], 1),
         `a middle mask frame is its own contour: ${JSON.stringify(middleBounds)}`,
     );
-    const content = shapeItems(shapeLayer).find(({ ty }) => ty === "sh");
+    const content = /** @type {ShapeItem[]} */ (shapeItems(shapeLayer)).find(({ ty }) => ty === "sh");
     assert.ok(content, "the masked layer keeps its contour");
     const contentPath = content.ks.a === 0 ? content.ks.k : content.ks.k[0].s[0];
     assert.ok(
@@ -708,9 +742,9 @@ export function assertShapeTweenMaskJson(animation) {
 
 /**
  * Runs the Shape-tween mask fixture builder in Animate.
- * @param runValue Runs fixture JSFL and returns its result.
- * @param pathURI Exact disposable document URI.
- * @returns Tab-delimited readback rows.
+ * @param {RunValue} runValue Runs fixture JSFL and returns its result.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {Promise<string>} Tab-delimited readback rows.
  */
 async function createShapeTweenMaskFixture(runValue, pathURI) {
     return String(await runValue(buildShapeTweenMaskFixtureCode(pathURI), "create shape-tween stage mask fixture"));
@@ -718,9 +752,9 @@ async function createShapeTweenMaskFixture(runValue, pathURI) {
 
 /**
  * Saves the exact mask document so Animate's dirty flag clears.
- * @param runValue Runs fixture JSFL and returns its result.
- * @param pathURI Exact disposable document URI.
- * @returns Resolves when Animate confirms the save.
+ * @param {RunValue} runValue Runs fixture JSFL and returns its result.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {Promise<void>} Resolves when Animate confirms the save.
  */
 async function saveMaskDocument(runValue, pathURI) {
     const code = `(function () { var doc = fl.getDocumentDOM(); if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected mask document"); if (fl.saveDocument(doc) !== true) throw new Error("fl.saveDocument returned false"); return doc.isModified(); })()`;
@@ -729,8 +763,8 @@ async function saveMaskDocument(runValue, pathURI) {
 
 /**
  * Indexes tagged readback rows.
- * @param readback Raw tab-delimited readback.
- * @returns Rows grouped by tag.
+ * @param {string} readback Raw tab-delimited readback.
+ * @returns {(tag: string) => string[][]} Rows grouped by tag.
  */
 function readbackRows(readback) {
     const rows = String(readback)
@@ -742,8 +776,8 @@ function readbackRows(readback) {
 
 /**
  * Reads a rectangle from one bounds row.
- * @param row Tagged bounds row.
- * @returns Rectangle with numeric edges.
+ * @param {string[]} row Tagged bounds row.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function rowRect(row) {
     return { left: Number(row[2]), top: Number(row[3]), right: Number(row[4]), bottom: Number(row[5]) };
@@ -752,8 +786,8 @@ function rowRect(row) {
 /**
  * Reads the stage bounds from one tween-frame row:
  * tag, layer, frame, x, y, matrix a/b/c/d/tx/ty, then stage left/top/right/bottom.
- * @param row Tagged tween-frame row.
- * @returns Rectangle with numeric edges.
+ * @param {string[]} row Tagged tween-frame row.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function tweenFrameRect(row) {
     return { left: Number(row[11]), top: Number(row[12]), right: Number(row[13]), bottom: Number(row[14]) };
@@ -761,11 +795,11 @@ function tweenFrameRect(row) {
 
 /**
  * Compares the exported tween movement with the fixture readback in the same stage coordinates.
- * @param readback0 Fixture bounds at frame 0.
- * @param readback1 Fixture bounds at frame 1.
- * @param exported0 Exported path bounds at frame 0.
- * @param exported1 Exported path bounds at frame 1.
- * @param tolerance Allowed absolute difference in pixels.
+ * @param {Rect} readback0 Fixture bounds at frame 0.
+ * @param {Rect} readback1 Fixture bounds at frame 1.
+ * @param {Rect} exported0 Exported path bounds at frame 0.
+ * @param {Rect} exported1 Exported path bounds at frame 1.
+ * @param {number} [tolerance] Allowed absolute difference in pixels.
  */
 export function assertTweenMovementMatchesReadback(readback0, readback1, exported0, exported1, tolerance = 0.5) {
     const readbackDx = readback1.left - readback0.left;
@@ -786,11 +820,11 @@ export function assertTweenMovementMatchesReadback(readback0, readback1, exporte
         "exported tween width matches the fixture readback",
     );
     // Absolute bounds catch a constant offset that leaves both deltas intact.
-    for (const [frame, actual, expected] of [
+    for (const [frame, actual, expected] of /** @type {Array<[number, Rect, Rect]>} */ ([
         [0, exported0, readback0],
         [1, exported1, readback1],
-    ]) {
-        for (const edge of ["left", "top", "right", "bottom"]) {
+    ])) {
+        for (const edge of /** @type {Array<keyof Rect>} */ (["left", "top", "right", "bottom"])) {
             assert.ok(
                 Math.abs(actual[edge] - expected[edge]) <= tolerance,
                 `exported tween frame ${frame} ${edge} ${actual[edge]} matches fixture readback ${expected[edge]}`,
@@ -801,19 +835,21 @@ export function assertTweenMovementMatchesReadback(readback0, readback1, exporte
 
 /**
  * Compares two rectangles with a tolerance.
- * @param actual Actual rectangle.
- * @param expected Expected rectangle.
- * @param tolerance Allowed absolute difference per edge.
- * @returns True when every edge matches.
+ * @param {Rect} actual Actual rectangle.
+ * @param {Rect} expected Expected rectangle.
+ * @param {number} tolerance Allowed absolute difference per edge.
+ * @returns {boolean} True when every edge matches.
  */
 function sameRect(actual, expected, tolerance) {
-    return ["left", "top", "right", "bottom"].every((edge) => Math.abs(actual[edge] - expected[edge]) <= tolerance);
+    return /** @type {Array<keyof Rect>} */ (["left", "top", "right", "bottom"]).every(
+        (edge) => Math.abs(actual[edge] - expected[edge]) <= tolerance,
+    );
 }
 
 /**
  * Reads the bounds of one Lottie path.
- * @param path Lottie path `{v,i,o}` value.
- * @returns Rectangle with numeric edges.
+ * @param {Path} path Lottie path `{v,i,o}` value.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function pathBounds(path) {
     const xs = path.v.map(([x]) => x);
@@ -823,11 +859,11 @@ function pathBounds(path) {
 
 /**
  * Reads one pixel from the white-composited RGB buffer.
- * @param rgb White-composited RGB buffer.
- * @param width PNG width in pixels.
- * @param x Pixel column.
- * @param y Pixel row.
- * @returns RGB triplet.
+ * @param {Uint8Array} rgb White-composited RGB buffer.
+ * @param {number} width PNG width in pixels.
+ * @param {number} x Pixel column.
+ * @param {number} y Pixel row.
+ * @returns {number[]} RGB triplet.
  */
 function compositedPixelAt(rgb, width, x, y) {
     const offset = (width * y + x) * 3;
@@ -838,8 +874,8 @@ function compositedPixelAt(rgb, width, x, y) {
  * Asserts one decoded frame clips the masked shape to the mask window after compositing its alpha
  * over white, matching compareLottieFrames. A point inside the masked shape but outside the window
  * must be white, so a blue leak fails; a transparent published-canvas background passes.
- * @param png Decoded PNG.
- * @param label Capture label used in failures.
+ * @param {import("pngjs").PNG} png Decoded PNG.
+ * @param {string} label Capture label used in failures.
  */
 export function assertMaskPixelsPng(png, label) {
     const { rgb } = whiteForeground(png);
@@ -864,9 +900,9 @@ export function assertMaskPixelsPng(png, label) {
 
 /**
  * Reads and asserts one captured frame.
- * @param imagePath Captured PNG path.
- * @param label Capture label used in failures.
- * @returns Resolves when every probe pixel matches.
+ * @param {string} imagePath Captured PNG path.
+ * @param {string} label Capture label used in failures.
+ * @returns {Promise<void>} Resolves when every probe pixel matches.
  */
 async function assertMaskPixels(imagePath, label) {
     assertMaskPixelsPng(PNG.sync.read(await readFile(imagePath)), label);
@@ -875,9 +911,9 @@ async function assertMaskPixels(imagePath, label) {
 /**
  * Reactivates the main Lottie document after the disposable mask document, so a later section's
  * active-document tool (export_lottie) cannot act on the mask fixture.
- * @param runValue Runs fixture JSFL and returns its result.
- * @param pathURI Exact main Lottie document URI.
- * @returns Resolves when Animate confirms the main document is active.
+ * @param {RunValue} runValue Runs fixture JSFL and returns its result.
+ * @param {string | undefined} pathURI Exact main Lottie document URI.
+ * @returns {Promise<void>} Resolves when Animate confirms the main document is active.
  */
 async function restoreMainDocument(runValue, pathURI) {
     assert.ok(pathURI, "the main Lottie document path is available");
@@ -895,8 +931,8 @@ async function restoreMainDocument(runValue, pathURI) {
 
 /**
  * Asserts the static mask fixture readback, including Animate's mask-parent relationship.
- * @param readback Tab-delimited fixture readback rows.
- * @param expectedFrames Frames each pair layer must hold.
+ * @param {string} readback Tab-delimited fixture readback rows.
+ * @param {number} [expectedFrames] Frames each pair layer must hold.
  */
 export function assertMaskReadback(readback, expectedFrames = 1) {
     const byTag = readbackRows(readback);
@@ -918,8 +954,8 @@ export function assertMaskReadback(readback, expectedFrames = 1) {
     assert.equal(maskedLayer?.[5], "1", "the masked layer holds one element");
     assert.equal(maskLayer?.[6], String(expectedFrames), "the mask layer holds every exported frame");
     assert.equal(maskedLayer?.[6], String(expectedFrames), "the masked layer holds every exported frame");
-    const maskBounds = rowRect(byTag("bounds").find((row) => row[1] === "mask_layer"));
-    const maskedBounds = rowRect(byTag("bounds").find((row) => row[1] === "masked_layer"));
+    const maskBounds = rowRect(/** @type {string[]} */ (byTag("bounds").find((row) => row[1] === "mask_layer")));
+    const maskedBounds = rowRect(/** @type {string[]} */ (byTag("bounds").find((row) => row[1] === "masked_layer")));
     assert.ok(sameRect(maskBounds, MASK_RECT, 0.01), `mask bounds read back as ${JSON.stringify(maskBounds)}`);
     assert.ok(sameRect(maskedBounds, MASKED_RECT, 0.01), `masked bounds read back as ${JSON.stringify(maskedBounds)}`);
     assert.equal(byTag("edges").find((row) => row[1] === "mask_layer")?.[2], "4", "the mask is one closed rectangle");
@@ -950,9 +986,9 @@ export function assertMaskReadback(readback, expectedFrames = 1) {
  * authored with `timeline.createMotionTween` above it. Animate reports that span's
  * `frame.tweenType` as "motion"; the exporter diagnoses it as `tween-baked/classic`. The tween
  * makes export_lottie take the disposable copy; this asserts the pair survives that copy.
- * @param ctx Shared scenario context.
- * @param maskDir Mask section evidence directory.
- * @returns Resolves when the copy-path case is recorded.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @param {string} maskDir Mask section evidence directory.
+ * @returns {Promise<void>} Resolves when the copy-path case is recorded.
  */
 async function runMaskCopyCase(ctx, maskDir) {
     const { runJsfl, runValue, runExportLottie } = ctx;
@@ -997,6 +1033,7 @@ async function runMaskCopyCase(ctx, maskDir) {
     }
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(copyDir, "lottie") }),
         "export_lottie static mask through the disposable copy",
@@ -1009,14 +1046,14 @@ async function runMaskCopyCase(ctx, maskDir) {
         !exported.diagnostics.some(({ kind }) => kind === "tween"),
         `the copy fixture's tween exports rather than being omitted: ${JSON.stringify(exported.diagnostics)}`,
     );
-    const animation = JSON.parse(await readFile(exported.path, "utf8"));
+    const animation = /** @type {LottieAnimation} */ (JSON.parse(await readFile(exported.path, "utf8")));
     const maskedLayers = animation.layers.filter((layer) => layer.hasMask === true);
     assert.equal(maskedLayers.length, 1, "the masked layer keeps hasMask through the copy");
     assert.equal(maskedLayers[0].masksProperties?.length, 1, "the masked layer keeps one mask through the copy");
     assert.ok(animation.layers.length >= 2, "the Classic tween layer exports alongside the masked layer");
     // The tween conversion/movement proves the copy path ran; the mask is still present on its layer.
     const movingLayer = animation.layers.find((layer) => {
-        const contour = shapeItems(layer).find((item) => item.ty === "sh");
+        const contour = /** @type {ShapeItem[]} */ (shapeItems(layer)).find((item) => item.ty === "sh");
         if (!contour || contour.ks.a !== 1) {
             return false;
         }
@@ -1024,9 +1061,9 @@ async function runMaskCopyCase(ctx, maskDir) {
         return keys.length > 1 && Math.abs(keys[keys.length - 1].s[0].v[0][0] - keys[0].s[0].v[0][0]) > 0.5;
     });
     assert.ok(movingLayer, "the Classic tween layer exports a moving contour through the copy");
-    const movingContour = shapeItems(movingLayer).find((item) => item.ty === "sh");
+    const movingContour = /** @type {ShapeItem[]} */ (shapeItems(movingLayer)).find((item) => item.ty === "sh");
     assert.ok(movingContour, "the moving Classic tween layer keeps its contour");
-    const movingKeys = movingContour.ks.k;
+    const movingKeys = /** @type {PathKey[]} */ (movingContour.ks.k);
     assertTweenMovementMatchesReadback(
         readbackTween0,
         readbackTween1,
@@ -1063,9 +1100,9 @@ async function runMaskCopyCase(ctx, maskDir) {
  * Builds a disposable Canvas document with a Shape-tweened stage mask, asserts its Animate
  * readback, exports it, checks the animated mask JSON, publishes it and compares the published
  * clip with lottie-web on every frame (the intermediate ones included).
- * @param ctx Shared scenario context.
- * @param maskDir Mask section evidence directory.
- * @returns Resolves when the Shape-tween mask case is recorded.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @param {string} maskDir Mask section evidence directory.
+ * @returns {Promise<void>} Resolves when the Shape-tween mask case is recorded.
  */
 async function runMaskShapeTweenCase(ctx, maskDir) {
     const { runJsfl, runValue, runExportLottie, publishDocument, browserMetadata, logPath } = ctx;
@@ -1086,6 +1123,7 @@ async function runMaskShapeTweenCase(ctx, maskDir) {
 
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(tweenDir, "lottie") }),
         "export_lottie shape-tween stage mask",
@@ -1117,6 +1155,7 @@ async function runMaskShapeTweenCase(ctx, maskDir) {
         { width: WIDTH, height: HEIGHT },
         { frameCount: MASK_TWEEN_FRAMES, frameRate: FRAME_RATE },
     );
+    /** @type {RenderResult} */
     const renderResult = await renderAndCompare(
         animation,
         browserMetadata.playerBytes,
@@ -1174,8 +1213,8 @@ export const MASK_INSTANCE_SYMBOL_RECT = { left: 0, top: 0, right: 80, bottom: 6
  * Builds one Classic-tweened Graphic-instance mask fixture: one mask layer over one static blue
  * raw-shape layer. The mask's span eases a scale/rotation/skew pose and also translates, so the
  * exported per-frame K rows carry the composed matrix; the exporter reads one mask layer per scope.
- * @param pathURI Exact disposable document URI.
- * @returns JSFL expression that creates the fixture and returns its readback rows.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
  */
 export function buildInstanceMaskFixtureCode(pathURI) {
     return `(function () {
@@ -1395,8 +1434,8 @@ ${MASK_JSFL_HELPERS}
 
 /**
  * Reads the matrix from one pose readback row.
- * @param row Pose row: tag, mask layer, frame, matrix a/b/c/d/tx/ty, tween type, easing, scaleX, scaleY, rotation.
- * @returns Pose matrix.
+ * @param {string[]} row Pose row: tag, mask layer, frame, matrix a/b/c/d/tx/ty, tween type, easing, scaleX, scaleY, rotation.
+ * @returns {Matrix} Pose matrix.
  */
 function poseMatrix(row) {
     const values = row[3].split(",").map(Number);
@@ -1405,9 +1444,9 @@ function poseMatrix(row) {
 
 /**
  * Places one rectangle's corners with an affine matrix.
- * @param rect Symbol-local rectangle.
- * @param matrix Pose matrix.
- * @returns Four stage points in corner order.
+ * @param {Rect} rect Symbol-local rectangle.
+ * @param {Matrix} matrix Pose matrix.
+ * @returns {Quad} Four stage points in corner order.
  */
 function stageQuad(rect, matrix) {
     return [
@@ -1415,25 +1454,31 @@ function stageQuad(rect, matrix) {
         [rect.right, rect.top],
         [rect.right, rect.bottom],
         [rect.left, rect.bottom],
-    ].map(([x, y]) => [matrix.a * x + matrix.c * y + matrix.tx, matrix.b * x + matrix.d * y + matrix.ty]);
+    ].map(
+        ([x, y]) =>
+            /** @type {PointPair} */ ([
+                matrix.a * x + matrix.c * y + matrix.tx,
+                matrix.b * x + matrix.d * y + matrix.ty,
+            ]),
+    );
 }
 
 /**
  * Reads the centre of a convex quad.
- * @param quad Four points.
- * @returns Centre point.
+ * @param {Quad} quad Four points.
+ * @returns {PointPair} Centre point.
  */
 function quadCenter(quad) {
-    return [
+    return /** @type {PointPair} */ ([
         (quad[0][0] + quad[1][0] + quad[2][0] + quad[3][0]) / 4,
         (quad[0][1] + quad[1][1] + quad[2][1] + quad[3][1]) / 4,
-    ];
+    ]);
 }
 
 /**
  * Reads the axis-aligned bounds of a quad.
- * @param quad Four points.
- * @returns Rectangle with numeric edges.
+ * @param {Quad} quad Four points.
+ * @returns {Rect} Rectangle with numeric edges.
  */
 function quadRect(quad) {
     return {
@@ -1446,9 +1491,9 @@ function quadRect(quad) {
 
 /**
  * Tells whether a point lies inside (or on) a convex quad.
- * @param point Tested point.
- * @param quad Four points in either winding.
- * @returns True when every edge keeps the point on the same side.
+ * @param {PointPair} point Tested point.
+ * @param {Quad} quad Four points in either winding.
+ * @returns {boolean} True when every edge keeps the point on the same side.
  */
 function pointInQuad(point, quad) {
     let sign = 0;
@@ -1472,7 +1517,7 @@ function pointInQuad(point, quad) {
 /**
  * Asserts the Classic-tweened Graphic-instance mask readback: one Graphic symbol frame, the mask
  * and masked layers, the Classic span, the eased end pose and the held masked rectangle.
- * @param readback Tab-delimited fixture readback rows.
+ * @param {string} readback Tab-delimited fixture readback rows.
  */
 export function assertInstanceMaskReadback(readback) {
     const rows = readbackRows(readback);
@@ -1543,26 +1588,27 @@ export function assertInstanceMaskReadback(readback) {
 /**
  * Measures the mask quad and pre-checks the pixel probes before any live export.
  * The eased mask shrinks, so its start corner is covered on frame 0 and clipped on the last frame.
- * @param readback Tab-delimited fixture readback rows.
- * @returns The mask quads and the frame probes.
+ * @param {string} readback Tab-delimited fixture readback rows.
+ * @returns {InstancePoses} The mask quads and the frame probes.
  */
 export function instanceMaskFixturePoses(readback) {
     const rows = readbackRows(readback);
     const symbol = rowRectAt(rows("symbol")[0], 1);
     /** Reads one mask layer's pose row at one frame.
-     * @param name Mask layer name.
-     * @param frame Zero-based frame.
-     * @returns Pose matrix.
+     * @param {string} name Mask layer name.
+     * @param {number} frame Zero-based frame.
+     * @returns {Matrix} Pose matrix.
      */
-    const pose = (name, frame) => poseMatrix(rows("pose").find((row) => row[1] === name && row[2] === String(frame)));
+    const pose = (name, frame) =>
+        poseMatrix(/** @type {string[]} */ (rows("pose").find((row) => row[1] === name && row[2] === String(frame))));
     const last = MASK_INSTANCE_FRAMES - 1;
     const turn = { start: stageQuad(symbol, pose("mask_turn", 0)), end: stageQuad(symbol, pose("mask_turn", last)) };
     // Pixel probes must name whole pixels; round first, then prove the rounded point discriminates.
     /** Rounds one probe point to whole pixels.
-     * @param point Fractional point.
-     * @returns Rounded point.
+     * @param {number[]} point Fractional point.
+     * @returns {PointPair} Rounded point.
      */
-    const roundPoint = (point) => [Math.round(point[0]), Math.round(point[1])];
+    const roundPoint = (point) => /** @type {PointPair} */ ([Math.round(point[0]), Math.round(point[1])]);
     const inside = roundPoint(quadCenter(turn.end));
     const turnCorner = turn.start[0];
     const turnCentre = quadCenter(turn.start);
@@ -1570,6 +1616,7 @@ export function instanceMaskFixturePoses(readback) {
         turnCorner[0] + (turnCentre[0] - turnCorner[0]) * 0.12,
         turnCorner[1] + (turnCentre[1] - turnCorner[1]) * 0.12,
     ]);
+    /** @type {PointPair} */
     const outside = [MASK_INSTANCE_TURN_MASKED_RECT.left + 3, MASK_INSTANCE_TURN_MASKED_RECT.top + 3];
     // The fixture must give each probe a discriminating pose before the live run spends a capture.
     assert.ok(pointInQuad(inside, turn.start) && pointInQuad(inside, turn.end), "the eased window keeps its centre");
@@ -1587,10 +1634,10 @@ export function instanceMaskFixturePoses(readback) {
 /**
  * Asserts one captured frame against the instance mask probes: only the mask window shows the blue
  * masked shape, and the eased window clips its start corner on the last frame.
- * @param png Decoded PNG.
- * @param label Capture label used in failures.
- * @param frameIndex Zero-based frame the capture shows.
- * @param probes Probe points from instanceMaskFixturePoses.
+ * @param {import("pngjs").PNG} png Decoded PNG.
+ * @param {string} label Capture label used in failures.
+ * @param {number} frameIndex Zero-based frame the capture shows.
+ * @param {InstanceProbes} probes Probe points from instanceMaskFixturePoses.
  */
 export function assertInstanceMaskFramePng(png, label, frameIndex, probes) {
     const { rgb } = whiteForeground(png);
@@ -1598,8 +1645,8 @@ export function assertInstanceMaskFramePng(png, label, frameIndex, probes) {
     const fill = [0, 0, 255];
     const last = frameIndex === MASK_INSTANCE_FRAMES - 1;
     /** Reads one probe pixel.
-     * @param point Probe point.
-     * @returns RGB triplet.
+     * @param {PointPair} point Probe point.
+     * @returns {number[]} RGB triplet.
      */
     const at = (point) => compositedPixelAt(rgb, png.width, point[0], point[1]);
     assert.deepEqual(at(probes.inside), fill, `${label} eased window keeps its centre covered`);
@@ -1615,8 +1662,8 @@ export function assertInstanceMaskFramePng(png, label, frameIndex, probes) {
  * Asserts the exported Classic-instance mask: per-frame hold keys over the readback quad and the
  * static masked contour. The layer is resolved from its wire content (`hasMask`) because the
  * exporter names a shape layer after its element ("Rectangle"), not after the Animate layer.
- * @param animation Exported Lottie JSON.
- * @param poses Measured mask quads from instanceMaskFixturePoses.
+ * @param {LottieAnimation} animation Exported Lottie JSON.
+ * @param {InstancePoses} poses Measured mask quads from instanceMaskFixturePoses.
  */
 export function assertInstanceMaskJson(animation, poses) {
     assert.equal(animation.layers.length, 1, "the mask layer emits no drawable layer");
@@ -1627,7 +1674,7 @@ export function assertInstanceMaskJson(animation, poses) {
     assert.equal(property.inv, false, "the mask is not inverted");
     assert.equal(property.mode, "a", "the mask is additive");
     assert.equal(property.pt.a, 1, "a moving instance mask writes an animated path");
-    const keys = property.pt.k;
+    const keys = /** @type {PathKey[]} */ (property.pt.k);
     assert.equal(keys.length, MASK_INSTANCE_FRAMES + 1, "the mask has one key per frame plus the end key");
     assert.deepEqual(
         keys.slice(0, MASK_INSTANCE_FRAMES).map((key) => key.t),
@@ -1642,7 +1689,7 @@ export function assertInstanceMaskJson(animation, poses) {
     const terminal = pathBounds(keys[MASK_INSTANCE_FRAMES - 1].s[0]);
     assert.ok(sameRect(first, quadRect(poses.turn.start), 1), "the first mask key uses the start pose");
     assert.ok(sameRect(terminal, quadRect(poses.turn.end), 1), "the last mask key uses the end pose");
-    const content = shapeItems(layer).find(({ ty }) => ty === "sh");
+    const content = /** @type {ShapeItem[]} */ (shapeItems(layer)).find(({ ty }) => ty === "sh");
     assert.ok(content, "the masked layer keeps its contour");
     const contentPath = content.ks.a === 0 ? content.ks.k : content.ks.k[0].s[0];
     assert.ok(
@@ -1656,9 +1703,9 @@ export function assertInstanceMaskJson(animation, poses) {
  * asserts its Animate readback and probe geometry, exports it, checks the animated mask JSON,
  * publishes it, and compares the published clip with lottie-web on every frame. The exporter reads
  * one mask layer per scope, so this fixture holds exactly one pair.
- * @param ctx Shared scenario context.
- * @param maskDir Mask section evidence directory.
- * @returns Resolves when the instance mask case is recorded.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @param {string} maskDir Mask section evidence directory.
+ * @returns {Promise<void>} Resolves when the instance mask case is recorded.
  */
 async function runMaskInstanceCase(ctx, maskDir) {
     const { runJsfl, runValue, runExportLottie, publishDocument, browserMetadata, logPath } = ctx;
@@ -1681,6 +1728,7 @@ async function runMaskInstanceCase(ctx, maskDir) {
     const poses = instanceMaskFixturePoses(readback);
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(instanceDir, "lottie") }),
         "export_lottie instance stage mask",
@@ -1711,6 +1759,7 @@ async function runMaskInstanceCase(ctx, maskDir) {
         { width: WIDTH, height: HEIGHT },
         { frameCount: MASK_INSTANCE_FRAMES, frameRate: FRAME_RATE },
     );
+    /** @type {RenderResult} */
     const renderResult = await renderAndCompare(
         animation,
         browserMetadata.playerBytes,
@@ -1781,8 +1830,8 @@ export const MASK_MOVING_PROBES = { enters: { x: 355, y: 180 }, clipped: { x: 10
  * Builds one rectangle mask over one Classic-tweened Graphic instance on the masked layer. The
  * content moves horizontally from outside the window into it, so the exported per-frame content
  * contours must stay clipped to the static mask.
- * @param pathURI Exact disposable document URI.
- * @returns JSFL expression that creates the fixture and returns its readback rows.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
  */
 export function buildMovingMaskFixtureCode(pathURI) {
     return `(function () {
@@ -1964,7 +2013,7 @@ ${MASK_JSFL_HELPERS}
 /**
  * Asserts the moving-content mask readback: both layer types and parent, the mask window, the
  * symbol's single local contour and the content's Classic span start/terminal poses.
- * @param readback Tab-delimited fixture readback rows.
+ * @param {string} readback Tab-delimited fixture readback rows.
  */
 export function assertMovingContentMaskReadback(readback) {
     const rows = readbackRows(readback);
@@ -2025,32 +2074,32 @@ export function assertMovingContentMaskReadback(readback) {
 
 /**
  * Measures the content quads and pre-checks the pixel probes before any live export.
- * @param readback Tab-delimited fixture readback rows.
- * @returns Start/end content quads and the probe points.
+ * @param {string} readback Tab-delimited fixture readback rows.
+ * @returns {MovingPoses} Start/end content quads and the probe points.
  */
 export function movingContentFixturePoses(readback) {
     const rows = readbackRows(readback);
     const symbol = rowRectAt(rows("symbol")[0], 1);
     /** Reads one content pose row.
-     * @param frame Zero-based frame.
-     * @returns Pose matrix.
+     * @param {number} frame Zero-based frame.
+     * @returns {Matrix} Pose matrix.
      */
-    const pose = (frame) => poseMatrix(rows("pose").find((row) => row[2] === String(frame)));
+    const pose = (frame) => poseMatrix(/** @type {string[]} */ (rows("pose").find((row) => row[2] === String(frame))));
     const last = MASK_MOVING_FRAMES - 1;
     const start = stageQuad(symbol, pose(0));
     const end = stageQuad(symbol, pose(last));
     const window = MASK_MOVING_MASK_RECT;
     /** Tells whether a point lies inside the static mask window.
-     * @param point Tested point.
-     * @returns True inside the window.
+     * @param {Point} point Tested point.
+     * @returns {boolean} True inside the window.
      */
     const inWindow = (point) =>
         point.x >= window.left && point.x <= window.right && point.y >= window.top && point.y <= window.bottom;
     /** Converts a probe object to the point pair `pointInQuad` reads.
-     * @param probe Probe with x and y.
-     * @returns Point pair.
+     * @param {Point} probe Probe with x and y.
+     * @returns {PointPair} Point pair.
      */
-    const xy = (probe) => [probe.x, probe.y];
+    const xy = (probe) => /** @type {PointPair} */ ([probe.x, probe.y]);
     assert.ok(
         pointInQuad(xy(MASK_MOVING_PROBES.enters), end) && !pointInQuad(xy(MASK_MOVING_PROBES.enters), start),
         "the moving content reaches the entering probe only at its end pose",
@@ -2066,10 +2115,10 @@ export function movingContentFixturePoses(readback) {
 /**
  * Asserts one captured moving-content frame: the window shows the content only where the content
  * overlaps it, and the entering probe turns blue on the last frame.
- * @param png Decoded PNG.
- * @param label Capture label used in failures.
- * @param frameIndex Zero-based frame the capture shows.
- * @param probes Probe points from movingContentFixturePoses.
+ * @param {import("pngjs").PNG} png Decoded PNG.
+ * @param {string} label Capture label used in failures.
+ * @param {number} frameIndex Zero-based frame the capture shows.
+ * @param {MovingProbes} probes Probe points from movingContentFixturePoses.
  */
 export function assertMovingContentFramePng(png, label, frameIndex, probes) {
     const { rgb } = whiteForeground(png);
@@ -2077,8 +2126,8 @@ export function assertMovingContentFramePng(png, label, frameIndex, probes) {
     const fill = [0, 0, 255];
     const last = frameIndex === MASK_MOVING_FRAMES - 1;
     /** Reads one probe pixel.
-     * @param point Probe point.
-     * @returns RGB triplet.
+     * @param {Point} point Probe point.
+     * @returns {number[]} RGB triplet.
      */
     const at = (point) => compositedPixelAt(rgb, png.width, point.x, point.y);
     assert.deepEqual(at(probes.clipped), keep, `${label} clips the content outside the mask window`);
@@ -2088,8 +2137,8 @@ export function assertMovingContentFramePng(png, label, frameIndex, probes) {
 /**
  * Asserts the exported moving-content mask: the static mask and one per-frame hold key per frame on
  * the content's path, with the first/last keys over the readback quads.
- * @param animation Exported Lottie JSON.
- * @param poses Measured content quads from movingContentFixturePoses.
+ * @param {LottieAnimation} animation Exported Lottie JSON.
+ * @param {MovingPoses} poses Measured content quads from movingContentFixturePoses.
  */
 export function assertMovingContentMaskJson(animation, poses) {
     assert.equal(animation.layers.length, 1, "the mask layer emits no drawable layer");
@@ -2098,11 +2147,14 @@ export function assertMovingContentMaskJson(animation, poses) {
     assert.equal(layer.masksProperties?.length, 1, "the masked content carries one mask");
     const property = layer.masksProperties[0];
     assert.equal(property.pt.a, 0, "the static mask writes one path value");
-    assert.ok(sameRect(pathBounds(property.pt.k), MASK_MOVING_MASK_RECT, 1), "the mask matches its authored window");
-    const content = shapeItems(layer).find(({ ty }) => ty === "sh");
+    assert.ok(
+        sameRect(pathBounds(/** @type {Path} */ (property.pt.k)), MASK_MOVING_MASK_RECT, 1),
+        "the mask matches its authored window",
+    );
+    const content = /** @type {ShapeItem[]} */ (shapeItems(layer)).find(({ ty }) => ty === "sh");
     assert.ok(content, "the moving content keeps its contour");
     assert.equal(content.ks.a, 1, "the per-frame content contours become one hold key each");
-    const keys = content.ks.k;
+    const keys = /** @type {PathKey[]} */ (content.ks.k);
     assert.deepEqual(
         keys.slice(0, MASK_MOVING_FRAMES).map((key) => key.t),
         Array.from({ length: MASK_MOVING_FRAMES }, (_, frame) => frame),
@@ -2124,9 +2176,9 @@ export function assertMovingContentMaskJson(animation, poses) {
  * instance on the masked layer, asserts its readback and probe geometry, exports it, checks the
  * per-frame content keys, publishes it, and compares the published clip with lottie-web on every
  * frame.
- * @param ctx Shared scenario context.
- * @param maskDir Mask section evidence directory.
- * @returns Resolves when the moving-content case is recorded.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @param {string} maskDir Mask section evidence directory.
+ * @returns {Promise<void>} Resolves when the moving-content case is recorded.
  */
 async function runMaskMovingContentCase(ctx, maskDir) {
     const { runJsfl, runValue, runExportLottie, publishDocument, browserMetadata, logPath } = ctx;
@@ -2149,6 +2201,7 @@ async function runMaskMovingContentCase(ctx, maskDir) {
     const poses = movingContentFixturePoses(readback);
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(movingDir, "lottie") }),
         "export_lottie moving-content stage mask",
@@ -2179,6 +2232,7 @@ async function runMaskMovingContentCase(ctx, maskDir) {
         { width: WIDTH, height: HEIGHT },
         { frameCount: MASK_MOVING_FRAMES, frameRate: FRAME_RATE },
     );
+    /** @type {RenderResult} */
     const renderResult = await renderAndCompare(
         animation,
         browserMetadata.playerBytes,
@@ -2230,8 +2284,8 @@ async function runMaskMovingContentCase(ctx, maskDir) {
  * Builds one disposable Canvas document with a static stage mask pair, asserts its Animate
  * readback, exports it, checks the mask JSON structure, publishes it, and compares the published
  * clip with lottie-web while also checking that the export left the original document untouched.
- * @param ctx Shared scenario context.
- * @returns Resolves when the mask section is recorded.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @returns {Promise<void>} Resolves when the mask section is recorded.
  */
 export async function runMaskSection(ctx) {
     const {
@@ -2261,6 +2315,7 @@ export async function runMaskSection(ctx) {
 
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(maskDir, "lottie") }),
         "export_lottie static stage mask",
@@ -2284,7 +2339,7 @@ export async function runMaskSection(ctx) {
     assert.equal(property.o.k, 100, "the mask opacity is 100");
     assert.equal(property.x.k, 0, "the mask expansion is 0");
     assert.ok(sameRect(pathBounds(property.pt.k), MASK_RECT, 1), "the mask path matches the authored window");
-    const content = shapeItems(shapeLayer).find(({ ty }) => ty === "sh");
+    const content = /** @type {ShapeItem[]} */ (shapeItems(shapeLayer)).find(({ ty }) => ty === "sh");
     assert.ok(content, "the masked layer keeps its contour");
     const contentPath = content.ks.a === 0 ? content.ks.k : content.ks.k[0].s[0];
     assert.ok(sameRect(pathBounds(contentPath), MASKED_RECT, 1), "the masked contour matches its authored rectangle");

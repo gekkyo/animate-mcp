@@ -87,6 +87,15 @@ export function assertAlphaHoldKeys(
     regions: TweenRegion[],
 ): void;
 
+export function readLottieDocumentState(
+    runValue: (code: string, description: string) => Promise<unknown>,
+    pathURI: string,
+): Promise<string>;
+export function assertTweenDocumentUnchanged(
+    runValue: (code: string, description: string) => Promise<unknown>,
+    pathURI: string,
+    stateBefore: string,
+): Promise<void>;
 export function readMovePositions(
     tweenReadback: string,
     layer: string,
