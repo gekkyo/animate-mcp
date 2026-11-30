@@ -20,7 +20,7 @@ Prompt tests give natural-language instructions to an AI and verify the resultin
 
 ## Results and safety
 
-- **Evidence:** `summary.json` and individual logs in `verification-runs/<run-ID>/`. Smoke also writes `smoke-report.json`. Review CLI output before sharing.
+- **Evidence:** the run's `summary.json` `status` decides pass/fail; a shell exit code from a piped command (`| tail`) does not. `summary.json` and individual logs in `verification-runs/<run-ID>/`. Smoke also writes `smoke-report.json`. Review CLI output before sharing.
 - **`smoke:live` exit line:** its last line is `SMOKE_LIVE_EXIT: <code> evidence: verification-runs/<run-ID>` (`evidence` is omitted when no live run started). It is printed on success and failure, including when an earlier gate fails; treat the code as the verdict.
 - **Startup ping:** `smoke:live` sends one trivial JSFL Run before any fixture work. If Animate does not answer within 10 s it stops with `Animate is not responding: check for a modal dialog (auto-recovery, library name conflict) and close it`; close the dialog and rerun.
 - **Chrome path:** the Lottie render section needs `LOTTIE_BROWSER_PATH`; without it `smoke:live` is blocked. Run `LOTTIE_BROWSER_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" NODENV_VERSION=22.22.1 npm run smoke:live` in the background.
