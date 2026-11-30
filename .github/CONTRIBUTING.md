@@ -6,7 +6,7 @@ Thanks for your interest! Issues and pull requests are welcome.
 
 - Bugs and feature requests: use the [issue templates](https://github.com/gekkyo/animate-mcp/issues/new/choose).
   Include your Animate version, OS, and document type (ActionScript 3 / HTML5 Canvas).
-- Security issues: see [SECURITY.md](SECURITY.md). Do not open a public issue.
+- Security issues: see [SECURITY.md](../SECURITY.md). Do not open a public issue.
 
 ## Development
 
