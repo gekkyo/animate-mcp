@@ -4,7 +4,7 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 
 ## Standards
 
-- Name the `CODING_STANDARDS.md` rules the change touches, by line number and title.
+- Name the `docs/CODING_STANDARDS.md` rules the change touches, by line number and title.
 - Range-dependent work: rule 26 (`Range-dependent conversion`) — span at the range start, end and middle, and a range that starts inside a hold or leading frame after a span.
 - Span/run edges: rule 33 (`Span and run edges`) — span lengths 1, 2 and 3, plus a requested range start or end on the span edge.
 - A tween feature also gets a mixed case: a Classic/Shape span plus a separate non-tween keyframe in the same layer and range.

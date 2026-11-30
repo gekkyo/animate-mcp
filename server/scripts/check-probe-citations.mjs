@@ -1,5 +1,5 @@
 // Warns when docs/lottie-diagnostics.md backs a verified Animate claim with OS-temp probe evidence
-// but cites no replayable verification-runs/ run on the same line (CODING_STANDARDS.md §21).
+// but cites no replayable verification-runs/ run on the same line (docs/CODING_STANDARDS.md §21).
 // Also fails on an abbreviated run citation that starts with `...` or `…` (§24: cite the full
 // directory name or not at all). Warnings for probe-only claims stay warnings; a truncated run
 // citation is an error so it cannot be introduced again.

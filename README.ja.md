@@ -278,7 +278,7 @@ Canvas 出力を Chrome で開いて、コンソールエラーがないか確�
 
     npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'
 
-コードの置き場所は[アーキテクチャマップ](docs/architecture.md)を参照してください。実機 Animate を使うリリース前の確認は、[スモークテスト](SMOKE_TESTS.ja.md)を参照してください。
+コードの置き場所は[アーキテクチャマップ](docs/architecture.md)を参照してください。実機 Animate を使うリリース前の確認は、[スモークテスト](docs/SMOKE_TESTS.ja.md)を参照してください。
 
 ## ライセンス
 

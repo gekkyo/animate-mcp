@@ -4,7 +4,7 @@
 
 ## 現状
 
-- `BACKLOG.md` は塗り・stroke の対応を残課題としている。既存の radial を含む実機プローブは出力構造の確認であり、画素一致の証拠ではない。
+- `docs/BACKLOG.md` は塗り・stroke の対応を残課題としている。既存の radial を含む実機プローブは出力構造の確認であり、画素一致の証拠ではない。
 - 調査当時、`server/jsfl/lottie/contours.jsfl` は非単色塗りを診断し、塗り自体は出力していなかった（現在の実装状況は末尾の追記を参照）。`extraction.jsfl` の wire format にグラデーションの色・位置・行列はない。
 - `server/src/tools/lottie/protocol.ts`、`model.ts`、`convert.ts` は単色の塗りと stroke を扱う。対応には抽出、wire、parser、モデル、変換、symbol 経路とテストの確認が必要。
 

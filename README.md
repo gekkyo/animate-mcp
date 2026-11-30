@@ -277,7 +277,7 @@ To try one operation on the built server without registering it with a client, r
 
     npm run -s call -- execute_readonly '{"name":"get_status","arguments":{}}'
 
-For where code lives, see the [Architecture map](docs/architecture.md). For release checks with real Animate, see [Smoke tests](SMOKE_TESTS.md).
+For where code lives, see the [Architecture map](docs/architecture.md). For release checks with real Animate, see [Smoke tests](docs/SMOKE_TESTS.md).
 
 ## License
 

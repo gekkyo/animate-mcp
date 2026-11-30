@@ -1,6 +1,6 @@
 # Architecture map
 
-Where things live. For terms see [GLOSSARY.md](../GLOSSARY.md); for rules see [CODING_STANDARDS.md](../CODING_STANDARDS.md); for decisions see [docs/adr/](adr/).
+Where things live. For terms see [GLOSSARY.md](../GLOSSARY.md); for rules see [docs/CODING_STANDARDS.md](CODING_STANDARDS.md); for decisions see [docs/adr/](adr/).
 
 ## Repository layout
 
@@ -16,10 +16,10 @@ Where things live. For terms see [GLOSSARY.md](../GLOSSARY.md); for rules see [C
 │   ├── scripts/        dev checks and the call-tool helper
 │   ├── verification/   real-Animate smoke and verification runners
 │   └── dist/           build output
-├── docs/               architecture, ADRs, agent docs
+├── docs/               architecture, ADRs, agent docs, CODING_STANDARDS, SMOKE_TESTS, BACKLOG
 ├── assets/             logo and README images
-├── README.md  TOOLS.md  SMOKE_TESTS.md     user docs (each has a .ja.md)
-└── GLOSSARY.md  CODING_STANDARDS.md        terms and rules
+├── README.md  TOOLS.md                          user docs (each has a .ja.md)
+└── GLOSSARY.md  SECURITY.md  CHANGELOG.md
 ```
 
 ## Feature areas mirror each other
@@ -55,7 +55,7 @@ One tool = one `.ts` file in its area (plus its `.jsfl` of the same name when it
 ## Dev tooling (server)
 
 - `server/scripts/`: repo checks run by `npm run lint` / `check:*` and `call`. `.d.mts` files beside `.mjs` give the TypeScript tests and lint their types; keep them in step with the `.mjs`.
-- `server/verification/`: checks against real Animate and agents (`smoke/`, `prompt-e2e/`, `verify-batch.mjs`); see [SMOKE_TESTS.md](../SMOKE_TESTS.md). Not part of `npm test`.
+- `server/verification/`: checks against real Animate and agents (`smoke/`, `prompt-e2e/`, `verify-batch.mjs`); see [docs/SMOKE_TESTS.md](SMOKE_TESTS.md). Not part of `npm test`.
 - `server/test/`: `npm test` (tsx `--test`). `helpers/` holds the fake Animate; `cross/` holds tests that span areas.
 
 ## Adding a tool
