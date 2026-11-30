@@ -1,5 +1,14 @@
 // @requires lottie/tween-group
 /**
+ * Tells whether one scope wire key names the stage.
+ * @param scopeKey Scope wire key.
+ * @returns True for the main timeline, false for a symbol definition.
+ */
+function isStageScope(scopeKey) {
+    return scopeKey === "";
+}
+
+/**
  * Returns the layer that holds a scope layer index.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param scopeKey Scope wire key.

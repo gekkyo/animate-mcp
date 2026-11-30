@@ -204,10 +204,9 @@ function readSymbol(state, instance, parentFrame, elapsedFrame, layerName, paren
  * @param scopeTimeline Timeline to read.
  * @param from First exported scope frame.
  * @param to Last exported scope frame.
- * @param isStage Whether the scope is the stage (absolute frames and frame-script checks).
  * @param resetTo Output length to restore before each retry.
  */
-function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo) {
+function extractScope(state, scopeKey, scopeTimeline, from, to, resetTo) {
     var groupSlots = state.groupSlots, groupStarts = state.groupStarts, groupState = state.groupState,
         groupSuppress = state.groupSuppress, motionAlphaCurveFrames = state.motionAlphaCurveFrames,
         motionAlphaCurves = state.motionAlphaCurves, motionAlphas = state.motionAlphas,
@@ -221,11 +220,11 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var previousTimeline = null;
     // The supported mask pair is resolved once per scope; every retry reads the same layers, and an
     // unsupported pair keeps the existing omission and `mask` diagnostic.
-    var maskPlans = readMaskPlans(state, scopeTimeline, from, to, isStage, scopeKey);
+    var maskPlans = readMaskPlans(state, scopeTimeline, from, to, scopeKey);
     // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
     var motionOmittedBaseline = state.motionOmittedCount;
     scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;
-    if (!isStage) {
+    if (!isStageScope(scopeKey)) {
         previousTimeline = scopeTimeline.currentFrame;
     }
     try {
@@ -273,12 +272,12 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
                         var layerName = String(layer.name || "Layer " + layerIndex);
                         // A hoisted clip takes its sibling slot where its ancestor layer sits in this
                         // frame, so its stacking stays inside that layer's band.
-                        if (isStage) emitHoistLayerRuns(state, layerIndex, frameIndex, shapes);
+                        if (isStageScope(scopeKey)) emitHoistLayerRuns(state, layerIndex, frameIndex, shapes);
                         var layerFrame = layer.frames[frameIndex];
                         var elements = layerFrame && layerFrame.elements && layerFrame.elements.length
                             ? layerFrame.elements
                             : null;
-                        if (isStage && layerFrame && layerFrame.startFrame === frameIndex &&
+                        if (isStageScope(scopeKey) && layerFrame && layerFrame.startFrame === frameIndex &&
                             /\S/.test(String(layerFrame.actionScript || ""))) {
                             diag(state, frameIndex, layerName, "frame-script");
                         }
@@ -514,7 +513,7 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
             }
         }
     } finally {
-        if (!isStage && scopeTimeline) {
+        if (!isStageScope(scopeKey) && scopeTimeline) {
             scopeTimeline.currentFrame = previousTimeline;
         }
     }

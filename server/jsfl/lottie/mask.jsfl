@@ -1,4 +1,4 @@
-// @requires lottie/contours, lottie/symbol
+// @requires lottie/contours, lottie/symbol, lottie/scope
 /**
  * Compares two contour point lists exactly, including every curve control.
  * @param left First point list.
@@ -466,13 +466,13 @@ function maskInstanceShape(state, instance) {
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param instance Symbol instance on the mask layer.
  * @param poseMatrix Sampled Motion pose to place the instance with, or null for `instance.matrix`.
- * @param isStage Whether the mask layer belongs to the stage timeline.
+ * @param scope Library item name, or an empty string for the stage.
  * @returns `{ adds, subtracts }` contour sets in parent coordinates, or null when unsupported.
  */
-function maskInstanceContours(state, instance, poseMatrix, isStage) {
+function maskInstanceContours(state, instance, poseMatrix, scope) {
     var shape = maskInstanceShape(state, instance);
     if (!shape) return null;
-    if (isStage && (shape.adds.length !== 1 || shape.subtracts.length)) return null;
+    if (isStageScope(scope) && (shape.adds.length !== 1 || shape.subtracts.length)) return null;
     var instanceMatrix = poseMatrix ? maskPoseMatrix(poseMatrix) : maskElementMatrix(instance);
     if (!instanceMatrix) return null;
     var matrix = composeInstanceMatrix(instanceMatrix, shape.matrix);
@@ -513,14 +513,13 @@ function maskInstanceRectangle(state, instance, poseMatrix) {
  * @param layerIndex Mask layer index.
  * @param from First exported frame.
  * @param to Last exported frame.
- * @param isStage Whether the scope is the stage (a Shape span is stage-only; both scopes accept a
- *     Classic instance span and a static mask instance, and only a symbol scope composes a raw
- *     shape's element matrix because the stage reads raw contours in stage coordinates).
- * @param scope Library item name, or an empty string for the stage.
+ * @param scope Library item name, or an empty string for the stage. A Shape span is stage-only; both
+ *     scopes accept a Classic instance span and a static mask instance, and only a symbol scope
+ *     composes a raw shape's element matrix because the stage reads raw contours in stage coordinates.
  * @returns Plan with one contour per exported frame, or null when the mask is unsupported.
  */
-function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
-    var layer = layers[layerIndex], parent = null;
+function maskContoursFor(state, layers, layerIndex, from, to, scope) {
+    var layer = layers[layerIndex], parent = null, stageScope = isStageScope(scope);
     try {
         parent = layer.parentLayer || null;
     } catch (parentError) {
@@ -532,7 +531,7 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
     // A converted span is read one keyframe at a time, so its frames may change contour per frame.
     // A Classic instance span is converted in both scopes; a Shape span, whose contour may carry
     // any straight vertex count, stays stage-only. A Motion span is sampled in both scopes.
-    var spans = isStage ? (state.maskShapeSpans[maskSpanKey(scope, layerIndex)] || null) : null;
+    var spans = stageScope ? (state.maskShapeSpans[maskSpanKey(scope, layerIndex)] || null) : null;
     var classicSpans = state.maskClassicSpans[maskSpanKey(scope, layerIndex)] || null;
     var contours = {}, first = null, previous = null, firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
@@ -563,20 +562,20 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
         // A Classic span inside a symbol is probed for a translation only (Animate's own
         // createMotionTween matrix is identity + tx/ty), so a rotation or scale tween there stays
         // outside the slice; the stage reads any converted pose per frame.
-        if (!isStage && span && maskEntry.instance && !isTranslationMatrix(maskEntry.element.matrix)) return null;
+        if (!stageScope && span && maskEntry.instance && !isTranslationMatrix(maskEntry.element.matrix)) return null;
         // A Motion mask is probed for a translation only in both scopes; a rotation or scale span
         // there (the terminal keyframe included) stays outside the slice.
         if (motionPose && !isTranslationMatrix(motionPose)) return null;
         var contourSet = null;
         if (maskEntry.instance) {
-            contourSet = maskInstanceContours(state, maskEntry.element, maskEntry.matrix, isStage);
+            contourSet = maskInstanceContours(state, maskEntry.element, maskEntry.matrix, scope);
         } else {
             // A raw mask keeps every solid fill as an add entry and every interior no-fill contour as
             // a subtract entry; a Shape span's converted frame may carry a different vertex count.
             contourSet = maskContoursOf(maskEntry.element, !!span);
         }
         if (!contourSet) return null;
-        if (!isStage && !maskEntry.instance) {
+        if (!stageScope && !maskEntry.instance) {
             // A symbol raw shape's element matrix places it in symbol-local space; extraction applies
             // the same translation to the masked content's S row, so the K contour must match it.
             // An instance mask composes its own matrix in maskInstanceContours, so it skips this.
@@ -634,14 +633,13 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
  * @param contours Mask contours of the shared mask plan (reused, not copied).
  * @param from First exported frame.
  * @param to Last exported frame.
- * @param isStage Whether the scope is the stage (a masked-layer MovieClip instance is accepted
- *     there; both scopes accept a Classic Graphic-content span).
- * @param scope Library item name, or an empty string for the stage.
+ * @param scope Library item name, or an empty string for the stage. A masked-layer MovieClip
+ *     instance is accepted only there; both scopes accept a Classic Graphic-content span.
  * @returns Pair plan with the shared contours and, for a moving Graphic instance, one rectangle per
  *     exported frame, or null when the masked layer is unsupported.
  */
-function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, contours, from, to, isStage, scope) {
-    var maskedLayer = layers[maskedLayerIndex];
+function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, contours, from, to, scope) {
+    var maskedLayer = layers[maskedLayerIndex], stageScope = isStageScope(scope);
     // Real Animate reports the mask layer as every masked layer's parent (stage probe run
     // 2026-11-29T01-59-45-709Z-99868). A masked layer parented elsewhere is not this mask's target.
     var maskedParent = null;
@@ -662,7 +660,7 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
         // A Classic or Motion Graphic-content span reads in both scopes; only the stage also accepts
         // a one-frame MovieClip as masked content.
         var maskedEntry = maskContentElement(maskedFrame, frameIndex, null, maskedSpans, true, maskedLayer.frames,
-            true, isStage, motionPose, maskedMotion);
+            true, stageScope, motionPose, maskedMotion);
         if (!maskedEntry) return null;
         // The content keeps one kind and, for an instance, one symbol over the range.
         if (contentInstance === undefined) contentInstance = maskedEntry.instance;
@@ -682,7 +680,7 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
             // keyframe and holds included; a symbol Classic span is likewise symbol-translation only.
             if (motionPose && !isTranslationMatrix(motionPose)) return null;
             var keyframeTweened = !!maskSpanAt(maskedSpans, Number(maskedFrame.startFrame));
-            if (!isStage && keyframeTweened && !isTranslationMatrix(maskedEntry.element.matrix)) return null;
+            if (!stageScope && keyframeTweened && !isTranslationMatrix(maskedEntry.element.matrix)) return null;
             var frameTweened = !!motionPose ||
                 (!!maskSpanAt(maskedSpans, frameIndex) && maskedFrame.tweenType === "motion");
             var contentMatrix = maskedEntry.matrix ? maskPoseValues(maskedEntry.matrix)
@@ -705,7 +703,7 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
             // A symbol-scope S row only applies a translation matrix; a non-translation element
             // matrix would be diagnosed and drop the slot, orphaning this K contour. The stage
             // reads raw contours in stage coordinates and ignores the matrix, so it keeps its pair.
-            if (!isStage && maskedEntry.element.matrix && !isTranslationMatrix(maskedEntry.element.matrix)) {
+            if (!stageScope && maskedEntry.element.matrix && !isTranslationMatrix(maskedEntry.element.matrix)) {
                 return null;
             }
             // The K row carries only the mask contour, while extraction shifts the masked content
@@ -738,23 +736,21 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
  * @param timeline Scope timeline.
  * @param from First exported frame.
  * @param to Last exported frame.
- * @param isStage Whether the scope is the stage.
  * @param scope Library item name, or an empty string for the stage.
  * @returns Plans indexed by mask layer index (one per supported mask layer) and by masked layer
  *     index (one pair plan per supported pair).
  */
-function readMaskPlans(state, timeline, from, to, isStage, scope) {
+function readMaskPlans(state, timeline, from, to, scope) {
     var plans = [], layers = timeline.layers || [];
     for (var layerIndex = 0; layerIndex < layers.length; layerIndex++) {
         if (layers[layerIndex].layerType !== "mask") continue;
-        var maskPlan = maskContoursFor(state, layers, layerIndex, from, to, isStage, scope);
+        var maskPlan = maskContoursFor(state, layers, layerIndex, from, to, scope);
         if (!maskPlan) continue;
         var maskedLayers = [];
         for (var maskedIndex = layerIndex + 1;
             maskedIndex < layers.length && layers[maskedIndex].layerType === "masked";
             maskedIndex++) {
-            var plan = maskContentPlanFor(state, layers, layerIndex, maskedIndex, maskPlan.contours, from, to,
-                isStage, scope);
+            var plan = maskContentPlanFor(state, layers, layerIndex, maskedIndex, maskPlan.contours, from, to, scope);
             if (!plan) continue;
             plans[maskedIndex] = plan;
             maskedLayers.push(maskedIndex);

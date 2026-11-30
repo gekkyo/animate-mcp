@@ -542,7 +542,7 @@
         collectHoistRuns(state, state.firstFrame, state.lastFrame);
         // Stage rows first; the A sections follow once the stage pass finished.
         state.scopeBounds[scopeMapKey("")] = { from: state.firstFrame, to: state.lastFrame };
-        extractScope(state, "", state.timeline, state.firstFrame, state.lastFrame, true, state.metaRowCount);
+        extractScope(state, "", state.timeline, state.firstFrame, state.lastFrame, state.metaRowCount);
         // A Motion frame the hoist walk could not read leaves the playhead origin uncertain for
         // the whole exported range. One range-level row: it names no clip, and keeps a confirmed
         // failure reason (for example motion-read-failed) when the copy pass could read one.
@@ -563,7 +563,7 @@
             state.output.push("A|" + wireName(symbolEntry.name) + "|" + wireName(symbolEntry.name) + "|" +
                 symbolEntry.frames + "|" + viewportOffset.x + "|" + viewportOffset.y);
             state.scopeBounds[scopeMapKey(symbolEntry.name)] = { from: 0, to: symbolEntry.frames - 1 };
-            extractScope(state, symbolEntry.name, symbolTimeline, 0, symbolEntry.frames - 1, false, headerIndex + 1);
+            extractScope(state, symbolEntry.name, symbolTimeline, 0, symbolEntry.frames - 1, headerIndex + 1);
         }
     }
     /**
