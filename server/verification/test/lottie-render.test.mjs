@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { PNG } from "pngjs";
 import { HEIGHT, WIDTH } from "../smoke/lib/lottie/render/fixtures.mjs";
 import {
+    assertHoistedMovieClipMaskJson,
+    assertHoistedMovieClipMaskReadback,
     assertInstanceMaskFramePng,
     assertInstanceMaskJson,
     assertInstanceMaskReadback,
@@ -25,6 +27,8 @@ import {
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
+    assertStageMotionMaskJson,
+    assertStageMotionMaskReadback,
     assertSymbolInstanceMaskJson,
     assertSymbolInstanceMaskReadback,
     assertSymbolInternalMaskJson,
@@ -32,6 +36,7 @@ import {
     assertSymbolTweenMaskJson,
     assertSymbolTweenMaskReadback,
     assertTweenMovementMatchesReadback,
+    buildHoistedMovieClipMaskFixtureCode,
     buildInstanceMaskFixtureCode,
     buildInstanceMultiContourMaskFixtureCode,
     buildMovieClipMaskFixtureCode,
@@ -39,6 +44,7 @@ import {
     buildMultiContourMaskFixtureCode,
     buildMultipleMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
+    buildStageMotionMaskFixtureCode,
     buildStaticMaskFixtureCode,
     buildSymbolInstanceMaskFixtureCode,
     buildSymbolInternalMaskFixtureCode,
@@ -1574,6 +1580,175 @@ test("multi-contour instance mask fixture emits syntactically valid JSFL", async
     }
 });
 
+test("stage Motion and hoisted MovieClip mask fixtures emit syntactically valid JSFL", async () => {
+    const stageMotion = buildStageMotionMaskFixtureCode("file:///tmp/lottie-mask-stage-motion-smoke.fla");
+    const hoisted = buildHoistedMovieClipMaskFixtureCode("file:///tmp/lottie-mask-hoist-mc-smoke.fla");
+    assert.match(stageMotion, /createMotionObject\(0, LAST \+ 1\)/);
+    assert.match(stageMotion, /authorMotion\(stage, maskIndex/);
+    assert.match(hoisted, /openItem\("movie clip", "clip_masked"\)/);
+    assert.match(hoisted, /g_hoist_host/);
+    for (const [name, code] of [
+        ["stage-motion", stageMotion],
+        ["hoist-mc", hoisted],
+    ]) {
+        const directory = await mkdtemp(join(tmpdir(), `mask-${name}-jsfl-`));
+        const scriptPath = join(directory, "fixture.js");
+        await writeFile(scriptPath, code);
+        try {
+            const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+            assert.equal(checked.status, 0, `${name} generated JSFL is not parseable: ${checked.stderr}`);
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
+    }
+});
+
+test("multi-contour instance readback distinguishes the inner symbol item type", () => {
+    const base = [
+        "outer\tsym_multi\tgraphic\t1\t2",
+        "outerLayer\t0\tmask_shape\tmask\t\t1",
+        "outerLayer\t1\tmasked_shape\tmasked\tmask_shape\t1",
+        "maskInstance\tg_mask_multi\tgraphic\t1,0,0,1,30,40",
+        "inner\t1\t1\tnormal\t1,0,0,1,0,0",
+        `contour\t0\tsolid\t${MASK_INSTANCE_MULTI_RING_RECT.left}\t${MASK_INSTANCE_MULTI_RING_RECT.top}\t${MASK_INSTANCE_MULTI_RING_RECT.right}\t${MASK_INSTANCE_MULTI_RING_RECT.bottom}\t4\t${MASK_INSTANCE_MULTI_RING_RECT.left},${MASK_INSTANCE_MULTI_RING_RECT.top};${MASK_INSTANCE_MULTI_RING_RECT.right},${MASK_INSTANCE_MULTI_RING_RECT.top};${MASK_INSTANCE_MULTI_RING_RECT.right},${MASK_INSTANCE_MULTI_RING_RECT.bottom};${MASK_INSTANCE_MULTI_RING_RECT.left},${MASK_INSTANCE_MULTI_RING_RECT.bottom}`,
+        `contour\t1\tnoFill\t${MASK_INSTANCE_MULTI_HOLE_RECT.left}\t${MASK_INSTANCE_MULTI_HOLE_RECT.top}\t${MASK_INSTANCE_MULTI_HOLE_RECT.right}\t${MASK_INSTANCE_MULTI_HOLE_RECT.bottom}\t4\t${MASK_INSTANCE_MULTI_HOLE_RECT.left},${MASK_INSTANCE_MULTI_HOLE_RECT.top};${MASK_INSTANCE_MULTI_HOLE_RECT.left},${MASK_INSTANCE_MULTI_HOLE_RECT.bottom};${MASK_INSTANCE_MULTI_HOLE_RECT.right},${MASK_INSTANCE_MULTI_HOLE_RECT.bottom};${MASK_INSTANCE_MULTI_HOLE_RECT.right},${MASK_INSTANCE_MULTI_HOLE_RECT.top}`,
+        `contour\t2\tsolid\t${MASK_INSTANCE_MULTI_RECT_A.left}\t${MASK_INSTANCE_MULTI_RECT_A.top}\t${MASK_INSTANCE_MULTI_RECT_A.right}\t${MASK_INSTANCE_MULTI_RECT_A.bottom}\t4\t${MASK_INSTANCE_MULTI_RECT_A.left},${MASK_INSTANCE_MULTI_RECT_A.top};${MASK_INSTANCE_MULTI_RECT_A.right},${MASK_INSTANCE_MULTI_RECT_A.top};${MASK_INSTANCE_MULTI_RECT_A.right},${MASK_INSTANCE_MULTI_RECT_A.bottom};${MASK_INSTANCE_MULTI_RECT_A.left},${MASK_INSTANCE_MULTI_RECT_A.bottom}`,
+        `contour\t3\tsolid\t${MASK_INSTANCE_MULTI_RECT_B.left}\t${MASK_INSTANCE_MULTI_RECT_B.top}\t${MASK_INSTANCE_MULTI_RECT_B.right}\t${MASK_INSTANCE_MULTI_RECT_B.bottom}\t4\t${MASK_INSTANCE_MULTI_RECT_B.left},${MASK_INSTANCE_MULTI_RECT_B.top};${MASK_INSTANCE_MULTI_RECT_B.right},${MASK_INSTANCE_MULTI_RECT_B.top};${MASK_INSTANCE_MULTI_RECT_B.right},${MASK_INSTANCE_MULTI_RECT_B.bottom};${MASK_INSTANCE_MULTI_RECT_B.left},${MASK_INSTANCE_MULTI_RECT_B.bottom}`,
+        `masked\t${MASK_INSTANCE_MULTI_MASKED_RECT.left},${MASK_INSTANCE_MULTI_MASKED_RECT.top},${MASK_INSTANCE_MULTI_MASKED_RECT.right},${MASK_INSTANCE_MULTI_MASKED_RECT.bottom},1,1,4`,
+        "document\t#FFFFFF\t550\t400\thtmlcanvas",
+    ].join("\n");
+    assert.throws(() => assertInstanceMultiContourMaskReadback(base, "movie clip"), /inner mask item type/);
+    const clip = base.replace("maskInstance\tg_mask_multi\tgraphic", "maskInstance\tg_mask_multi\tmovie clip");
+    assert.doesNotThrow(() => assertInstanceMultiContourMaskReadback(clip, "movie clip"));
+});
+
+test("symbol-tween readback accepts a MovieClip mask item and rejects a mismatched type", () => {
+    const graphic = symbolTweenMaskReadback();
+    assert.throws(() => assertSymbolTweenMaskReadback(graphic, "classic", "movie clip"), /mask item type/);
+    const start = `${MASK_SYMBOL_TWEEN_MASK_X.start},${MASK_SYMBOL_TWEEN_MASK_X.y}`;
+    const clip = graphic
+        .replace(
+            `maskInstance\tmask\t1,0,0,1,${start}\tg_mask_inner\tgraphic`,
+            `maskInstance\tmask\t1,0,0,1,${start}\tmc_mask_inner\tmovie clip`,
+        )
+        .replace("inner\tg_mask_inner", "inner\tmc_mask_inner");
+    assert.doesNotThrow(() => assertSymbolTweenMaskReadback(clip, "classic", "movie clip"));
+});
+
+test("stage Motion mask helpers accept the live sample and reject one-field mutations", () => {
+    const readback = [
+        "layer\tmask_shape\tmask\t\t1\t4",
+        "layer\tmasked_shape\tmasked\tmask_shape\t1\t4",
+        "symbol\tg_mask_inner\tgraphic\t1\t0,0,80,60,1,1,4",
+        "masked\t20,20,520,220,1,1,4\tshape",
+        "pose\t0\t40\t60\tmotion object\t0\t3",
+        "pose\t1\t93.3\t60\tmotion object\t0\t3",
+        "pose\t2\t146.65\t60\tmotion object\t0\t3",
+        "pose\t3\t200\t60\tmotion object\t3\t1",
+        "document\t#FFFFFF\t550\t400\thtmlcanvas\t4",
+    ].join("\n");
+    const poses = assertStageMotionMaskReadback(readback);
+    const keys = [40, 93.3, 146.65, 200].map((left, index) => ({
+        t: index,
+        h: 1,
+        s: [
+            {
+                v: [
+                    [left, 60],
+                    [left + 80, 60],
+                    [left + 80, 120],
+                    [left, 120],
+                ],
+            },
+        ],
+    }));
+    keys.push({ t: 4, h: 1, s: [keys[3].s[0]] });
+    const animation = { layers: [{ hasMask: true, masksProperties: [{ mode: "a", pt: { a: 1, k: keys } }] }] };
+    assert.doesNotThrow(() => assertStageMotionMaskJson(animation, poses));
+    assert.throws(
+        () => assertStageMotionMaskReadback(readback.replace("pose\t3\t200\t60", "pose\t3\t190\t60")),
+        /terminal pose x/,
+    );
+    const shifted = {
+        ...animation,
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [
+                    {
+                        mode: "a",
+                        pt: {
+                            a: 1,
+                            k: keys.map((key, index) =>
+                                index === 0 ? { ...key, s: [{ v: key.s[0].v.map(([x, y]) => [x + 5, y]) }] } : key,
+                            ),
+                        },
+                    },
+                ],
+            },
+        ],
+    };
+    assert.throws(() => assertStageMotionMaskJson(shifted, poses), /follows the sampled pose/);
+});
+
+test("hoisted MovieClip mask helpers accept the live sample and reject one-field mutations", () => {
+    const readback = [
+        "stagePose\t1,0,0,1,20,20",
+        "outer\tg_hoist_host\tgraphic\t1\t1",
+        "outerLayer\tレイヤー_1\tnormal\t",
+        "clip\t1,0,0,1,40,40\tclip_masked\tmovie clip",
+        "clipTimeline\t2\t2",
+        "clipLayer\tmask_shape\tmask\t",
+        "clipLayer\tmasked_shape\tmasked\tmask_shape",
+        "maskInstance\t1,0,0,1,10,10\tg_mask_plain\tgraphic\t0,0,80,60,1,1,4",
+        "masked\t0,0,60,40,1,1,4",
+        "document\t#FFFFFF\t550\t400\thtmlcanvas\t2",
+    ].join("\n");
+    assert.doesNotThrow(() => assertHoistedMovieClipMaskReadback(readback));
+    const animation = {
+        layers: [{ refId: "comp_clip_masked", ks: { p: { k: [60, 60, 0] } } }],
+        assets: [
+            {
+                id: "comp_clip_masked",
+                layers: [
+                    {
+                        hasMask: true,
+                        masksProperties: [
+                            {
+                                mode: "a",
+                                pt: {
+                                    a: 0,
+                                    k: {
+                                        v: [
+                                            [10, 70],
+                                            [90, 70],
+                                            [90, 10],
+                                            [10, 10],
+                                        ],
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+            { id: "comp_g_hoist_host", layers: [] },
+        ],
+    };
+    assert.doesNotThrow(() => assertHoistedMovieClipMaskJson(animation));
+    assert.throws(
+        () => assertHoistedMovieClipMaskReadback(readback.replace("1,0,0,1,10,10", "1,0,0,1,11,10")),
+        /mask instance x/,
+    );
+    const wrongHost = {
+        ...animation,
+        assets: animation.assets.map((asset) =>
+            asset.id === "comp_g_hoist_host" ? { id: asset.id, layers: [{ ty: 4 }] } : asset,
+        ),
+    };
+    assert.throws(() => assertHoistedMovieClipMaskJson(wrongHost), /host comp is empty/);
+});
+
 test("symbol-tween mask fixture emits syntactically valid JSFL", async () => {
     const code = buildSymbolTweenMaskFixtureCode("file:///tmp/lottie-mask-symbol-tween-smoke.fla");
     assert.match(code, /String\.fromCharCode\(10\)/);
@@ -1633,8 +1808,8 @@ function symbolTweenMaskReadback() {
         `pose\tmask\t${last}\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tnone\t${last}`,
         "pose\tcontent\t0\t1,0,0,1,0,0\t0\t0\tmotion\t0",
         `pose\tcontent\t${last}\t1,0,0,1,40,0\t40\t0\tnone\t${last}`,
-        `maskInstance\tmask\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.start},${MASK_SYMBOL_TWEEN_MASK_X.y}\tg_mask_inner`,
-        "maskInstance\tcontent\t1,0,0,1,20,20\tg_mask_inner",
+        `maskInstance\tmask\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.start},${MASK_SYMBOL_TWEEN_MASK_X.y}\tg_mask_inner\tgraphic`,
+        "maskInstance\tcontent\t1,0,0,1,20,20\tg_mask_inner\tgraphic",
         `masked\tmask\tshape\t1,0,0,1,0,0\t${MASK_SYMBOL_TWEEN_MASKED_RECT.left},${MASK_SYMBOL_TWEEN_MASKED_RECT.top},${MASK_SYMBOL_TWEEN_MASKED_RECT.right},${MASK_SYMBOL_TWEEN_MASKED_RECT.bottom},1,1,4`,
         "masked\tcontent\tinstance\t1,0,0,1,0,0\t",
         `inner\tg_mask_inner\t1\t1,0,0,1,0,0\t${MASK_SYMBOL_TWEEN_SHAPE.left},${MASK_SYMBOL_TWEEN_SHAPE.top},${MASK_SYMBOL_TWEEN_SHAPE.right},${MASK_SYMBOL_TWEEN_SHAPE.bottom},1,1,4`,
