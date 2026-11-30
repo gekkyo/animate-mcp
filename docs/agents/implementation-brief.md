@@ -10,7 +10,10 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 - A tween feature also gets a mixed case: a Classic/Shape span plus a separate non-tween keyframe in the same layer and range.
 - Lifting an omission (e.g. mask/masked layers no longer skipped): grep every place that special-cases that kind (`symbolBounds`/viewport, pivot, bounds) and add a fixture made of ONLY that kind; an extra normal layer or `boundsRect` hides the clipping bug.
 - A new JSFL branch ships its fixture knob and a dedicated test in the same lane.
-- Every new gate (a condition that omits, bakes or accepts) gets one test that fails when the gate is removed; the lane reports that mutation check. An untested rotation/scale gate was found only in review.
+- Every new gate (a condition that omits, bakes or accepts) gets one test that fails when the gate is removed; the lane reports that mutation check. An untested rotation/scale gate was found only in review. A gate whose removal no test can observe is dead code: do not add it.
+- VM fixture frame records copy the shape of a probe's readback TSV (a span's terminal record is `startFrame = end`, `duration = frameCount - end`, not `duration 1`); a fixture shape that differs says why in a comment. A `duration 1` terminal hid a sampler bug until review.
+- A new export path states its side effects on the export flow (copy, dirty-state, saved/never-saved document) and tests each branch; a mask path that forces the copy was found only in review.
+- Run long commands with `background: true` and wait for the completion notice; never `sleep` or poll.
 - Before authoring a probe or fixture that calls `createMotionObject`, read the modal notes in `docs/animate-quirks.md` (never on a raw-shape layer; one instance per tween frame).
 
 ## Wire formats
