@@ -35,12 +35,19 @@ test("patches fields while preserving comments and creates a backup; dry run wri
         assert.match(String(preview.diff), /updated&amp;app/);
         assert.match(String(preview.diff), /@@ offset \d+ @@/);
         assert.doesNotMatch(String(preview.diff), /To localize the description/);
-        await runSetAirDescriptor({ dryRun: false, descriptorPath: path, id: "updated&app", renderMode: "gpu" }, deps);
+        const created = await runSetAirDescriptor(
+            { dryRun: false, descriptorPath: path, id: "updated&app", renderMode: "gpu" },
+            deps,
+        );
+        assert.equal("backupCreated" in created ? created.backupCreated : undefined, true);
         const updated = await readFile(path, "utf8");
         assert.equal(await readFile(`${path}.bak`, "utf8"), original);
         assert.match(updated, /<!--/);
         assert.match(updated, /<id>updated&amp;app<\/id>/);
         assert.match(updated, /<renderMode>gpu<\/renderMode>/);
+        const kept = await runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: "Again" }, deps);
+        assert.equal("backupCreated" in kept ? kept.backupCreated : undefined, false);
+        assert.equal(await readFile(`${path}.bak`, "utf8"), original, "the kept backup is still the original");
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
@@ -302,12 +309,30 @@ test("handles prefixed namespaces and self-closing platform and window elements"
     }
 });
 
+test("refuses a backup path that is not a regular file and leaves the descriptor unchanged", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "air-descriptor-"));
+    try {
+        const path = join(dir, "blocked-app.xml");
+        const original = await readFile("server/test/fixtures/air/desktop-app.xml", "utf8");
+        await writeFile(path, original);
+        await mkdir(`${path}.bak`);
+        await assert.rejects(
+            runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: "Blocked" }, deps),
+            /not a regular file/,
+        );
+        assert.equal(await readFile(path, "utf8"), original);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test("serializes concurrent edits and accepts AIR 51.3 icon sizes", async () => {
     const dir = await mkdtemp(join(tmpdir(), "air-descriptor-"));
     try {
         const path = join(dir, "concurrent-app.xml");
-        await writeFile(path, await readFile("server/test/fixtures/air/desktop-app.xml"));
-        await Promise.all([
+        const original = await readFile("server/test/fixtures/air/desktop-app.xml", "utf8");
+        await writeFile(path, original);
+        const results = await Promise.all([
             runSetAirDescriptor({ dryRun: false, descriptorPath: path, versionLabel: "Concurrent" }, deps),
             runSetAirDescriptor(
                 {
@@ -318,11 +343,17 @@ test("serializes concurrent edits and accepts AIR 51.3 icon sizes", async () => 
                 deps,
             ),
         ]);
+        // The serialized edits leave exactly one of them creating the backup.
+        assert.equal(
+            results.filter((result) => "backupCreated" in result && result.backupCreated).length,
+            1,
+            JSON.stringify(results),
+        );
         const updated = await readFile(path, "utf8");
         assert.match(updated, /<versionLabel>Concurrent<\/versionLabel>/);
         assert.match(updated, /<image320x320>icon\/medium\.png<\/image320x320>/);
         assert.match(updated, /<image1024x1024>icon\/large\.png<\/image1024x1024>/);
-        assert.notEqual(await readFile(`${path}.bak`, "utf8"), updated);
+        assert.equal(await readFile(`${path}.bak`, "utf8"), original, "the first .bak keeps the original descriptor");
         await assert.rejects(
             runSetAirDescriptor(
                 { dryRun: false, descriptorPath: path, icon: { image64x64: "icon/unsupported.png" } },

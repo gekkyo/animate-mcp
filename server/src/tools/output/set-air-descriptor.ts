@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { copyFile, lstat, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -448,7 +449,20 @@ async function setAirDescriptorAtPath(args: SetAirDescriptorInput, path: string,
         };
     }
     const backup = `${path}.bak`;
-    await copyFile(path, backup);
+    let backupCreated = true;
+    try {
+        await copyFile(path, backup, constants.COPYFILE_EXCL);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+            throw error;
+        }
+        // Keep the first backup: a later edit must not overwrite the original. A path that is not a
+        // regular file (a directory or a symlink) cannot hold that copy, so refuse instead of passing it off.
+        if (!(await lstat(backup)).isFile()) {
+            throw new Error(`Refusing to use ${basename(backup)} as a backup: it is not a regular file.`);
+        }
+        backupCreated = false;
+    }
     const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
         await writeFile(temporary, next, "utf8");
@@ -460,6 +474,7 @@ async function setAirDescriptorAtPath(args: SetAirDescriptorInput, path: string,
     return {
         path,
         backup,
+        backupCreated,
         dryRun: false,
         ...(playerTarget ? { playerTarget } : {}),
         ...(notes.length ? { notes } : {}),
@@ -469,7 +484,7 @@ async function setAirDescriptorAtPath(args: SetAirDescriptorInput, path: string,
 export const setAirDescriptorTool: ToolDefinition<typeof INPUT> = {
     name: "set_air_descriptor",
     description:
-        "Patch whitelisted fields in an existing AIR *-app.xml descriptor. Writes a .bak first; use dryRun to inspect changes. The AIR settings dialog's OK may rewrite the descriptor.",
+        "Patch whitelisted fields in an existing AIR *-app.xml descriptor. Writes <descriptor>.bak once and keeps the first backup; backupCreated is false when an existing backup was kept. Use dryRun to inspect changes. The AIR settings dialog's OK may rewrite the descriptor.",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     guidance: {
         basic: "- Use set_air_descriptor to edit AIR app settings; dryRun first. The AIR settings dialog's OK may rewrite the descriptor.",
