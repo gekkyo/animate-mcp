@@ -103,6 +103,7 @@ One section per overview category. **Open** is what remains; **Evidence** keeps 
 - [ ] Verify Shape tweens with interior export ranges, empty endpoints, multiple elements or layers, symbol timelines, locked layers, mixed topology, non-default easing or blend, and interpolated fill and stroke colors or alpha. Manually authored shape hints are currently out of scope.
 - [ ] Verify Classic compact output with curved contours and other Lottie players, nested rotating group transforms, and a real numeric-ease span exceeding the fitting tolerance (the fallback has VM coverage).
 - [ ] Verify frame-script readback on non-keyframes, Canvas script syntax and out-of-range numeric `goto` behavior, and MovieClip-to-Graphic behavior changes combined with holds and tweens.
+- [ ] Live-probe a 4-frame Graphic with `firstFrame` 6 and `loop` (clamp to inner frame 3 vs. modulo wrap) to confirm the exporter's VM-only clamp matches Animate.
 
 ### Size
 

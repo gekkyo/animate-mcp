@@ -64,8 +64,7 @@ function registerInstance(state, instance, scopeKey, layerIndex, elementIndex, s
     var matrix = instance.matrix;
     // The exported animation starts at the range start, so the row carries the playback position
     // reached by then; the converter remaps elapsed parent frames from there.
-    var length = item.timeline.frameCount || 1;
-    var first, firstFrame, playheads = null;
+    var firstFrame, playheads = null;
     if (playback.playback === "movieclip") {
         // Runtime playback: simple looping until a stop() holds, as the frame-script plan says.
         // One incremental simulation supplies every displayed position in the run.
@@ -74,9 +73,10 @@ function registerInstance(state, instance, scopeKey, layerIndex, elementIndex, s
         if (scriptRun.kind) diag(state, fromFor(state, scopeKey) + visibleStart, layerName, scriptRun.kind);
         firstFrame = playheads[0];
     } else {
-        first = Math.min(playback.firstFrame, length - 1);
-        firstFrame = playback.playback === "single" ? first :
-            playback.playback === "once" ? Math.min(first + elapsed, length - 1) : (first + elapsed) % length;
+        // Graphic playheads have one source: symbolFrame, shared with the flattened shape path.
+        var resolvedFrame = symbolFrame(state, instance, elapsed, item, item.timeline, movieScriptPlans);
+        if (!resolvedFrame) return null;
+        firstFrame = resolvedFrame.frame;
     }
     // Field order is defined by server/src/tools/lottie/protocol.ts.
     output.push("I|" + slot + "|" + wireName(item.name) + "|" + wireName(name) + "|" + playback.playback + "|" +
@@ -159,12 +159,21 @@ function motionInstanceRow(state, element, layer, frameIndex, spanStart, scopeKe
         motionTransformEmitted = state.motionTransformEmitted;
     var data = motionTransformData[bakeKey(scopeKey, layerIndex, spanStart)];
     if (!data) return null;
-    for (var probe = spanStart; probe <= data.end; probe++) {
-        var probeFrame = layer.frames[probe];
-        var probeElements = probeFrame && probeFrame.elements;
-        if (!probeElements || probeElements.length !== 1 || !symbolElement(probeElements[0]) ||
-            !sameMotionInstance(element, probeElements[0])) return null;
+    // The span frames stay identical between retries, so decide eligibility once per span instead
+    // of rescanning it for every frame (the retry loops call this once per exported frame).
+    if (data.instanceEligible === undefined) {
+        data.instanceEligible = true;
+        for (var probe = spanStart; probe <= data.end; probe++) {
+            var probeFrame = layer.frames[probe];
+            var probeElements = probeFrame && probeFrame.elements;
+            if (!probeElements || probeElements.length !== 1 || !symbolElement(probeElements[0]) ||
+                !sameMotionInstance(element, probeElements[0])) {
+                data.instanceEligible = false;
+                break;
+            }
+        }
     }
+    if (!data.instanceEligible) return null;
     var matrix = motionMatrices[bakeKey(scopeKey, layerIndex, spanStart)];
     if (!matrix) return null;
     var motionElement = instanceWithMatrix(element, matrix, data.alpha);

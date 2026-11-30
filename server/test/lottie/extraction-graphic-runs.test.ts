@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pivotFrames, playheads, rotation, runGroupExport } from "./group-helpers.js";
+import { pivotFrames, playheads, rotation, runGroupExport, verticesAt } from "./group-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, firstXs, stageLayerNames } from "./payload.js";
 
@@ -562,4 +562,28 @@ test("Instance run: every run of one layer keeps its slot so a later layer stays
         ["0|Inner|loop|0|0|1", "0|Inner|loop|0|1|3", "0|Inner|loop|0|3|4", "1|Other|loop|0|0|4"],
     );
     assert.deepEqual(stageLayerNames(run.result), ["Inner", "Inner", "Inner", "Other"], String(run.result));
+});
+
+test("production export_lottie JSFL clamps a Graphic firstFrame past the symbol in both paths", async () => {
+    const contents = Array.from({ length: 4 }, () => ["shape" as const]);
+    for (const firstFrame of [6, 3]) {
+        const row = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            symbols: [{ name: "G", firstFrame, loop: "loop", contents }],
+        });
+        assert.equal(row.error, undefined, String(row.error));
+        // Row-side non-regression guard: this path already clamped before the shared resolver; the
+        // assertion keeps the instance row agreeing with the flattened path after that refactor.
+        assert.deepEqual(playheads(row.result, 4), [3, 0, 1, 2], String(row.result));
+        const flat = await runExportLottieJsfl({
+            parentFrameCount: 4,
+            // A sheared matrix keeps the Graphic on the flattened shape path.
+            symbols: [
+                { name: "G", firstFrame, loop: "loop", contents, matrix: { a: 1, b: 0.1, c: 0, d: 1, tx: 0, ty: 0 } },
+            ],
+        });
+        assert.equal(flat.error, undefined, String(flat.error));
+        const firstXs = [0, 1, 2, 3].map((frame) => verticesAt(flat.result, frame)?.[0][0]);
+        assert.deepEqual(firstXs, [40, 10, 20, 30], `${firstFrame}: ${String(flat.result)}`);
+    }
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { shapeItems } from "./convert-helpers.js";
+import { rotation } from "./group-helpers.js";
 import { runExportLottieJsfl } from "./harness.js";
 import { callExportLottie, firstXs, stageLayerNames } from "./payload.js";
 
@@ -610,4 +611,33 @@ test("production export_lottie JSFL keeps a multiple-contours diagnostic before 
         rows.some((row) => row.split("|")[3] === "multiple-contours"),
         "the multiple-contours diagnostic is preserved",
     );
+});
+
+test("production export_lottie JSFL resolves a hoisted Library item once per pass", async () => {
+    const reads: number[] = [];
+    for (const frameCount of [4, 12]) {
+        const libraryItemReads = { count: 0 };
+        const matrices = Array.from({ length: frameCount }, (_, index) => rotation(0, 10 + index * 100, 0));
+        const run = await runExportLottieJsfl({
+            parentFrameCount: frameCount,
+            symbols: [
+                { name: "Host", contents: Array.from({ length: frameCount }, () => ["nested:Clip"]) },
+                { name: "Clip", itemType: "movie clip", onStage: false, contents: [["shape"], ["shape"]] },
+            ],
+            tweenSpan: { start: 0, end: frameCount - 1, motionObject: true, matrices },
+            libraryItemReads,
+        });
+        assert.equal(run.error, undefined, String(run.error));
+        const rows = String(run.result).split("\n");
+        assert.equal(
+            rows.filter((row) => row.startsWith("I|") && row.split("|")[2] === "Clip").length,
+            frameCount,
+            rows.join(";"),
+        );
+        reads.push(libraryItemReads.count);
+    }
+    const [short, long] = reads;
+    assert.ok(short > 0, "the counter observes Library reads");
+    // Each hoisted frame used to scan the Library for the same item; the per-pass cache is constant.
+    assert.equal(long, short, "a longer hoist run must not rescan the Library per frame");
 });

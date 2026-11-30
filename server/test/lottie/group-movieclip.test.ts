@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createContext, runInContext } from "node:vm";
+import { bundle } from "../../src/runtime/jsfl-bundle.js";
 import { convert } from "../../src/tools/lottie/convert.js";
 import {
     bakedDiagnostics,
@@ -661,4 +663,31 @@ test("Lottie VM bakes a MovieClip tween target inside a symbol timeline", async 
         rows.join(";"),
     );
     assert.match(String(run.result), /^D\|0\|Inner\|nested-movieclip\|/m);
+});
+
+test("a script-free MovieClip playhead does not walk one tick per elapsed frame", () => {
+    let scriptReads = 0;
+    const scripts = new Proxy(
+        {},
+        {
+            get(target, key) {
+                if (typeof key === "string" && /^\d+$/.test(key)) {
+                    scriptReads++;
+                }
+                return Reflect.get(target, key);
+            },
+        },
+    );
+    const context = createContext({});
+    runInContext(bundle("lottie/movie-script"), context);
+    Object.assign(context, {
+        __timeline: { frameCount: 5, layers: [] },
+        __plans: { $Clip: { scripts } },
+    });
+    const playback = runInContext("movieScriptFrames(__timeline, 3, 4, '$Clip', __plans, false)", context) as {
+        frames: number[];
+    };
+    assert.deepEqual(Array.from(playback.frames), [3, 4, 0, 1]);
+    // The tick walk read scripts[frame] once per elapsed frame (7 reads here); the shortcut reads none.
+    assert.equal(scriptReads, 0, "a script-free playback must not walk the tick loop");
 });

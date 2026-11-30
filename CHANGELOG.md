@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added `export_lottie`: exports a timeline or frame range as Lottie JSON with a custom output directory, safe conflict handling and diagnostics for skipped elements. Works on a disposable copy of the saved FLA; the original is not changed. Beta. See [Lottie diagnostics](docs/lottie-diagnostics.md) for what is skipped and why.
+- Added `export_lottie`: exports a timeline or frame range as minified Lottie JSON with a custom output directory, safe conflict handling and diagnostics for skipped elements. Works on a disposable copy of the saved FLA; the original is not changed. Beta. See [Lottie diagnostics](docs/lottie-diagnostics.md) for what is skipped and why.
 - Tweens: Classic and Shape spans (baked or as Bézier keys), Motion spans (position, rotation, scale), and rotating Classic spans (as a group transform). Other animated Motion channels are omitted.
 - Alpha: instance alpha exports as layer opacity, including Motion and Classic alpha tweens.
 - Gradients: static linear and radial gradient fills, and straight-rectangle `Reflect`/`Repeat` linear fills, export as Lottie gradient fills.
@@ -20,6 +20,7 @@
 - Flattened shape layers are wrapped in one group, so static instance alpha is no longer drawn opaque by lottie-web 5.13.0.
 - Gradient strokes report `non-solid-stroke` and are omitted instead of exporting the fallback solid colour.
 - A saved document is no longer left marked modified by an export.
+- A Graphic instance whose `firstFrame` lies past its symbol's last frame is clamped to that frame, so the instance row and the flattened path show the same inner frame.
 - Failed exports keep the original error and also report restore or cleanup failures and the leftover copy path. Copy creation and removal are checked before overwriting or deleting anything.
 
 ### Changed
@@ -31,6 +32,7 @@
 - The Run queue no longer stalls on a hung Animate process check (`pgrep`/`tasklist`): the check is bounded by the Run deadline and killed, and the next Run proceeds. A custom `ANIMATE_MCP_LAUNCH_COMMAND` child is also killed when its launch times out.
 - Stale-file cleanup in `ANIMATE_MCP_RUNS_DIR` removes only files the Runner itself created (`<uuid>.jsfl`, `.result.json`, `.started`); other files in that directory survive, and a pre-existing directory keeps its mode instead of being changed to 0700.
 - `install_greensock` refuses a download above 50 MB and kills an extraction that runs longer than 60 seconds.
+- `set_air_descriptor` keeps the first `.bak` when the descriptor is edited again, so the backup still holds the original file.
 - `export_scripts` stages the new export and swaps it in only on success, so a failed export keeps the previous workspace. Export and Apply also refuse symlinked workspace paths that escape the export directory, and manifest writes use a unique temporary file so concurrent Export and Apply do not race on it.
 
 ## 0.4.0

@@ -304,11 +304,13 @@ function symbolFrame(state, instance, elapsedFrame, item, symbolTimeline, script
     var length = symbolTimeline.frameCount || 1;
     if (!isFinite(first) || first < 0 ||
         (loop !== "loop" && loop !== "play once" && loop !== "single frame")) return null;
+    // Cap firstFrame at the last symbol frame in every mode (the row and converter paths do too).
+    first = Math.min(first, length - 1);
     var frame = loop === "loop"
         ? (first + elapsedFrame) % length
         : loop === "play once"
             ? Math.min(first + elapsedFrame, length - 1)
-            : Math.min(first, length - 1);
+            : first;
     if (symbolType === SYMBOL_MOVIE_CLIP) {
         var playback = moviePlayhead(state, item, elapsedFrame, scriptPlans);
         if (playback.kind) return { frame: frame, kind: playback.kind };
@@ -929,13 +931,21 @@ function refreshItem(state, item) {
  * @returns The current document's item, or null when it is unavailable.
  */
 function libraryItemByName(state, name) {
+    var cache = state.libraryItems, key = "$" + name;
+    if (cache[key] !== undefined) return cache[key];
     var doc = state.doc;
     var items = doc.library && doc.library.items ? doc.library.items : null;
     if (!items) return null;
+    var found = null;
     for (var itemIndex = 0; itemIndex < items.length; itemIndex++) {
-        if (items[itemIndex] && items[itemIndex].name === name) return items[itemIndex];
+        if (items[itemIndex] && items[itemIndex].name === name) {
+            found = items[itemIndex];
+            break;
+        }
     }
-    return null;
+    // Cache misses too: a hoisted run asks for the same unavailable name on every frame.
+    cache[key] = found;
+    return found;
 }
 
 /**

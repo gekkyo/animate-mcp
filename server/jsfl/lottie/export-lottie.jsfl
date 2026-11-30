@@ -35,6 +35,8 @@
         // exported range, with a confirmed failure reason when the copy pass could read one.
         hoistMotionOmitted: false, hoistMotionFailure: "",
         nestedDisabled: {}, symbolBoundsCache: {}, instancePlacements: {}, compactContent: {},
+        // Per-pass name -> Library item map; reset before every extraction pass.
+        libraryItems: {},
         usedSymbols: {}, usedOrder: [],
         // Rows and origin walks already written in the current scope attempt.
         emittedInstances: {}, instanceOrigins: {}, instanceProbes: {}, instanceRuns: {},
@@ -582,6 +584,7 @@
         state.instanceOrigins = {};
         state.instanceProbes = {};
         state.instanceRuns = {};
+        state.libraryItems = {};
         state.scopeOpacityRows = {};
         state.scopeCurves = {};
         state.scopeCurveSlots = {};

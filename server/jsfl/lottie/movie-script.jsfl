@@ -115,6 +115,16 @@ function movieScriptFrames(symbolTimeline, elapsedFrame, count, itemKey, movieSc
     }
     if (plan.kind) return plan;
     scripts = plan.scripts;
+    // A sparse per-frame statement list: any entry makes scripts.length non-zero.
+    if (!scripts.length) {
+        // A script-free clip is the plain runtime loop: (elapsed + offset) % length. Return without
+        // walking one tick per elapsed frame; the loop below computes the same values.
+        var simpleFrames = [];
+        for (var simpleOffset = 0; simpleOffset < count; simpleOffset++) {
+            simpleFrames.push((elapsedFrame + simpleOffset) % length);
+        }
+        return { frames: simpleFrames };
+    }
     var current = 0;
     var playing = true;
     var playheads = [];

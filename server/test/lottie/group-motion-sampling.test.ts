@@ -458,3 +458,39 @@ test("export_lottie decodes an easing row through the tool and writes two path k
         await rm(called.directory, { recursive: true, force: true });
     }
 });
+
+test("Lottie export reads a Motion span once per span, not once per exported frame", async () => {
+    const lengths = [4, 12];
+    const reads: number[] = [];
+    for (const length of lengths) {
+        const counter = { count: 0 };
+        const run = await runGroupExport({
+            symbols: [{ name: "Move" }],
+            parentFrameCount: length,
+            tweenSpan: {
+                start: 0,
+                end: length - 1,
+                motionObject: true,
+                startColorMode: "none" as const,
+                motionXML: motionTransformXml(
+                    { x: [0, 200], y: [0, 50], rotation: [0, 60], scale: [100, 150] },
+                    [0, 0, 1, 1],
+                    length - 1,
+                ),
+                matrices: Array.from({ length }, (_, index) => transformPose(index / (length - 1))),
+            },
+            stageElementReads: counter,
+        });
+        assert.equal(run.error, undefined, String(run.error));
+        const rows = String(run.result).split("\n");
+        assert.equal(rows.filter((row) => row.startsWith("I|0|Move|")).length, 1, rows.join(";"));
+        reads.push(counter.count);
+    }
+    const [short, long] = reads;
+    assert.ok(short > 0, "the counter observes the copy's stage reads");
+    // A rescan per frame makes reads grow with the span length; the fixed per-frame work must not.
+    assert.ok(
+        long / lengths[1] <= (short / lengths[0]) * 1.1,
+        `per-frame stage reads grew with the span: ${short} at ${lengths[0]} frames vs ${long} at ${lengths[1]}`,
+    );
+});

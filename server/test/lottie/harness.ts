@@ -81,6 +81,8 @@ type TweenSpanFixture = {
  * @param options.sameLayerSymbolShape Whether to combine a raw shape and symbol on one layer.
  * @param options.stageElementReads Counter incremented on every stage frame `elements` read.
  * @param options.stageElementReads.count Number of reads so far.
+ * @param options.libraryItemReads Counter incremented on every Library item list read.
+ * @param options.libraryItemReads.count Number of reads so far.
  * @param options.shapePoints Optional contour vertices for geometric fixtures.
  * @param options.stageShapeMatrix DOMShape matrix on the stage raw shape; the exporter must keep stage coordinates unchanged (not live-probed).
  * @param options.stageShapeMatrix.a Matrix a.
@@ -311,6 +313,8 @@ export async function runExportLottieJsfl(options: {
     sameLayerSymbolShape?: boolean;
     /** Counts reads of every stage frame's `elements`, to bound per-frame JSFL work. */
     stageElementReads?: { count: number };
+    /** Counts reads of the Library item list, to bound per-frame name scans. */
+    libraryItemReads?: { count: number };
     /** A stage mask pair: per-frame mask polygons, with the masked layer holding the fixture rectangle or a symbol. */
     stageMask?: {
         points: [number, number][][];
@@ -1771,7 +1775,12 @@ export async function runExportLottieJsfl(options: {
             editItemContextActive = false;
         },
         library: {
-            items: [...symbolTimelines.values()],
+            get items() {
+                if (options.libraryItemReads) {
+                    options.libraryItemReads.count++;
+                }
+                return [...symbolTimelines.values()];
+            },
             editItem: (name: string) => {
                 editedItems.push(name);
                 // Like real Animate: entering a Library timeline marks the active document modified.
@@ -1906,6 +1915,20 @@ export async function runExportLottieJsfl(options: {
                 }),
             })),
         }));
+        if (options.stageElementReads) {
+            const counter = options.stageElementReads;
+            for (const layer of copyLayers) {
+                for (const frame of layer.frames) {
+                    const held = frame.elements;
+                    Object.defineProperty(frame, "elements", {
+                        get() {
+                            counter.count++;
+                            return held;
+                        },
+                    });
+                }
+            }
+        }
         // Real-Animate probe verification-runs/mask-parent-identity-probe-20261129T072250Z/ measured
         // the copy's masked_layer.parentLayer === the copy's mask_layer (parentInCopy 0,
         // parentInOriginal -1); model the copy as rebinding to the copied layer.
@@ -2146,7 +2169,12 @@ export async function runExportLottieJsfl(options: {
                 copyEditingSymbolName = null;
             },
             library: {
-                items: [...copySymbolTimelines.values()],
+                get items() {
+                    if (options.libraryItemReads) {
+                        options.libraryItemReads.count++;
+                    }
+                    return [...copySymbolTimelines.values()];
+                },
                 editItem: (name: string) => {
                     editedItems.push(name);
                     copyDirty = true;
