@@ -30,6 +30,37 @@ const holePoints: [number, number][] = [
     [190, 180],
     [110, 180],
 ];
+// A mask instance's definition can hold several solid contours and an interior no-fill hole.
+const ringShapePoints: [number, number][] = [
+    [100, 100],
+    [220, 100],
+    [220, 210],
+    [100, 210],
+];
+const ringHoleShape: [number, number][] = [
+    [130, 130],
+    [130, 180],
+    [190, 180],
+    [190, 130],
+];
+const disjointAShape: [number, number][] = [
+    [270, 70],
+    [420, 70],
+    [420, 150],
+    [270, 150],
+];
+const disjointBShape: [number, number][] = [
+    [270, 190],
+    [420, 190],
+    [420, 270],
+    [270, 270],
+];
+const islandInnerShape: [number, number][] = [
+    [120, 120],
+    [200, 120],
+    [200, 180],
+    [120, 180],
+];
 
 /**
  * Splits one extraction payload into rows by tag.
@@ -41,7 +72,7 @@ function rowsByTag(payload: unknown) {
     return (tag: string) => rows.filter((row) => row.startsWith(`${tag}|`));
 }
 
-type MaskedLayer = { masksProperties?: { pt: { k: unknown } }[] };
+type MaskedLayer = { masksProperties?: { mode?: string; pt: { k: unknown } }[] };
 
 /**
  * Reads the static mask path points of one layer.
@@ -564,12 +595,149 @@ test("production export_lottie JSFL omits a symbol-instance mask whose definitio
     assert.doesNotThrow(() => convert(String(result)));
 });
 
-test("production export_lottie JSFL omits a symbol-instance mask with several filled contours", async () => {
+test("production export_lottie JSFL exports a symbol-instance mask with several filled contours", async () => {
+    const instanceMatrix = { a: 1, b: 0, c: 0, d: 1, tx: 30, ty: 20 };
+    const innerMatrix = { a: 1, b: 0, c: 0, d: 1, tx: 15, ty: -10 };
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
         symbols: [
-            { name: "SymMultiMask", innerMask: { points: [maskPoints], maskInstance: "MultiMask" } },
-            { name: "MultiMask", onStage: false, innerDuplicateSolid: true },
+            {
+                name: "SymMultiMask",
+                innerMask: { points: [maskPoints], maskInstance: "MultiMask", maskInstanceMatrix: instanceMatrix },
+            },
+            {
+                name: "MultiMask",
+                onStage: false,
+                shapeMatrix: innerMatrix,
+                innerContours: [
+                    { points: disjointAShape, fill: "solid" },
+                    { points: disjointBShape, fill: "solid" },
+                ],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(
+        rowsByTag(result)("K").map((row) => row.split("|").slice(0, 5).join("|")),
+        ["K|0|0|0|a", "K|0|0|1|a"],
+    );
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const layer = symbolMaskLayer(result);
+    assert.equal(layer.masksProperties?.length, 2);
+    assert.deepEqual(
+        layer.masksProperties?.map((mask) => mask.mode),
+        ["a", "a"],
+    );
+    assertPointsClose(
+        maskPointsOf(layer, 0),
+        applyAffine(applyAffine(disjointAShape, innerMatrix), instanceMatrix),
+        "symbol-instance multi-contour mask entry 0",
+    );
+    assertPointsClose(
+        maskPointsOf(layer, 1),
+        applyAffine(applyAffine(disjointBShape, innerMatrix), instanceMatrix),
+        "symbol-instance multi-contour mask entry 1",
+    );
+});
+
+test("production export_lottie JSFL exports a symbol-instance mask with an interior hole", async () => {
+    const instanceMatrix = { a: 1, b: 0, c: 0, d: 1, tx: 30, ty: 20 };
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "SymHoleMask",
+                innerMask: { points: [maskPoints], maskInstance: "HoleMask", maskInstanceMatrix: instanceMatrix },
+            },
+            {
+                name: "HoleMask",
+                onStage: false,
+                itemType: "movie clip",
+                innerContours: [
+                    { points: ringShapePoints, fill: "solid" },
+                    { points: ringHoleShape, fill: "noFill" },
+                ],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(
+        rowsByTag(result)("K").map((row) => row.split("|").slice(0, 5).join("|")),
+        ["K|0|0|0|a", "K|0|0|1|s"],
+    );
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const layer = symbolMaskLayer(result);
+    assert.equal(layer.masksProperties?.length, 2);
+    assert.deepEqual(
+        layer.masksProperties?.map((mask) => mask.mode),
+        ["a", "s"],
+    );
+    assertPointsClose(
+        maskPointsOf(layer, 0),
+        applyAffine(ringShapePoints, instanceMatrix),
+        "symbol-instance ring mask entry",
+    );
+    assertPointsClose(
+        maskPointsOf(layer, 1),
+        applyAffine(ringHoleShape, instanceMatrix),
+        "symbol-instance hole mask entry",
+    );
+});
+
+test("production export_lottie JSFL composes every multi-contour mask entry on a Classic span", async () => {
+    const span = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 10, ty: 5 },
+        { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 10 },
+    ];
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 3,
+        symbols: [
+            {
+                name: "SymMultiSpan",
+                innerMask: {
+                    points: [maskPoints, maskPoints, maskPoints],
+                    maskInstance: "MultiSpan",
+                    maskInstanceSpan: { start: 0, end: 2, matrices: span },
+                },
+            },
+            {
+                name: "MultiSpan",
+                onStage: false,
+                innerContours: [
+                    { points: disjointAShape, fill: "solid" },
+                    { points: disjointBShape, fill: "solid" },
+                ],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const kRows = rowsByTag(result)("K");
+    assert.equal(kRows.length, 6, "each frame writes one entry per contour");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|").slice(1, 5).join("|")),
+        ["0|0|0|a", "0|0|1|a", "1|0|0|a", "1|0|1|a", "2|0|0|a", "2|0|1|a"],
+    );
+    assert.deepEqual(parseRowPoints(kRows[0]), applyAffine(disjointAShape, span[0]));
+    assert.deepEqual(parseRowPoints(kRows[1]), applyAffine(disjointBShape, span[0]));
+    assert.deepEqual(parseRowPoints(kRows[4]), applyAffine(disjointAShape, span[2]));
+    assert.deepEqual(parseRowPoints(kRows[5]), applyAffine(disjointBShape, span[2]));
+});
+
+test("production export_lottie JSFL omits a symbol-instance mask with an island", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            { name: "SymIslandMask", innerMask: { points: [maskPoints], maskInstance: "IslandMask" } },
+            {
+                name: "IslandMask",
+                onStage: false,
+                innerContours: [
+                    { points: ringShapePoints, fill: "solid" },
+                    { points: islandInnerShape, fill: "solid" },
+                ],
+            },
         ],
     });
     assert.equal(error, undefined);
@@ -577,12 +745,91 @@ test("production export_lottie JSFL omits a symbol-instance mask with several fi
     assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
 });
 
-test("production export_lottie JSFL omits a symbol-instance mask with an interior hole", async () => {
+test("production export_lottie JSFL omits a symbol-instance mask definition with two raw shapes", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
         symbols: [
-            { name: "SymHoleMask", innerMask: { points: [maskPoints], maskInstance: "HoleMask" } },
-            { name: "HoleMask", onStage: false, innerNoFill: true },
+            { name: "SymElementsMask", innerMask: { points: [maskPoints], maskInstance: "ElementsMask" } },
+            {
+                name: "ElementsMask",
+                onStage: false,
+                contents: [["shape", "shape"]],
+                innerContours: [{ points: ringShapePoints, fill: "solid" }],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
+});
+
+test("production export_lottie JSFL omits a symbol-instance mask definition with two normal layers", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            { name: "SymLayersMask", innerMask: { points: [maskPoints], maskInstance: "LayersMask" } },
+            {
+                name: "LayersMask",
+                onStage: false,
+                extraNormalLayer: true,
+                innerContours: [{ points: ringShapePoints, fill: "solid" }],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
+});
+
+test("production export_lottie JSFL keeps multi-contour masked content omitted", async () => {
+    const identity = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [
+            {
+                name: "SymContentRing",
+                innerMask: {
+                    points: [maskPoints, maskPoints],
+                    maskedInstance: "ContentRing",
+                    maskedInstanceSpan: { start: 0, end: 1, matrices: [identity, identity] },
+                },
+            },
+            {
+                name: "ContentRing",
+                onStage: false,
+                innerContours: [
+                    { points: ringShapePoints, fill: "solid" },
+                    { points: ringHoleShape, fill: "noFill" },
+                ],
+            },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
+});
+
+test("production export_lottie JSFL keeps two disjoint masked-content contours omitted", async () => {
+    const identity = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 2,
+        symbols: [
+            {
+                name: "SymContentTwo",
+                innerMask: {
+                    points: [maskPoints, maskPoints],
+                    maskedInstance: "ContentTwo",
+                    maskedInstanceSpan: { start: 0, end: 1, matrices: [identity, identity] },
+                },
+            },
+            {
+                name: "ContentTwo",
+                onStage: false,
+                innerContours: [
+                    { points: disjointAShape, fill: "solid" },
+                    { points: disjointBShape, fill: "solid" },
+                ],
+            },
         ],
     });
     assert.equal(error, undefined);

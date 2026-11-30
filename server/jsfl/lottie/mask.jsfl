@@ -375,12 +375,28 @@ function maskContoursOf(element, allowPolygon) {
 }
 
 /**
- * Wraps one mask instance's single contour as an additive-only contour set.
- * @param rectangle Contour record from maskInstanceRectangle.
- * @returns `{ adds, subtracts }` with one additive entry.
+ * Transforms one cached contour list with a composed matrix, on copies.
+ * @param contours Cached contour records in symbol-local coordinates.
+ * @param matrix Composed instance ∘ element matrix.
+ * @returns Transformed contour records, or null when the matrix is not finite.
  */
-function maskInstanceSet(rectangle) {
-    return { adds: [{ orientation: String(rectangle.orientation), points: rectangle.points }], subtracts: [] };
+function maskInstanceContoursOf(contours, matrix) {
+    var transformed = [], index, pointIndex;
+    for (index = 0; index < contours.length; index++) {
+        var contour = contours[index], points = [];
+        for (pointIndex = 0; pointIndex < contour.points.length; pointIndex++) {
+            points.push(contour.points[pointIndex].slice(0));
+        }
+        var record = {
+            points: points,
+            orientation: String(contour.orientation),
+            closed: contour.closed,
+            fill: contour.fill
+        };
+        if (!transformContourMatrix(record, matrix)) return null;
+        transformed.push(record);
+    }
+    return transformed;
 }
 
 /**
@@ -409,14 +425,14 @@ function maskElementMatrix(element) {
 }
 
 /**
- * Reads the local contour of a mask-pair instance's symbol definition.
- * Requires one normal layer holding one raw shape; a nested instance, an inner mask or guide, a
- * stroke, a hole or several contours are outside the mask slice. The definition is cached per item
- * name because every exported frame reads the same shape.
+ * Reads the local contour set of a mask-pair instance's symbol definition.
+ * Requires one normal layer holding one raw shape; the shape may hold several solid contours and
+ * interior no-fill holes (the same set the stage raw-shape mask reads). A nested instance, an inner
+ * mask or guide, a stroke, a gradient or an island stays outside the mask slice. The definition is
+ * cached per item name because every exported frame reads the same shape.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param instance Symbol instance on the mask or masked layer.
- * @returns `{ orientation, points, matrix, closed, fill }` in symbol-local coordinates, or null when
- *     unsupported.
+ * @returns `{ adds, subtracts, matrix }` in symbol-local coordinates, or null when unsupported.
  */
 function maskInstanceShape(state, instance) {
     var maskSymbolShapes = state.maskSymbolShapes, item = instance.libraryItem, key = "$" + item.name;
@@ -428,11 +444,11 @@ function maskInstanceShape(state, instance) {
         var frame = layer && layer.frames ? layer.frames[0] : null;
         var elements = frame && frame.elements;
         if (layer && layer.layerType === "normal" && elements && elements.length === 1 && isRawShape(elements[0])) {
-            var rectangle = maskRectangle(elements[0], true, false);
-            var matrix = maskElementMatrix(elements[0]);
-            if (rectangle && matrix) {
-                shape = { orientation: String(rectangle.orientation), points: rectangle.points, matrix: matrix,
-                    closed: rectangle.closed, fill: rectangle.fill };
+            var element = elements[0];
+            var read = readMaskContours(element.contours ? element : element.shape, false);
+            var matrix = maskElementMatrix(element);
+            if (read && !read.kind && matrix && maskContourSetValid(read.filled, read.holes)) {
+                shape = { adds: read.filled, subtracts: read.holes, matrix: matrix };
             }
         }
     }
@@ -441,29 +457,50 @@ function maskInstanceShape(state, instance) {
 }
 
 /**
- * Places one instance's symbol contour in its parent coordinates.
- * The instance matrix places the symbol and the inner element matrix places its raw shape, matching
- * the composed contour the mask probe measured (verification-runs/mask-instance-probe-20261129T090101Z-props).
+ * Places one instance's symbol contour set in its parent coordinates.
+ * The instance matrix places the symbol and the inner element matrix places its raw shape, so every
+ * contour is transformed by the composed matrix. The published multi-contour and hole behaviour is
+ * probe verification-runs/mask-instance-multi-probe-rerun-20261130T073619Z.
+ * The stage keeps the HEAD single-contour instance slice; the multi-contour/hole form is
+ * symbol-scope only.
  * @param state Shared export state owned by export-lottie.jsfl.
- * @param instance Symbol instance on the exported frame.
+ * @param instance Symbol instance on the mask layer.
+ * @param poseMatrix Sampled Motion pose to place the instance with, or null for `instance.matrix`.
+ * @param isStage Whether the mask layer belongs to the stage timeline.
+ * @returns `{ adds, subtracts }` contour sets in parent coordinates, or null when unsupported.
+ */
+function maskInstanceContours(state, instance, poseMatrix, isStage) {
+    var shape = maskInstanceShape(state, instance);
+    if (!shape) return null;
+    if (isStage && (shape.adds.length !== 1 || shape.subtracts.length)) return null;
+    var instanceMatrix = poseMatrix ? maskPoseMatrix(poseMatrix) : maskElementMatrix(instance);
+    if (!instanceMatrix) return null;
+    var matrix = composeInstanceMatrix(instanceMatrix, shape.matrix);
+    if (!matrix) return null;
+    var adds = maskInstanceContoursOf(shape.adds, matrix);
+    var subtracts = maskInstanceContoursOf(shape.subtracts, matrix);
+    if (!adds || !subtracts) return null;
+    return { adds: adds, subtracts: subtracts };
+}
+
+/**
+ * Places one masked content instance's single symbol contour in its parent coordinates.
+ * Masked content keeps the single-contour rule; a definition with a hole or several contours is
+ * outside the content slice even though the mask side accepts it.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param instance Symbol instance on the masked layer.
  * @param poseMatrix Sampled Motion pose to place the instance with, or null for `instance.matrix`.
  * @returns Rectangle record with transformed points, closed/fill kept for a shape row, or null.
  */
 function maskInstanceRectangle(state, instance, poseMatrix) {
     var shape = maskInstanceShape(state, instance);
+    if (!shape || shape.adds.length !== 1 || shape.subtracts.length) return null;
     var instanceMatrix = poseMatrix ? maskPoseMatrix(poseMatrix) : maskElementMatrix(instance);
-    if (!shape || !instanceMatrix) return null;
+    if (!instanceMatrix) return null;
     var matrix = composeInstanceMatrix(instanceMatrix, shape.matrix);
     if (!matrix) return null;
-    // The definition's points are cached for every frame, so transform a copy (lottie/contours holds
-    // the shared contour transform used by extraction too).
-    var points = [], pointIndex;
-    for (pointIndex = 0; pointIndex < shape.points.length; pointIndex++) {
-        points.push(shape.points[pointIndex].slice(0));
-    }
-    var rectangle = { points: points, orientation: shape.orientation, closed: shape.closed, fill: shape.fill };
-    if (!transformContourMatrix(rectangle, matrix)) return null;
-    return rectangle;
+    var transformed = maskInstanceContoursOf([shape.adds[0]], matrix);
+    return transformed ? transformed[0] : null;
 }
 
 /**
@@ -532,8 +569,7 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
         if (motionPose && !isTranslationMatrix(motionPose)) return null;
         var contourSet = null;
         if (maskEntry.instance) {
-            var instanceRectangle = maskInstanceRectangle(state, maskEntry.element, maskEntry.matrix);
-            contourSet = instanceRectangle ? maskInstanceSet(instanceRectangle) : null;
+            contourSet = maskInstanceContours(state, maskEntry.element, maskEntry.matrix, isStage);
         } else {
             // A raw mask keeps every solid fill as an add entry and every interior no-fill contour as
             // a subtract entry; a Shape span's converted frame may carry a different vertex count.
@@ -543,7 +579,7 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
         if (!isStage && !maskEntry.instance) {
             // A symbol raw shape's element matrix places it in symbol-local space; extraction applies
             // the same translation to the masked content's S row, so the K contour must match it.
-            // An instance mask composes its own matrix in maskInstanceRectangle, so it skips this.
+            // An instance mask composes its own matrix in maskInstanceContours, so it skips this.
             // The stage reads both in stage coordinates and ignores the element matrix (its S row
             // does too), so only a symbol scope composes it. A scaling/rotating element matrix or a
             // pose that changes on a plain keyframe stays out of the proven slice; a per-frame

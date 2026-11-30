@@ -12,6 +12,32 @@ const maskPoints: [number, number][] = [
     [30, 30],
     [0, 30],
 ];
+// Stage instance masks stay single-contour; these definitions prove the stage gate rejects a real
+// ring / two disjoint contours (not merely an invalid set that fails the island or open-contour rule).
+const stageRing: [number, number][] = [
+    [10, 10],
+    [50, 10],
+    [50, 50],
+    [10, 50],
+];
+const stageRingHole: [number, number][] = [
+    [20, 20],
+    [20, 40],
+    [40, 40],
+    [40, 20],
+];
+const stageDisjointA: [number, number][] = [
+    [0, 0],
+    [20, 0],
+    [20, 20],
+    [0, 20],
+];
+const stageDisjointB: [number, number][] = [
+    [30, 0],
+    [50, 0],
+    [50, 20],
+    [30, 20],
+];
 const movedPoints: [number, number][] = [
     [5, 5],
     [25, 5],
@@ -460,6 +486,55 @@ test("production export_lottie JSFL leaves a mask-free stage unchanged", async (
         [
             "S|0|0|Shapes|#123456|1|10,20;70,20;70,80;10,80||||||0",
             "S|1|0|Shapes|#123456|1|10,20;70,20;70,80;10,80||||||0",
+        ],
+    );
+});
+
+test("production export_lottie JSFL leaves a single-contour stage instance mask unchanged", async () => {
+    await assertUnchangedFromHead(
+        async () =>
+            (
+                await runExportLottieJsfl({
+                    symbols: [{ name: "MaskSym", onStage: false }],
+                    stageMask: {
+                        points: [maskPoints],
+                        instance: { symbol: "MaskSym", matrix: { a: 1, b: 0, c: 0, d: 1, tx: 20, ty: 10 } },
+                    },
+                })
+            ).result,
+        [
+            "K|0|0|0|a|1|30,30;90,30;90,90;30,90",
+            "S|0|0|Masked|#123456|1|10,20;70,20;70,80;10,80||||||0",
+            "K|1|0|0|a|1|30,30;90,30;90,90;30,90",
+            "S|1|0|Masked|#123456|1|10,20;70,20;70,80;10,80||||||0",
+        ],
+    );
+});
+
+test("production export_lottie JSFL leaves a single-contour Graphic masked-content instance unchanged", async () => {
+    const identity = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    await assertUnchangedFromHead(
+        async () =>
+            (
+                await runExportLottieJsfl({
+                    parentFrameCount: 3,
+                    symbols: [{ name: "ContentSym", onStage: false }],
+                    stageMask: {
+                        points: [maskPoints, maskPoints, maskPoints],
+                        maskedInstance: {
+                            symbol: "ContentSym",
+                            span: { start: 0, end: 2, matrices: [identity, identity, identity] },
+                        },
+                    },
+                })
+            ).result,
+        [
+            "K|0|0|0|a|1|0,0;30,0;30,30;0,30",
+            "S|0|0|Masked|#123456|1|10,20;70,20;70,80;10,80||||||0",
+            "K|1|0|0|a|1|0,0;30,0;30,30;0,30",
+            "S|1|0|Masked|#123456|1|10,20;70,20;70,80;10,80||||||0",
+            "K|2|0|0|a|1|0,0;30,0;30,30;0,30",
+            "S|2|0|Masked|#123456|1|10,20;70,20;70,80;10,80||||||0",
         ],
     );
 });
@@ -1132,7 +1207,16 @@ test("production export_lottie JSFL omits a multi-frame Graphic mask instance", 
 
 test("production export_lottie JSFL omits a mask instance with several filled contours", async () => {
     const { result, error } = await runExportLottieJsfl({
-        symbols: [{ name: "MaskTwo", onStage: false, innerDuplicateSolid: true }],
+        symbols: [
+            {
+                name: "MaskTwo",
+                onStage: false,
+                innerContours: [
+                    { points: stageDisjointA, fill: "solid" },
+                    { points: stageDisjointB, fill: "solid" },
+                ],
+            },
+        ],
         stageMask: { points: [maskPoints], instance: { symbol: "MaskTwo" } },
     });
     assert.equal(error, undefined);
@@ -1141,7 +1225,16 @@ test("production export_lottie JSFL omits a mask instance with several filled co
 
 test("production export_lottie JSFL omits a mask instance with a hole", async () => {
     const { result, error } = await runExportLottieJsfl({
-        symbols: [{ name: "MaskHole", onStage: false, innerNoFill: true }],
+        symbols: [
+            {
+                name: "MaskHole",
+                onStage: false,
+                innerContours: [
+                    { points: stageRing, fill: "solid" },
+                    { points: stageRingHole, fill: "noFill" },
+                ],
+            },
+        ],
         stageMask: { points: [maskPoints], instance: { symbol: "MaskHole" } },
     });
     assert.equal(error, undefined);
@@ -1597,8 +1690,22 @@ test("production export_lottie JSFL omits a moving content whose symbol contour 
         miterLimit: 3,
     };
     const cases = [
-        { name: "ContentTwo", onStage: false, innerDuplicateSolid: true },
-        { name: "ContentHole", onStage: false, innerNoFill: true },
+        {
+            name: "ContentTwo",
+            onStage: false,
+            innerContours: [
+                { points: stageDisjointA, fill: "solid" as const },
+                { points: stageDisjointB, fill: "solid" as const },
+            ],
+        },
+        {
+            name: "ContentHole",
+            onStage: false,
+            innerContours: [
+                { points: stageRing, fill: "solid" as const },
+                { points: stageRingHole, fill: "noFill" as const },
+            ],
+        },
         {
             name: "ContentStroke",
             onStage: false,
@@ -2578,7 +2685,17 @@ test("production export_lottie JSFL omits a multi-frame MovieClip mask", async (
 
 test("production export_lottie JSFL omits a MovieClip mask with several filled contours", async () => {
     const { result, error } = await runExportLottieJsfl({
-        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", innerDuplicateSolid: true }],
+        symbols: [
+            {
+                name: "MaskMc",
+                onStage: false,
+                itemType: "movie clip",
+                innerContours: [
+                    { points: stageDisjointA, fill: "solid" },
+                    { points: stageDisjointB, fill: "solid" },
+                ],
+            },
+        ],
         stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
     });
     assert.equal(error, undefined);
@@ -2642,7 +2759,17 @@ test("production export_lottie JSFL omits a MovieClip mask with a gradient conto
 
 test("production export_lottie JSFL omits a MovieClip mask with an interior hole", async () => {
     const { result, error } = await runExportLottieJsfl({
-        symbols: [{ name: "MaskMc", onStage: false, itemType: "movie clip", innerNoFill: true }],
+        symbols: [
+            {
+                name: "MaskMc",
+                onStage: false,
+                itemType: "movie clip",
+                innerContours: [
+                    { points: stageRing, fill: "solid" },
+                    { points: stageRingHole, fill: "noFill" },
+                ],
+            },
+        ],
         stageMask: { points: [maskPoints], instance: { symbol: "MaskMc" } },
     });
     assert.equal(error, undefined);

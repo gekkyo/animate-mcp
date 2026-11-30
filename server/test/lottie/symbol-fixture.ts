@@ -37,6 +37,8 @@ export type SymbolFixture = {
     labels?: Record<number, string>;
     labelTypes?: Record<number, string>;
     innerLayerType?: string;
+    /** Adds a second normal layer, so an instance-mask definition has more than one layer. */
+    extraNormalLayer?: boolean;
     innerTween?: boolean;
     innerSpan?: boolean | "shape";
     innerSpanStart?: number;
@@ -85,6 +87,11 @@ export type SymbolFixture = {
     innerNoFill?: boolean;
     /** Duplicates the solid contour (multiple-contours). */
     innerDuplicateSolid?: boolean;
+    /**
+     * Explicit interior contour set for the symbol's one raw shape, replacing the default solid
+     * contour. Used for a mask instance whose definition holds several contours and/or a hole.
+     */
+    innerContours?: { points: [number, number][]; fill: "solid" | "noFill" }[];
     /** Replaces the symbol's solid fill with a supported static gradient. */
     gradientContent?: boolean;
     /** Gradient matrix for `gradientContent` (defaults to identity, so a parent transform composes). */
@@ -332,6 +339,29 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                     },
                 }),
             }));
+            /**
+             * Builds half-edge stubs for one extra interior contour. Extra contours have no edge
+             * overrides; their edges are straight lines, so the control callback is never read.
+             * @param shapePoints Contour vertices in symbol-local coordinates.
+             * @returns Half-edge stubs read by the JSFL contour reader.
+             */
+            const extraHalfEdges = (shapePoints: [number, number][]) => {
+                const edges: {
+                    id: number;
+                    getVertex: () => { x: number; y: number };
+                    getNext: () => unknown;
+                    getEdge: () => { isLine: number; stroke: null; getControl: () => { x: number; y: number } };
+                }[] = [];
+                shapePoints.forEach((point, index) => {
+                    edges.push({
+                        id: index + 1,
+                        getVertex: () => ({ x: point[0], y: point[1] }),
+                        getNext: () => edges[(index + 1) % edges.length],
+                        getEdge: () => ({ isLine: 1, stroke: null, getControl: () => ({ x: 0, y: 0 }) }),
+                    });
+                });
+                return edges;
+            };
             const contour = {
                 ...solidContour,
                 fill: symbol.gradientContent
@@ -352,12 +382,23 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                 ...(symbol.shapeMatrix ? { matrix: symbol.shapeMatrix } : {}),
                 contours: [
                     { interior: false },
-                    ...(symbol.innerNoFill ? [{ interior: true, fill: { style: "noFill" } }] : []),
-                    ...(symbol.innerGradientFill
+                    ...(symbol.innerNoFill && !symbol.innerContours
+                        ? [{ interior: true, fill: { style: "noFill" } }]
+                        : []),
+                    ...(symbol.innerGradientFill && !symbol.innerContours
                         ? [{ interior: true, fill: { style: "linearGradient", color: "#00000000" } }]
                         : []),
-                    contour,
-                    ...(symbol.innerDuplicateSolid ? [contour] : []),
+                    ...(symbol.innerContours
+                        ? symbol.innerContours.map((entry) => {
+                              const edges = extraHalfEdges(entry.points);
+                              return {
+                                  interior: true,
+                                  orientation: entry.fill === "noFill" ? -1 : 1,
+                                  fill: { style: entry.fill, color: "#123456" },
+                                  getHalfEdge: () => edges[0],
+                              };
+                          })
+                        : [contour, ...(symbol.innerDuplicateSolid ? [contour] : [])]),
                 ],
             };
         }),
@@ -499,6 +540,18 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
         /** Classic masked-content span the copy's `convertToKeyframes` writes per frame. */
         maskedClassicSpan?: { start: number; end: number; matrices: Matrix[] };
     }[] = [{ name: "Inner", layerType: symbol.innerLayerType ?? "normal", frames }];
+    if (symbol.extraNormalLayer) {
+        layers.push({
+            name: "Extra",
+            layerType: "normal",
+            frames: frames.map((_, frameIndex) => ({
+                startFrame: frameIndex,
+                duration: 1,
+                tweenType: "none",
+                elements: [],
+            })),
+        });
+    }
     if (symbol.innerMask) {
         const mask = symbol.innerMask;
         const frameCount = Math.max(

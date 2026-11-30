@@ -615,8 +615,8 @@ function symbolViewportOffset(state, item) {
 
 /**
  * Tells whether one element is the single-frame symbol instance a mask layer reads.
- * The mask contour is the symbol's one local shape, so a multi-frame Graphic or MovieClip has no
- * single contour to place. A MovieClip is accepted only on the mask side (`allowMovieClip`), whose
+ * The mask contour set is the symbol's one local raw shape (it may hold several
+ * contours), so a multi-frame Graphic or MovieClip has no single static definition to place. A MovieClip is accepted only on the mask side (`allowMovieClip`), whose
  * one-frame published window matches its Graphic twin (probe
  * verification-runs/mask-movieclip-instance-probe-rerun3-20261129T231310Z/), and only when it is
  * visible, unfiltered and has the normal blend mode; masked content keeps the Graphic rule. Both

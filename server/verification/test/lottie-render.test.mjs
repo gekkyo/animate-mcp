@@ -10,6 +10,8 @@ import {
     assertInstanceMaskFramePng,
     assertInstanceMaskJson,
     assertInstanceMaskReadback,
+    assertInstanceMultiContourMaskJson,
+    assertInstanceMultiContourMaskReadback,
     assertMaskPixelsPng,
     assertMaskReadback,
     assertMovieClipMaskJson,
@@ -31,6 +33,7 @@ import {
     assertSymbolTweenMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
+    buildInstanceMultiContourMaskFixtureCode,
     buildMovieClipMaskFixtureCode,
     buildMovingMaskFixtureCode,
     buildMultiContourMaskFixtureCode,
@@ -42,6 +45,11 @@ import {
     buildSymbolTweenMaskFixtureCode,
     instanceMaskFixturePoses,
     MASK_INSTANCE_FRAMES,
+    MASK_INSTANCE_MULTI_HOLE_RECT,
+    MASK_INSTANCE_MULTI_MASKED_RECT,
+    MASK_INSTANCE_MULTI_RECT_A,
+    MASK_INSTANCE_MULTI_RECT_B,
+    MASK_INSTANCE_MULTI_RING_RECT,
     MASK_INSTANCE_SYMBOL_RECT,
     MASK_INSTANCE_TURN_MASKED_RECT,
     MASK_MC_MASKED_RECT,
@@ -1479,6 +1487,91 @@ test("symbol-instance mask JSON assertion checks both shared comps", () => {
         () => assertSymbolInstanceMaskJson({ ...animation, layers: [{ refId: "comp_sym_g" }] }, poses),
         /one precomp layer/,
     );
+});
+
+test("multi-contour instance mask readback composes every contour with the instance pose", () => {
+    const readback = [
+        "stagePose\t1,0,0,1,20,20\t20\t20",
+        "outer\tsym_multi\tgraphic\t1\t2",
+        "outerLayer\t0\tmask_shape\tmask\t\t1",
+        "outerLayer\t1\tmasked_shape\tmasked\tmask_shape\t1",
+        "maskInstance\tg_mask_multi\tgraphic\t1,0,0,1,30,40",
+        "inner\t1\t1\tnormal\t1,0,0,1,0,0",
+        `contour\t0\tsolid\t${MASK_INSTANCE_MULTI_RING_RECT.left}\t${MASK_INSTANCE_MULTI_RING_RECT.top}\t${MASK_INSTANCE_MULTI_RING_RECT.right}\t${MASK_INSTANCE_MULTI_RING_RECT.bottom}\t4\t${MASK_INSTANCE_MULTI_RING_RECT.left},${MASK_INSTANCE_MULTI_RING_RECT.top};${MASK_INSTANCE_MULTI_RING_RECT.right},${MASK_INSTANCE_MULTI_RING_RECT.top};${MASK_INSTANCE_MULTI_RING_RECT.right},${MASK_INSTANCE_MULTI_RING_RECT.bottom};${MASK_INSTANCE_MULTI_RING_RECT.left},${MASK_INSTANCE_MULTI_RING_RECT.bottom}`,
+        `contour\t1\tnoFill\t${MASK_INSTANCE_MULTI_HOLE_RECT.left}\t${MASK_INSTANCE_MULTI_HOLE_RECT.top}\t${MASK_INSTANCE_MULTI_HOLE_RECT.right}\t${MASK_INSTANCE_MULTI_HOLE_RECT.bottom}\t4\t${MASK_INSTANCE_MULTI_HOLE_RECT.left},${MASK_INSTANCE_MULTI_HOLE_RECT.top};${MASK_INSTANCE_MULTI_HOLE_RECT.left},${MASK_INSTANCE_MULTI_HOLE_RECT.bottom};${MASK_INSTANCE_MULTI_HOLE_RECT.right},${MASK_INSTANCE_MULTI_HOLE_RECT.bottom};${MASK_INSTANCE_MULTI_HOLE_RECT.right},${MASK_INSTANCE_MULTI_HOLE_RECT.top}`,
+        `contour\t2\tsolid\t${MASK_INSTANCE_MULTI_RECT_A.left}\t${MASK_INSTANCE_MULTI_RECT_A.top}\t${MASK_INSTANCE_MULTI_RECT_A.right}\t${MASK_INSTANCE_MULTI_RECT_A.bottom}\t4\t${MASK_INSTANCE_MULTI_RECT_A.left},${MASK_INSTANCE_MULTI_RECT_A.top};${MASK_INSTANCE_MULTI_RECT_A.right},${MASK_INSTANCE_MULTI_RECT_A.top};${MASK_INSTANCE_MULTI_RECT_A.right},${MASK_INSTANCE_MULTI_RECT_A.bottom};${MASK_INSTANCE_MULTI_RECT_A.left},${MASK_INSTANCE_MULTI_RECT_A.bottom}`,
+        `contour\t3\tsolid\t${MASK_INSTANCE_MULTI_RECT_B.left}\t${MASK_INSTANCE_MULTI_RECT_B.top}\t${MASK_INSTANCE_MULTI_RECT_B.right}\t${MASK_INSTANCE_MULTI_RECT_B.bottom}\t4\t${MASK_INSTANCE_MULTI_RECT_B.left},${MASK_INSTANCE_MULTI_RECT_B.top};${MASK_INSTANCE_MULTI_RECT_B.right},${MASK_INSTANCE_MULTI_RECT_B.top};${MASK_INSTANCE_MULTI_RECT_B.right},${MASK_INSTANCE_MULTI_RECT_B.bottom};${MASK_INSTANCE_MULTI_RECT_B.left},${MASK_INSTANCE_MULTI_RECT_B.bottom}`,
+        `masked\t${MASK_INSTANCE_MULTI_MASKED_RECT.left},${MASK_INSTANCE_MULTI_MASKED_RECT.top},${MASK_INSTANCE_MULTI_MASKED_RECT.right},${MASK_INSTANCE_MULTI_MASKED_RECT.bottom},1,1,4`,
+        "document\t#FFFFFF\t550\t400\thtmlcanvas",
+    ].join("\n");
+    const poses = assertInstanceMultiContourMaskReadback(readback);
+    assert.deepEqual(poses.pose, { a: 1, b: 0, c: 0, d: 1, tx: 30, ty: 40 });
+    assert.equal(poses.contours.length, 4);
+    assert.deepEqual(
+        poses.contours.map((contour) => contour.style),
+        ["solid", "noFill", "solid", "solid"],
+    );
+    assert.ok(
+        Math.abs(poses.contours[0].quad[0][0] - (MASK_INSTANCE_MULTI_RING_RECT.left + 30)) <= 1e-9 &&
+            Math.abs(poses.contours[0].quad[0][1] - (MASK_INSTANCE_MULTI_RING_RECT.top + 40)) <= 1e-9,
+        "the pose translates the ring's first vertex",
+    );
+    /** Builds one static mask property.
+     * @param {string} mode Mask mode.
+     * @param {number[][]} quad Mask vertices.
+     * @returns {object} Lottie mask property.
+     */
+    const property = (mode, quad) => ({ mode, pt: { a: 0, k: { c: true, v: quad } } });
+    const adds = poses.contours.filter((contour) => contour.style === "solid");
+    const holes = poses.contours.filter((contour) => contour.style === "noFill");
+    const animation = {
+        layers: [{ refId: "comp_sym_multi" }],
+        assets: [
+            {
+                id: "comp_sym_multi",
+                layers: [
+                    {
+                        hasMask: true,
+                        masksProperties: [...adds, ...holes].map((contour, index) =>
+                            property(index < 3 ? "a" : "s", contour.quad),
+                        ),
+                    },
+                ],
+            },
+        ],
+    };
+    assert.doesNotThrow(() => assertInstanceMultiContourMaskJson(animation, poses));
+    const wrongMode = {
+        ...animation,
+        assets: [
+            {
+                id: "comp_sym_multi",
+                layers: [
+                    {
+                        hasMask: true,
+                        masksProperties: [...adds, ...holes].map((contour) => property("a", contour.quad)),
+                    },
+                ],
+            },
+        ],
+    };
+    assert.throws(() => assertInstanceMultiContourMaskJson(wrongMode, poses), /\["a","a","a","s"\]|deep/);
+});
+
+test("multi-contour instance mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildInstanceMultiContourMaskFixtureCode("file:///tmp/lottie-mask-instance-multi-smoke.fla");
+    assert.match(code, /g_mask_multi/);
+    assert.match(code, /sym_multi/);
+    assert.match(code, /addHoleRectContour\(maskPath, HOLE\)/);
+    const directory = await mkdtemp(join(tmpdir(), "mask-instance-multi-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
 });
 
 test("symbol-tween mask fixture emits syntactically valid JSFL", async () => {
