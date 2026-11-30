@@ -116,8 +116,20 @@ export type SymbolFixture = {
         shapeTween?: boolean;
         /** Masked layer frames read as a tween (outside the slice). */
         maskedTween?: "shape" | "motion";
-        /** Mask layer holds a single-frame Graphic instance of this item (outside the slice). */
+        /** Mask layer holds a single-frame Graphic or MovieClip instance of this item. */
         maskInstance?: string;
+        /** Instance matrix for the inner mask symbol (symbol-local coordinates). */
+        maskInstanceMatrix?: { a: number; b: number; c: number; d: number; tx: number; ty: number };
+        /** Per-frame inner mask instance matrices (the last entry is held); a change outside a tween omits the pair. */
+        maskInstanceMatrices?: { a: number; b: number; c: number; d: number; tx: number; ty: number }[];
+        /** Add one filter entry to the inner mask instance (a MovieClip mask is then outside the slice). */
+        maskInstanceFilters?: boolean;
+        /** Visibility write for the inner mask instance (`false` omits a MovieClip mask). */
+        maskInstanceVisible?: boolean;
+        /** Blend mode for the inner mask instance (a MovieClip mask accepts only `normal`). */
+        maskInstanceBlendMode?: string;
+        /** Mask layer frames read as a Classic tween (outside the symbol mask slice). */
+        maskInstanceTween?: boolean;
         /** The masked layer holds this item as an instance (outside the slice). */
         maskedInstance?: string;
         /** Mask element DOMShape matrix, applied to the mask contour in symbol-local coordinates. */
@@ -420,17 +432,33 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
         };
     };
     /**
-     * Builds one nested instance element for an out-of-slice symbol mask fixture.
+     * Builds one nested instance element for a symbol mask fixture.
      * @param itemName Library item name, bound by bindNestedItems.
+     * @param options Pose and visual attributes to write on the element.
+     * @param options.matrix Instance matrix.
+     * @param options.filters Add one filter entry.
+     * @param options.visible Visibility write.
+     * @param options.blendMode Blend mode write.
      * @returns Symbol instance element.
      */
-    const maskInstanceElement = (itemName: string) => ({
+    const maskInstanceElement = (
+        itemName: string,
+        options: {
+            matrix?: Matrix;
+            filters?: boolean;
+            visible?: boolean;
+            blendMode?: string;
+        } = {},
+    ) => ({
         elementType: "instance",
         instanceType: "symbol",
         nestedName: itemName,
         firstFrame: 0,
         loop: "loop",
-        matrix: { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+        matrix: options.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+        ...(options.filters ? { filters: [{ name: "blur" }] } : {}),
+        ...(options.visible !== undefined ? { visible: options.visible } : {}),
+        ...(options.blendMode !== undefined ? { blendMode: options.blendMode } : {}),
     });
     let layers: {
         name: string;
@@ -489,7 +517,14 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
          */
         const maskElement = (frameIndex: number) => {
             if (mask.maskInstance) {
-                return maskInstanceElement(mask.maskInstance);
+                return maskInstanceElement(mask.maskInstance, {
+                    matrix:
+                        mask.maskInstanceMatrices?.[Math.min(frameIndex, mask.maskInstanceMatrices.length - 1)] ??
+                        mask.maskInstanceMatrix,
+                    filters: mask.maskInstanceFilters,
+                    visible: mask.maskInstanceVisible,
+                    blendMode: mask.maskInstanceBlendMode,
+                });
             }
             const contours: unknown[] = [{ interior: false, fill: { style: "noFill" } }];
             contours.push(maskRawShape(held(mask.points, frameIndex), "solid", mask.stroke).contours[1]);
@@ -524,7 +559,11 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
                   tweenType: "shape",
                   elements: [maskElement(frameIndex)],
               }))
-            : staticFrames(frameCount, (frameIndex) => [maskElement(frameIndex)]);
+            : staticFrames(
+                  frameCount,
+                  (frameIndex) => [maskElement(frameIndex)],
+                  mask.maskInstanceTween ? "motion" : "none",
+              );
         const maskedFrames = staticFrames(frameCount, () => [maskedElement()], mask.maskedTween ?? "none");
         const maskLayer = { name: "mask_shape", layerType: "mask", frames: maskFrames };
         const maskedLayer = {

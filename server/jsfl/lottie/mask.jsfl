@@ -100,8 +100,8 @@ function maskSpanAt(spans, frameIndex) {
  * @param instanceNeedsSpan Whether a static instance frame is content only as a Classic hold: the
  *     masked layer's moving content is out of the static instance slice.
  * @param layerFrames Frames of the layer, read only when `instanceNeedsSpan` is set.
- * @param allowInstance Whether a Graphic instance may be content (stage only; a symbol-scope
- *     instance-mask or instance content is out of the static symbol-mask slice).
+ * @param allowInstance Whether a symbol instance may be content (the mask side in both scopes;
+ *     masked content keeps the stage-only instance rule).
  * @returns `{ element, instance }`, or null when the frame is outside the subset.
  */
 function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeedsSpan, layerFrames, allowInstance) {
@@ -109,14 +109,12 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     var elements = frame.elements;
     if (!elements || elements.length !== 1) return null;
     var element = elements[0], tweenType = frame.tweenType;
-    // Only the stage mask layer takes a MovieClip: a symbol scope has no instance content, and the
-    // masked layer's own Classic-hold rule plus the span converter's mask-side gate keep its content
-    // on the Graphic rule.
-    var allowMovieClip = allowInstance;
+    // Mask-side instances are allowed in both scopes; the masked layer's Classic-hold rule plus the
+    // span converter's mask-side gate keep masked content on the Graphic rule.
     if (!tweenType || tweenType === "none") {
         if (isRawShape(element)) return { element: element, instance: false };
         if (!allowInstance) return null;
-        var staticInstance = maskInstanceEligible(element, allowMovieClip);
+        var staticInstance = maskInstanceEligible(element, allowInstance);
         if (staticInstance && (!instanceNeedsSpan ||
             maskContentHold(classicSpans, layerFrames, Number(frame.startFrame)))) {
             return { element: staticInstance, instance: true };
@@ -136,7 +134,7 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     // verification-runs/mask-instance-probe-20261129T090101Z-props); the span record proves the copy
     // converted it rather than the authored frames still holding the start pose.
     if (tweenType === "motion" && maskSpanAt(classicSpans, frameIndex)) {
-        var spanInstance = maskInstanceEligible(element, allowMovieClip);
+        var spanInstance = maskInstanceEligible(element, allowInstance);
         return spanInstance ? { element: spanInstance, instance: true } : null;
     }
     return null;
@@ -408,8 +406,8 @@ function maskInstanceRectangle(state, instance) {
  * @param layerIndex Mask layer index.
  * @param from First exported frame.
  * @param to Last exported frame.
- * @param isStage Whether the scope is the stage (converted tween spans and instance masks are
- *     stage-only; a symbol scope keeps the static raw-shape slice).
+ * @param isStage Whether the scope is the stage (converted tween spans are stage-only; both scopes
+ *     accept a static mask instance, while a symbol scope keeps its masks static).
  * @returns Plan with one contour per exported frame, or null when the mask is unsupported.
  */
 function maskContoursFor(state, layers, layerIndex, from, to, isStage) {
@@ -430,7 +428,11 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage) {
     var contours = {}, first = null, previous = null, firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
         var maskFrame = layer.frames[frameIndex];
-        var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null, isStage);
+        // A mask layer accepts a static Graphic or one-frame MovieClip instance in either scope. A
+        // symbol scope has no converted span records, so a Classic/Shape-tweened mask frame returns
+        // null there and stays omitted. Probe verification-runs/mask-symbol-instance-probe-20261129T235217Z/
+        // measured both outer scopes' composed window and the published/authoring match.
+        var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null, true);
         if (!maskEntry) return null;
         // The mask keeps one kind and one symbol definition over the whole range.
         if (instanceMask === null) instanceMask = maskEntry.instance;
@@ -455,9 +457,10 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage) {
             contourSet = maskContoursOf(maskEntry.element, !!span);
         }
         if (!contourSet) return null;
-        if (!isStage) {
+        if (!isStage && !maskEntry.instance) {
             // A symbol raw shape's element matrix places it in symbol-local space; extraction applies
             // the same translation to the masked content's S row, so the K contour must match it.
+            // An instance mask composes its own matrix in maskInstanceRectangle, so it skips this.
             // The stage reads both in stage coordinates and ignores the element matrix (its S row
             // does too), so only a symbol scope composes it. A scaling/rotating element matrix or a
             // pose that changes on a plain keyframe stays out of the proven slice; a per-frame
@@ -510,8 +513,8 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage) {
  * @param contours Mask contours of the shared mask plan (reused, not copied).
  * @param from First exported frame.
  * @param to Last exported frame.
- * @param isStage Whether the scope is the stage (converted tween spans and instance content are
- *     stage-only).
+ * @param isStage Whether the scope is the stage (converted tween spans and masked-layer instance
+ *     content are stage-only).
  * @returns Pair plan with the shared contours and, for a moving Graphic instance, one rectangle per
  *     exported frame, or null when the masked layer is unsupported.
  */
@@ -595,7 +598,8 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
  * The static raw-shape subset reads in the stage and a symbol definition alike: each mask layer may
  * cover every masked layer directly beneath it, and a scope may hold several independent mask stacks;
  * every pair is planned on its own, so an unsupported pair keeps its `mask` diagnostic without
- * dropping the others. Symbol scopes are symbol-local and exclude tween spans and instance content.
+ * dropping the others. Symbol scopes are symbol-local and exclude tween spans and masked-layer
+ * instance content.
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param timeline Scope timeline.
  * @param from First exported frame.

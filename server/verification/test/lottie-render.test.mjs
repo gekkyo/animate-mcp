@@ -23,6 +23,8 @@ import {
     assertShapeTweenMaskJson,
     assertShapeTweenMaskPng,
     assertShapeTweenMaskReadback,
+    assertSymbolInstanceMaskJson,
+    assertSymbolInstanceMaskReadback,
     assertSymbolInternalMaskJson,
     assertSymbolInternalMaskReadback,
     assertTweenMovementMatchesReadback,
@@ -33,13 +35,13 @@ import {
     buildMultipleMaskFixtureCode,
     buildShapeTweenMaskFixtureCode,
     buildStaticMaskFixtureCode,
+    buildSymbolInstanceMaskFixtureCode,
     buildSymbolInternalMaskFixtureCode,
     instanceMaskFixturePoses,
     MASK_INSTANCE_FRAMES,
     MASK_INSTANCE_SYMBOL_RECT,
     MASK_INSTANCE_TURN_MASKED_RECT,
     MASK_MC_MASKED_RECT,
-    MASK_MC_SYMBOL_RECT,
     MASK_MOVING_END_X,
     MASK_MOVING_FRAMES,
     MASK_MOVING_MASK_RECT,
@@ -55,6 +57,7 @@ import {
     MASK_MULTIPLE_STACK,
     MASK_RECT,
     MASK_SYMBOL_HOLE_RECT,
+    MASK_SYMBOL_INSTANCE_MASKED_RECT,
     MASK_SYMBOL_MASKED_RECT,
     MASK_SYMBOL_RING_RECT,
     MASK_TWEEN_END_POINTS,
@@ -64,6 +67,7 @@ import {
     MASK_TWEEN_START_RECT,
     movieClipMaskPoses,
     movieClipMaskProbes,
+    symbolInstanceMaskPoses,
 } from "../smoke/lib/lottie/render/sections-mask.mjs";
 import { assertMotionBoundsFixtureState, assertTweenDocumentUnchanged } from "../smoke/lib/lottie/tween/assertions.mjs";
 import { compareLottieFrames, toolHandler } from "../smoke/lib/smoke-lib.mjs";
@@ -1337,7 +1341,6 @@ test("MovieClip mask readback composes the instance pose into the published quad
             ),
         /one frame/,
     );
-    assert.equal(MASK_MC_SYMBOL_RECT.right, 80);
 });
 
 test("MovieClip mask JSON assertion accepts the composed quad and rejects another window", () => {
@@ -1362,4 +1365,111 @@ test("MovieClip mask JSON assertion accepts the composed quad and rejects anothe
         ],
     };
     assert.throws(() => assertMovieClipMaskJson(animated, poses.quad), /stays static/);
+});
+
+test("symbol-instance mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildSymbolInstanceMaskFixtureCode("file:///tmp/lottie-mask-symbol-instance-smoke.fla");
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /openItem\("graphic", "g_mask_inner"\)/);
+    assert.match(code, /openItem\("movie clip", "mc_mask_inner"\)/);
+    assert.match(code, /authorOuter\("graphic", "sym_g", "g_mask_inner"\)/);
+    assert.match(code, /authorOuter\("movie clip", "sym_mc", "mc_mask_inner"\)/);
+    assert.match(code, /addNewItem\("graphic", SYMBOL\)|library\.addNewItem/);
+    const directory = await mkdtemp(join(tmpdir(), "mask-symbol-instance-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live symbol-internal instance mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function symbolInstanceMaskReadback() {
+    const pose = "1.12750244140625,0.410369873046875,-0.2735748291015625,0.7516937255859375,120,45";
+    return [
+        "stagePose\tG\t1,0,0,1,40,20",
+        "stagePose\tMC\t1,0,0,1,40,220",
+        "outer\tG\tsym_g\tgraphic\t1\t2",
+        "outer\tMC\tsym_mc\tmovie clip\t1\t2",
+        "outerLayer\tG\t0\tmask_shape\tmask\t\t1",
+        "outerLayer\tG\t1\tmasked_shape\tmasked\tmask_shape\t1",
+        "outerLayer\tMC\t0\tmask_shape\tmask\t\t1",
+        "outerLayer\tMC\t1\tmasked_shape\tmasked\tmask_shape\t1",
+        `maskInstance\tG\tg_mask_inner\tgraphic\tgraphic\t${pose}`,
+        `maskInstance\tMC\tmc_mask_inner\tmovie clip\tmovie clip\t${pose}`,
+        "inner\tG\t1\t1\tnormal\t1,0,0,1,0,0\t0,0,80,60,1,1,4",
+        "inner\tMC\t1\t1\tnormal\t1,0,0,1,0,0\t0,0,80,60,1,1,4",
+        `masked\tG\t${MASK_SYMBOL_INSTANCE_MASKED_RECT.left},${MASK_SYMBOL_INSTANCE_MASKED_RECT.top},${MASK_SYMBOL_INSTANCE_MASKED_RECT.right},${MASK_SYMBOL_INSTANCE_MASKED_RECT.bottom},1,1,4`,
+        `masked\tMC\t${MASK_SYMBOL_INSTANCE_MASKED_RECT.left},${MASK_SYMBOL_INSTANCE_MASKED_RECT.top},${MASK_SYMBOL_INSTANCE_MASKED_RECT.right},${MASK_SYMBOL_INSTANCE_MASKED_RECT.bottom},1,1,4`,
+        "document\t#FFFFFF\t550\t400\thtmlcanvas",
+    ].join("\n");
+}
+
+test("symbol-instance mask readback composes both outer definitions", () => {
+    const poses = assertSymbolInstanceMaskReadback(symbolInstanceMaskReadback());
+    const expected = { left: 143.58, top: 65.05, right: 250.2, bottom: 142.98 };
+    assert.ok(
+        ["left", "top", "right", "bottom"].every((edge) => Math.abs(poses.G.bounds[edge] - expected[edge]) <= 1),
+        `the outer Graphic window reads back as ${JSON.stringify(poses.G.bounds)}`,
+    );
+    assert.ok(
+        Math.abs(poses.MC.bounds.top - poses.G.bounds.top - 200) <= 1,
+        "the MovieClip band is 200 px below the Graphic band",
+    );
+    for (const tag of ["G", "MC"]) {
+        const probes = movieClipMaskProbes(poses[tag]);
+        assert.ok(probes.inside.x > 0 && probes.inside.y > 0, `${tag}: probes exist`);
+    }
+    assert.throws(
+        () =>
+            assertSymbolInstanceMaskReadback(
+                symbolInstanceMaskReadback().replace(
+                    "inner\tG\t1\t1\tnormal\t1,0,0,1,0,0\t0,0,80,60,1,1,4",
+                    "inner\tG\t2\t1\tnormal\t1,0,0,1,0,0\t0,0,80,60,1,1,4",
+                ),
+            ),
+        /one frame/,
+    );
+    assert.equal(symbolInstanceMaskPoses(symbolInstanceMaskReadback()).G.symbolQuad.length, 4);
+});
+
+test("symbol-instance mask JSON assertion checks both shared comps", () => {
+    const poses = symbolInstanceMaskPoses(symbolInstanceMaskReadback());
+    /** Builds one static additive mask property.
+     * @param {number[][]} quad Mask vertices.
+     * @returns {object} Lottie mask property.
+     */
+    const property = (quad) => ({ mode: "a", pt: { a: 0, k: { c: true, v: quad } } });
+    /** Builds one shared comp with a masked layer.
+     * @param {string} id Comp id.
+     * @param {number[][]} quad Mask vertices.
+     * @returns {object} Comp asset.
+     */
+    const comp = (id, quad) => ({ id, layers: [{ hasMask: true, masksProperties: [property(quad)] }] });
+    const animation = {
+        layers: [{ refId: "comp_sym_g" }, { refId: "comp_sym_mc" }],
+        assets: [comp("comp_sym_g", poses.G.symbolQuad), comp("comp_sym_mc", poses.MC.symbolQuad)],
+    };
+    assert.doesNotThrow(() => assertSymbolInstanceMaskJson(animation, poses));
+    const shifted = {
+        ...animation,
+        assets: [
+            comp(
+                "comp_sym_g",
+                poses.G.symbolQuad.map(([x, y]) => [x + 5, y]),
+            ),
+            comp("comp_sym_mc", poses.MC.symbolQuad),
+        ],
+    };
+    assert.throws(() => assertSymbolInstanceMaskJson(shifted, poses), /symbol-local composed quad/);
+    assert.throws(
+        () => assertSymbolInstanceMaskJson({ ...animation, layers: [{ refId: "comp_sym_g" }] }, poses),
+        /one precomp layer/,
+    );
 });

@@ -612,18 +612,19 @@ function symbolViewportOffset(state, item) {
 }
 
 /**
- * Tells whether one element is the single-frame symbol instance a stage mask reads.
+ * Tells whether one element is the single-frame symbol instance a mask layer reads.
  * The mask contour is the symbol's one local shape, so a multi-frame Graphic or MovieClip has no
  * single contour to place. A MovieClip is accepted only on the mask side (`allowMovieClip`), whose
  * one-frame published window matches its Graphic twin (probe
  * verification-runs/mask-movieclip-instance-probe-rerun3-20261129T231310Z/), and only when it is
- * visible, unfiltered and has the normal blend mode; masked content keeps the Graphic rule. A
+ * visible, unfiltered and has the normal blend mode; masked content keeps the Graphic rule. Both
+ * scopes accept the instance on the mask side. A
  * single-frame symbol shows that frame in every playback mode, so its
  * `loop`/`firstFrame` metadata is not read; a missing value must not reject the mask.
  * Lives here because the predicate reuses the symbol helpers, while lottie/mask.jsfl depends on
  * this file.
  * @param element Animate element.
- * @param allowMovieClip Whether a one-frame MovieClip is accepted (stage mask layer only).
+ * @param allowMovieClip Whether a one-frame MovieClip is accepted (mask side, either scope).
  * @returns The element when supported, else null.
  */
 function maskInstanceEligible(element, allowMovieClip) {

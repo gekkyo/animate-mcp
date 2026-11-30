@@ -133,6 +133,71 @@ const MASK_JSFL_HELPERS = `        // A filled Animate rectangle reads as an out
             }
             if (!edge || String(edge.id) !== String(firstId)) throw new Error(label + " contour did not close");
             return count;
+        }
+        /** Finds one layer by name in any timeline; inserting a layer shifts indices.
+         * @param timeline Timeline to search.
+         * @param layerName Layer name.
+         * @returns Zero-based index, or -1.
+         */
+        function timelineLayer(timeline, layerName) {
+            for (var index = 0; index < timeline.layers.length; index++) {
+                if (timeline.layers[index].name === layerName) return index;
+            }
+            return -1;
+        }
+        /** Draws one solid no-stroke rectangle on the current layer.
+         * @param rect Authored rectangle.
+         * @param color Solid fill.
+         * @returns Nothing.
+         */
+        function drawRect(rect, color) {
+            doc.selectNone();
+            fill.style = "solid";
+            fill.color = color;
+            stroke.style = "noStroke";
+            doc.setCustomFill(fill);
+            doc.setCustomStroke(stroke);
+            doc.addNewRectangle(rect, 0, false, true);
+        }
+        /** Reads one element matrix as comma-separated a,b,c,d,tx,ty.
+         * @param element Animate element.
+         * @returns Matrix text.
+         */
+        function matrixRow(element) {
+            var matrix = element && element.matrix;
+            if (!matrix) return "1,0,0,1,0,0";
+            return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(",");
+        }
+        /** Reads one element's solid interior contour hull and counts.
+         * @param element Animate element.
+         * @returns Hull text "left,top,right,bottom,contours,solids,vertices".
+         */
+        function solidHull(element) {
+            var shape = element && (element.contours ? element : element.shape);
+            if (!shape || !shape.contours) return "";
+            var contourCount = 0, solidCount = 0, vertices = 0, bounds = null;
+            for (var index = 0; index < shape.contours.length; index++) {
+                var contour = shape.contours[index];
+                if (!contour.interior) continue;
+                contourCount++;
+                if (contour.fill && String(contour.fill.style) === "solid") solidCount++;
+                var edge = contour.getHalfEdge(), firstId = edge && edge.id, guard = 0;
+                while (edge && guard++ < 128) {
+                    var vertex = edge.getVertex();
+                    vertices++;
+                    if (!bounds) bounds = { left: vertex.x, top: vertex.y, right: vertex.x, bottom: vertex.y };
+                    else {
+                        if (vertex.x < bounds.left) bounds.left = vertex.x;
+                        if (vertex.y < bounds.top) bounds.top = vertex.y;
+                        if (vertex.x > bounds.right) bounds.right = vertex.x;
+                        if (vertex.y > bounds.bottom) bounds.bottom = vertex.y;
+                    }
+                    edge = edge.getNext();
+                    if (edge && String(edge.id) === String(firstId)) break;
+                }
+            }
+            if (!bounds) return "";
+            return [bounds.left, bounds.top, bounds.right, bounds.bottom, contourCount, solidCount, vertices].join(",");
         }`;
 
 /**
@@ -354,7 +419,7 @@ ${MASK_JSFL_HELPERS}
          * @param label Failure label.
          * @returns Hull bounds, all-contour count, solid-contour count and solid vertex count.
          */
-        function solidHull(element, label) {
+        function solidHullWithLabel(element, label) {
             var rawShape = element && (element.contours ? element : element.shape);
             if (!rawShape) throw new Error(label + " drew no shape");
             var left = null, top = null, right = null, bottom = null, solidContours = 0, vertices = 0;
@@ -405,7 +470,7 @@ ${MASK_JSFL_HELPERS}
             rows.push(["mask-start", startBounds.left, startBounds.top, startBounds.right, startBounds.bottom,
                 edgeCount(startContour, "mask start shape"), String(startContour.fill.style),
                 String(startContour.fill.color)].join(TAB));
-            var endHull = solidHull(timeline.layers[maskIndex].frames[LAST].elements[0], "mask end shape");
+            var endHull = solidHullWithLabel(timeline.layers[maskIndex].frames[LAST].elements[0], "mask end shape");
             rows.push(["mask-end", endHull.contours, endHull.solidContours, endHull.vertices,
                 endHull.left, endHull.top, endHull.right, endHull.bottom].join(TAB));
             /** Reads one mask-layer frame record.
@@ -1847,20 +1912,6 @@ ${MASK_JSFL_HELPERS}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10), LAST = ${MASK_MOVING_FRAMES - 1};
         var SYMBOL = ${JSON.stringify(MASK_MOVING_SYMBOL_RECT)};
         var SYMBOL_NAME = "moving_sym";
-        /** Draws one solid rectangle into the active timeline.
-         * @param rect Authored rectangle.
-         * @param color Solid fill color.
-         * @returns Nothing.
-         */
-        function drawRect(rect, color) {
-            doc.selectNone();
-            fill.style = "solid";
-            fill.color = color;
-            stroke.style = "noStroke";
-            doc.setCustomFill(fill);
-            doc.setCustomStroke(stroke);
-            doc.addNewRectangle(rect, 0, false, true);
-        }
         /** Extends one stage layer to the exported frame count.
          * @param layerName Layer name.
          * @returns Nothing.
@@ -2361,20 +2412,6 @@ ${CONTOUR_HELPERS_JS}
 ${MASK_JSFL_HELPERS}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10), FRAMES = ${MASK_MULTIPLE_FRAMES};
         var BUILD = ${JSON.stringify(buildOrder)};
-        /** Draws one solid rectangle on the current layer.
-         * @param rect Authored rectangle.
-         * @param color Solid fill color.
-         * @returns Nothing.
-         */
-        function drawRect(rect, color) {
-            doc.selectNone();
-            fill.style = "solid";
-            fill.color = color;
-            stroke.style = "noStroke";
-            doc.setCustomFill(fill);
-            doc.setCustomStroke(stroke);
-            doc.addNewRectangle(rect, 0, false, true);
-        }
         /** Extends one stage layer to the exported frame count.
          * @param layerName Layer name.
          * @returns Nothing.
@@ -2787,20 +2824,6 @@ export function buildMultiContourMaskFixtureCode(pathURI) {
 ${CONTOUR_HELPERS_JS}
 ${MASK_JSFL_HELPERS}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10), FRAMES = ${MASK_MULTI_FRAMES};
-        /** Draws one solid no-stroke rectangle on the current layer.
-         * @param rect Authored rectangle.
-         * @param color Solid fill.
-         * @returns Nothing.
-         */
-        function drawRect(rect, color) {
-            doc.selectNone();
-            fill.style = "solid";
-            fill.color = color;
-            stroke.style = "noStroke";
-            doc.setCustomFill(fill);
-            doc.setCustomStroke(stroke);
-            doc.addNewRectangle(rect, 0, false, true);
-        }
         /** Extends one stage layer to the exported frame count.
          * @param layerName Layer name.
          * @returns Nothing.
@@ -3276,31 +3299,6 @@ ${CONTOUR_HELPERS_JS}
 ${MASK_JSFL_HELPERS}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10), SYMBOL = "sym_mask";
         var MASKED = ${JSON.stringify(MASK_SYMBOL_MASKED_RECT)};
-        /** Finds one layer by name in any timeline; inserting a layer shifts indices.
-         * @param timeline Timeline to search.
-         * @param layerName Layer name.
-         * @returns Zero-based index, or -1.
-         */
-        function timelineLayer(timeline, layerName) {
-            for (var index = 0; index < timeline.layers.length; index++) {
-                if (timeline.layers[index].name === layerName) return index;
-            }
-            return -1;
-        }
-        /** Draws one solid no-stroke rectangle on the current layer.
-         * @param rect Authored rectangle.
-         * @param color Solid fill.
-         * @returns Nothing.
-         */
-        function drawRect(rect, color) {
-            doc.selectNone();
-            fill.style = "solid";
-            fill.color = color;
-            stroke.style = "noStroke";
-            doc.setCustomFill(fill);
-            doc.setCustomStroke(stroke);
-            doc.addNewRectangle(rect, 0, false, true);
-        }
         /** Adds one clockwise (filled) rectangle contour to a drawingLayer path.
          * @param path DrawingLayer path.
          * @param rect Authored rectangle.
@@ -3340,15 +3338,6 @@ ${MASK_JSFL_HELPERS}
             path.newContour();
             addHoleContour(path, ${JSON.stringify(MASK_SYMBOL_HOLE_RECT)});
             path.makeShape(false, true);
-        }
-        /** Reads one element matrix as comma-separated a,b,c,d,tx,ty.
-         * @param element Animate element.
-         * @returns Matrix text.
-         */
-        function matrixRow(element) {
-            var matrix = element && element.matrix;
-            if (!matrix) return "1,0,0,1,0,0";
-            return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(",");
         }
         /** Reads the bounds of one contour's half-edges.
          * @param contour Interior contour.
@@ -3822,6 +3811,7 @@ export async function runMaskSection(ctx) {
     await runMaskMultiContourCase(ctx, maskDir);
     await runMaskSymbolInternalCase(ctx, maskDir);
     await runMaskMovieClipCase(ctx, maskDir);
+    await runMaskSymbolInstanceCase(ctx, maskDir);
     // Later sections export through the active document; leave the main Lottie document active.
     await restoreMainDocument(runValue, mainDocument?.pathURI);
     await writeFile(
@@ -3877,29 +3867,6 @@ ${MASK_JSFL_HELPERS}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10), SYMBOL = "mc_mask";
         var MASKED = ${JSON.stringify(MASK_MC_MASKED_RECT)};
         var SYMBOL_RECT = ${JSON.stringify(MASK_MC_SYMBOL_RECT)};
-        /** Draws one solid no-stroke rectangle on the current layer.
-         * @param rect Authored rectangle.
-         * @param color Solid fill.
-         * @returns Nothing.
-         */
-        function drawRect(rect, color) {
-            doc.selectNone();
-            fill.style = "solid";
-            fill.color = color;
-            stroke.style = "noStroke";
-            doc.setCustomFill(fill);
-            doc.setCustomStroke(stroke);
-            doc.addNewRectangle(rect, 0, false, true);
-        }
-        /** Reads one element matrix as comma-separated a,b,c,d,tx,ty.
-         * @param element Animate element.
-         * @returns Matrix text.
-         */
-        function matrixRow(element) {
-            var matrix = element && element.matrix;
-            if (!matrix) return "1,0,0,1,0,0";
-            return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].join(",");
-        }
         /** Reads the post-restore fixture rows.
          * @returns Tab-delimited layer, symbol, pose, contour, masked and document rows.
          */
@@ -4001,16 +3968,7 @@ export function movieClipMaskPoses(readback) {
     assert.ok(symbol && poseRow && maskedRow, "the MovieClip mask readback rows exist");
     const inner = poseMatrix(symbol, 6);
     const pose = poseMatrix(poseRow, 1);
-    // The instance matrix places the symbol; the inner element matrix places its raw shape.
-    const composed = {
-        a: pose.a * inner.a + pose.c * inner.b,
-        b: pose.b * inner.a + pose.d * inner.b,
-        c: pose.a * inner.c + pose.c * inner.d,
-        d: pose.b * inner.c + pose.d * inner.d,
-        tx: pose.a * inner.tx + pose.c * inner.ty + pose.tx,
-        ty: pose.b * inner.tx + pose.d * inner.ty + pose.ty,
-    };
-    const quad = stageQuad(rowRectAt(symbol, 7), composed);
+    const quad = stageQuad(rowRectAt(symbol, 7), composeMatrix(pose, inner));
     return { quad, bounds: quadRect(quad), masked: rowRectAt(maskedRow, 1), pose };
 }
 
@@ -4262,4 +4220,423 @@ async function runMaskMovieClipCase(ctx, maskDir) {
         )}\n`,
     );
     console.log(`One-frame MovieClip mask read back, exported and compared (${clipDir}).`);
+}
+
+export const MASK_SYMBOL_INSTANCE_DOCUMENT_NAME = "lottie-mask-symbol-instance-smoke";
+/** Exported frames of the symbol-internal instance mask fixture. */
+export const MASK_SYMBOL_INSTANCE_FRAMES = 1;
+/** Symbol-local blue masked rectangle inside each outer definition. */
+export const MASK_SYMBOL_INSTANCE_MASKED_RECT = { left: 20, top: 20, right: 460, bottom: 160 };
+/** The inner mask symbol's one raw rectangle. */
+export const MASK_SYMBOL_INSTANCE_SHAPE = { left: 0, top: 0, right: 80, bottom: 60 };
+/** Pose of the inner mask instance inside the outer definition. */
+export const MASK_SYMBOL_INSTANCE_POSE = { x: 120, y: 45, scaleX: 1.2, scaleY: 0.8, rotation: 20 };
+/** Stage placement of each outer definition (separate bands inside the 550x400 stage). */
+export const MASK_SYMBOL_INSTANCE_STAGE = { G: { x: 40, y: 20 }, MC: { x: 40, y: 220 } };
+
+/**
+ * Builds the symbol-internal instance mask fixture: an outer Graphic with a static Graphic mask
+ * instance and an outer MovieClip with a one-frame MovieClip mask instance, each over one blue raw
+ * rectangle inside the definition, placed on the stage in separate bands.
+ * @param {string} pathURI Exact disposable document URI.
+ * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
+ */
+export function buildSymbolInstanceMaskFixtureCode(pathURI) {
+    return `(function () {
+        var doc = fl.getDocumentDOM();
+        if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected symbol instance mask document");
+        var fill = doc.getCustomFill("toolbar"), stroke = doc.getCustomStroke("toolbar");
+        if (!fill || !stroke) throw new Error("Could not record toolbar styles");
+        var originalFillStyle = fill.style, originalFillColor = fill.color, originalStrokeStyle = stroke.style;
+        var operationError = null, restoreError = null;
+${CONTOUR_HELPERS_JS}
+${MASK_JSFL_HELPERS}
+        var TAB = String.fromCharCode(9), LF = String.fromCharCode(10);
+        var MASKED = ${JSON.stringify(MASK_SYMBOL_INSTANCE_MASKED_RECT)};
+        var SHAPE = ${JSON.stringify(MASK_SYMBOL_INSTANCE_SHAPE)};
+        var POSE = ${JSON.stringify(MASK_SYMBOL_INSTANCE_POSE)};
+        var CASES = [
+            { tag: "G", outer: "sym_g", inner: "g_mask_inner", stageName: "inst_g", pose: ${JSON.stringify(MASK_SYMBOL_INSTANCE_STAGE.G)} },
+            { tag: "MC", outer: "sym_mc", inner: "mc_mask_inner", stageName: "inst_mc", pose: ${JSON.stringify(MASK_SYMBOL_INSTANCE_STAGE.MC)} }
+        ];
+        /** Creates one Library symbol and opens its timeline.
+         * @param itemType Library item type.
+         * @param name Item name.
+         * @returns The symbol timeline.
+         */
+        function openItem(itemType, name) {
+            if (!doc.library.addNewItem(itemType, name)) throw new Error(name + " not created");
+            doc.library.editItem(name);
+            return doc.getTimeline();
+        }
+        /** Leaves the open symbol timeline.
+         * @returns Nothing.
+         */
+        function closeItem() {
+            doc.exitEditMode();
+        }
+        /** Places one item on a stage layer with a translation pose.
+         * @param stage Stage timeline.
+         * @param layerName Stage layer.
+         * @param itemName Library item.
+         * @param pose Translation pose.
+         * @returns Nothing.
+         */
+        function placeOn(stage, layerName, itemName, pose) {
+            stage.currentLayer = timelineLayer(stage, layerName);
+            stage.currentFrame = 0;
+            doc.selectNone();
+            if (!doc.library.addItemToDocument({ x: 0, y: 0 }, itemName)) throw new Error(itemName + " not placed");
+            var element = stage.layers[timelineLayer(stage, layerName)].frames[0].elements[0];
+            element.x = pose.x;
+            element.y = pose.y;
+        }
+        /** Authors one outer definition: masked raw shape under a mask layer holding the inner item.
+         * @param itemType Outer item type.
+         * @param outerName Outer item name.
+         * @param innerName Inner mask item name.
+         * @returns Nothing.
+         */
+        function authorOuter(itemType, outerName, innerName) {
+            var outer = openItem(itemType, outerName);
+            outer.currentFrame = 0;
+            outer.currentLayer = 0;
+            outer.layers[0].name = "masked_shape";
+            drawRect(MASKED, "#0000FF");
+            outer.currentLayer = timelineLayer(outer, "masked_shape");
+            outer.currentFrame = 0;
+            outer.addNewLayer("mask_shape", "mask", true);
+            outer.layers[timelineLayer(outer, "masked_shape")].layerType = "masked";
+            outer.currentLayer = timelineLayer(outer, "mask_shape");
+            outer.currentFrame = 0;
+            if (!doc.library.addItemToDocument({ x: 0, y: 0 }, innerName)) throw new Error(innerName + " not placed");
+            var element = outer.layers[timelineLayer(outer, "mask_shape")].frames[0].elements[0];
+            element.scaleX = POSE.scaleX;
+            element.scaleY = POSE.scaleY;
+            element.rotation = POSE.rotation;
+            element.x = POSE.x;
+            element.y = POSE.y;
+            closeItem();
+        }
+        var rows = [];
+        var readFixtureRows = function () {
+            var stage = doc.getTimeline();
+            for (var caseIndex = 0; caseIndex < CASES.length; caseIndex++) {
+                var entry = CASES[caseIndex];
+                var stageElement = stage.layers[timelineLayer(stage, entry.stageName)].frames[0].elements[0];
+                var outerItem = stageElement.libraryItem, outer = outerItem.timeline;
+                rows.push(["stagePose", entry.tag, matrixRow(stageElement)].join(TAB));
+                rows.push(["outer", entry.tag, String(outerItem.name), String(outerItem.itemType),
+                    String(outer.frameCount), String(outer.layers.length)].join(TAB));
+                for (var layerIndex = 0; layerIndex < outer.layers.length; layerIndex++) {
+                    var layer = outer.layers[layerIndex], parent = layer.parentLayer || null;
+                    var frame = layer.frames && layer.frames[0] ? layer.frames[0] : null;
+                    rows.push(["outerLayer", entry.tag, layerIndex, layer.name, String(layer.layerType),
+                        parent ? String(parent.name) : "", String(frame && frame.elements ? frame.elements.length : 0)].join(TAB));
+                }
+                var maskElement = outer.layers[timelineLayer(outer, "mask_shape")].frames[0].elements[0];
+                var innerItem = maskElement.libraryItem, inner = innerItem.timeline;
+                var innerElement = inner.layers[0].frames[0].elements[0];
+                rows.push(["maskInstance", entry.tag, String(innerItem.name), String(innerItem.itemType),
+                    String(maskElement.symbolType || innerItem.itemType), matrixRow(maskElement)].join(TAB));
+                rows.push(["inner", entry.tag, String(inner.frameCount), String(inner.layers.length),
+                    String(inner.layers[0].layerType), matrixRow(innerElement), solidHull(innerElement)].join(TAB));
+                rows.push(["masked", entry.tag,
+                    solidHull(outer.layers[timelineLayer(outer, "masked_shape")].frames[0].elements[0])].join(TAB));
+            }
+            rows.push(["document", String(doc.backgroundColor), String(doc.width), String(doc.height),
+                String(doc.type)].join(TAB));
+            return rows.join(LF);
+        };
+        try {
+            doc.backgroundColor = "#FFFFFF";
+            doc.width = ${WIDTH};
+            doc.height = ${HEIGHT};
+            doc.frameRate = ${FRAME_RATE};
+            var inner = openItem("graphic", "g_mask_inner");
+            drawRect(SHAPE, "#FF00FF");
+            closeItem();
+            inner = openItem("movie clip", "mc_mask_inner");
+            drawRect(SHAPE, "#FF00FF");
+            closeItem();
+            authorOuter("graphic", "sym_g", "g_mask_inner");
+            authorOuter("movie clip", "sym_mc", "mc_mask_inner");
+            var stage = doc.getTimeline();
+            stage.currentFrame = 0;
+            stage.currentLayer = 0;
+            stage.layers[0].name = "inst_g";
+            placeOn(stage, "inst_g", "sym_g", CASES[0].pose);
+            stage.currentLayer = timelineLayer(stage, "inst_g");
+            stage.currentFrame = 0;
+            stage.addNewLayer("inst_mc", "normal", true);
+            stage.currentLayer = timelineLayer(stage, "inst_mc");
+            stage.currentFrame = 0;
+            placeOn(stage, "inst_mc", "sym_mc", CASES[1].pose);
+            stage.currentFrame = 0;
+        } catch (error) {
+            operationError = String(error);
+        } finally {
+            try {
+                doc.selectNone();
+                fill.style = originalFillStyle;
+                fill.color = originalFillColor;
+                stroke.style = originalStrokeStyle;
+                doc.setCustomFill(fill);
+                doc.setCustomStroke(stroke);
+            } catch (error) {
+                restoreError = String(error);
+            }
+        }
+        if (restoreError) throw new Error("Toolbar fill/stroke restore failed: " + restoreError);
+        if (operationError) throw new Error(operationError);
+        doc.selectNone();
+        return readFixtureRows();
+    })()`;
+}
+
+/**
+ * Reads the two composed windows a symbol-internal instance mask produces from the readback.
+ * @param {string} readback Tab-delimited fixture readback rows.
+ * @returns {Record<string, { quad: PointPair[], bounds: Rect, masked: Rect, symbolQuad: PointPair[] }>} Per case.
+ */
+export function symbolInstanceMaskPoses(readback) {
+    const rows = readbackRows(readback);
+    const cases = ["G", "MC"];
+    /** @type {Record<string, { quad: PointPair[], bounds: Rect, masked: Rect, symbolQuad: PointPair[] }>} */
+    const result = {};
+    for (const tag of cases) {
+        const outer = rows("outer").find((row) => row[1] === tag);
+        const instance = rows("maskInstance").find((row) => row[1] === tag);
+        const inner = rows("inner").find((row) => row[1] === tag);
+        const masked = rows("masked").find((row) => row[1] === tag);
+        const stagePose = rows("stagePose").find((row) => row[1] === tag);
+        assert.ok(
+            outer && instance && inner && masked && stagePose,
+            `${tag}: symbol-instance mask readback rows exist`,
+        );
+        const hull = rowRectAt(String(inner[6]).split(","), 0);
+        const innerMatrix = poseMatrix(inner, 5);
+        const instanceMatrix = poseMatrix(instance, 5);
+        const stageMatrix = poseMatrix(stagePose, 2);
+        const symbolQuad = stageQuad(hull, composeMatrix(instanceMatrix, innerMatrix));
+        const stageQuadPoints = stageQuad(hull, composeMatrix(stageMatrix, composeMatrix(instanceMatrix, innerMatrix)));
+        result[tag] = {
+            quad: stageQuadPoints,
+            bounds: quadRect(stageQuadPoints),
+            masked: quadRect(stageQuad(rowRectAt(String(masked[2]).split(","), 0), stageMatrix)),
+            symbolQuad,
+        };
+    }
+    return result;
+}
+
+/**
+ * Composes two affine matrices (outer after inner).
+ * @param {Matrix} outer Outer matrix.
+ * @param {Matrix} inner Inner matrix.
+ * @returns {Matrix} Composed matrix.
+ */
+function composeMatrix(outer, inner) {
+    return {
+        a: outer.a * inner.a + outer.c * inner.b,
+        b: outer.b * inner.a + outer.d * inner.b,
+        c: outer.a * inner.c + outer.c * inner.d,
+        d: outer.b * inner.c + outer.d * inner.d,
+        tx: outer.a * inner.tx + outer.c * inner.ty + outer.tx,
+        ty: outer.b * inner.tx + outer.d * inner.ty + outer.ty,
+    };
+}
+
+/**
+ * Asserts the symbol-internal instance mask readback: outer item type/frame, the pair, one instance,
+ * a one-frame one-contour inner item and the masked rectangle.
+ * @param {string} readback Tab-delimited fixture readback rows.
+ * @returns {Record<string, { quad: PointPair[], bounds: Rect, masked: Rect, symbolQuad: PointPair[] }>} Per case.
+ */
+export function assertSymbolInstanceMaskReadback(readback) {
+    const rows = readbackRows(readback);
+    for (const [tag, outerType] of [
+        ["G", "graphic"],
+        ["MC", "movie clip"],
+    ]) {
+        const outer = rows("outer").find((row) => row[1] === tag);
+        assert.ok(outer, `${tag}: outer definition reads back`);
+        assert.equal(outer[2], tag === "G" ? "sym_g" : "sym_mc");
+        assert.equal(outer[3], outerType, `${tag}: outer item type reads back`);
+        assert.equal(outer[4], "1", `${tag}: outer definition holds one frame`);
+        const layers = rows("outerLayer").filter((row) => row[1] === tag);
+        const maskLayer = layers.find((row) => row[3] === "mask_shape");
+        const maskedLayer = layers.find((row) => row[3] === "masked_shape");
+        assert.ok(maskLayer && maskedLayer, `${tag}: both layers read back`);
+        assert.equal(maskLayer[4], "mask");
+        assert.equal(maskedLayer[4], "masked");
+        assert.equal(maskedLayer[5], "mask_shape", `${tag}: masked layer parent is the mask layer`);
+        assert.equal(maskLayer[6], "1", `${tag}: mask layer holds one instance`);
+        const instance = rows("maskInstance").find((row) => row[1] === tag);
+        assert.ok(instance, `${tag}: mask instance reads back`);
+        assert.equal(instance[4], tag === "G" ? "graphic" : "movie clip");
+        const inner = rows("inner").find((row) => row[1] === tag);
+        assert.ok(inner, `${tag}: inner definition reads back`);
+        assert.equal(inner[2], "1", `${tag}: inner item holds one frame`);
+        assert.equal(inner[3], "1", `${tag}: inner item holds one layer`);
+        assert.equal(inner[4], "normal");
+        const hull = rowRectAt(String(inner[6]).split(","), 0);
+        assert.ok(sameRect(hull, MASK_SYMBOL_INSTANCE_SHAPE, 0.05), `${tag}: inner raw rectangle reads back`);
+        const maskedRow = rows("masked").find((row) => row[1] === tag);
+        assert.ok(maskedRow, `${tag}: masked rectangle reads back`);
+        const masked = rowRectAt(String(maskedRow[2]).split(","), 0);
+        assert.ok(sameRect(masked, MASK_SYMBOL_INSTANCE_MASKED_RECT, 0.01), `${tag}: masked rectangle reads back`);
+    }
+    const document = rows("document")[0];
+    assert.equal(document[4], "htmlcanvas");
+    return symbolInstanceMaskPoses(readback);
+}
+
+/**
+ * Asserts the exported comps: each masked layer carries the symbol-local composed quad as one static
+ * additive mask, and the root holds one precomp layer per outer definition.
+ * @param {LottieAnimation & { assets?: { id: string, layers: LottieLayer[] }[] }} animation Exported Lottie JSON.
+ * @param {Record<string, { symbolQuad: PointPair[] }>} poses Per-case composed windows.
+ * @returns {void}
+ */
+export function assertSymbolInstanceMaskJson(animation, poses) {
+    assert.equal(animation.layers.length, 2, "both outer definitions export one precomp layer");
+    assert.deepEqual([...animation.layers.map((layer) => /** @type {{ refId?: string }} */ (layer).refId)].sort(), [
+        "comp_sym_g",
+        "comp_sym_mc",
+    ]);
+    for (const [tag, id] of [
+        ["G", "comp_sym_g"],
+        ["MC", "comp_sym_mc"],
+    ]) {
+        const asset = (animation.assets ?? []).find((candidate) => candidate.id === id);
+        assert.ok(asset, `${tag}: shared comp exists`);
+        const maskedLayer = asset.layers.find((layer) => layer.hasMask === true);
+        assert.ok(maskedLayer, `${tag}: masked layer carries hasMask`);
+        const masks = maskedLayer.masksProperties ?? [];
+        assert.equal(masks.length, 1, `${tag}: one mask entry`);
+        assert.equal(masks[0].mode, "a");
+        assert.equal(masks[0].pt.a, 0, `${tag}: static mask`);
+        const exported = /** @type {Path} */ (masks[0].pt.k).v;
+        const expected = poses[tag].symbolQuad;
+        assert.equal(exported.length, expected.length, `${tag}: vertex count matches`);
+        const matched = new Set();
+        for (const [index, point] of exported.entries()) {
+            const match = expected.findIndex(
+                (candidate, candidateIndex) =>
+                    !matched.has(candidateIndex) &&
+                    Math.abs(candidate[0] - point[0]) <= 1 &&
+                    Math.abs(candidate[1] - point[1]) <= 1,
+            );
+            assert.ok(match >= 0, `${tag}: mask vertex ${index} matches the symbol-local composed quad`);
+            matched.add(match);
+        }
+    }
+}
+
+/**
+ * Builds one disposable Canvas document with an instance mask inside a Graphic and inside a
+ * MovieClip definition, asserts its readback and probes, exports it, checks the comp masks, publishes
+ * it and compares the published clip with lottie-web.
+ * @param {MaskContext} ctx Shared scenario context.
+ * @param {string} maskDir Mask section evidence directory.
+ * @returns {Promise<void>} Resolves when the symbol-instance mask case is recorded.
+ */
+async function runMaskSymbolInstanceCase(ctx, maskDir) {
+    const { runJsfl, runValue, runExportLottie, publishDocument, browserMetadata, logPath } = ctx;
+    const symbolDir = join(maskDir, "symbol-instance");
+    await Promise.all([
+        mkdir(join(symbolDir, "lottie"), { recursive: true }),
+        mkdir(join(symbolDir, "lottie-png"), { recursive: true }),
+        mkdir(join(symbolDir, "difference-png"), { recursive: true }),
+    ]);
+    const document = await createSavedHtmlCanvasDocument(
+        runJsfl,
+        pathToFileURL(join(symbolDir, `${MASK_SYMBOL_INSTANCE_DOCUMENT_NAME}.fla`)).href,
+    );
+    ctx.maskDocuments.push(document);
+    const readback = String(
+        await runValue(buildSymbolInstanceMaskFixtureCode(document.pathURI), "create symbol-instance mask fixture"),
+    );
+    await writeFile(join(symbolDir, "fixture-readback.tsv"), `${readback}\n`);
+    const poses = assertSymbolInstanceMaskReadback(readback);
+    /** @type {Record<string, ReturnType<typeof movieClipMaskProbes>>} */
+    const probes = {};
+    for (const tag of ["G", "MC"]) {
+        probes[tag] = movieClipMaskProbes(poses[tag]);
+    }
+    await saveMaskDocument(runValue, document.pathURI);
+    const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
+    /** @type {ExportResult} */
+    const exported = requireToolSuccess(
+        await runExportLottie({ outputDir: join(symbolDir, "lottie") }),
+        "export_lottie symbol-instance mask",
+    );
+    assert.equal(
+        exported.frameCount,
+        MASK_SYMBOL_INSTANCE_FRAMES,
+        "the symbol-instance mask fixture exports one frame",
+    );
+    assert.ok(
+        !exported.diagnostics.some(({ kind }) => kind === "mask"),
+        `the supported symbol-instance masks report no mask diagnostic: ${JSON.stringify(exported.diagnostics)}`,
+    );
+    const animationPath = exported.path;
+    const animation = JSON.parse(await readFile(animationPath, "utf8"));
+    assertSymbolInstanceMaskJson(animation, poses);
+    await assertTweenDocumentUnchanged(runValue, document.pathURI, stateBefore);
+    const published = requireToolSuccess(
+        await publishDocument({ document: document.name }),
+        "publish Canvas symbol-instance mask movie",
+    );
+    assert.equal(published.ok, true, "Canvas publish did not report ok:true");
+    const htmlPath = join(symbolDir, `${MASK_SYMBOL_INSTANCE_DOCUMENT_NAME}.html`);
+    assert.ok(
+        (await readFile(htmlPath).catch(() => null)) !== null,
+        `publish wrote no HTML beside the FLA: ${htmlPath}`,
+    );
+    const capture = await capturePublishedFrames(
+        htmlPath,
+        symbolDir,
+        browserMetadata.browserPath,
+        { width: WIDTH, height: HEIGHT },
+        { frameCount: MASK_SYMBOL_INSTANCE_FRAMES, frameRate: FRAME_RATE },
+    );
+    /** @type {RenderResult} */
+    const renderResult = await renderAndCompare(
+        animation,
+        browserMetadata.playerBytes,
+        browserMetadata.browserPath,
+        capture.framePaths,
+        {
+            outputDir: symbolDir,
+            renderedDir: join(symbolDir, "lottie-png"),
+            differenceDir: join(symbolDir, "difference-png"),
+            logPath,
+            frameCount: MASK_SYMBOL_INSTANCE_FRAMES,
+        },
+    );
+    const publishedPng = PNG.sync.read(await readFile(capture.framePaths[0]));
+    const renderedPng = PNG.sync.read(await readFile(join(symbolDir, "lottie-png", "frame-00.png")));
+    for (const tag of ["G", "MC"]) {
+        assertMovieClipMaskFramePng(publishedPng, `the published Canvas movie (${tag})`, probes[tag]);
+        assertMovieClipMaskFramePng(renderedPng, `the lottie-web render (${tag})`, probes[tag]);
+    }
+    await writeFile(
+        join(symbolDir, "summary.json"),
+        `${JSON.stringify(
+            {
+                status: "pass",
+                readback,
+                animationPath,
+                publishedHtml: htmlPath,
+                quads: Object.fromEntries(["G", "MC"].map((tag) => [tag, poses[tag].quad])),
+                probes,
+                frames: renderResult.frames.map(({ frame, metrics, status }) => ({ frame, status, metrics })),
+            },
+            null,
+            2,
+        )}\n`,
+    );
+    console.log(`Symbol-internal instance mask read back, exported and compared (${symbolDir}).`);
 }
