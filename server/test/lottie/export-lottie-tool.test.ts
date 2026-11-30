@@ -34,7 +34,13 @@ test("export_lottie writes a moving solid rectangle as hold-key Lottie beside th
     try {
         assert.equal(called.result.isError, undefined, JSON.stringify(called.result));
         const outputPath = join(directory, "lottie", "movie.json");
-        const animation = JSON.parse(await readFile(outputPath, "utf8"));
+        const content = await readFile(outputPath, "utf8");
+        const animation = JSON.parse(content);
+        assert.equal(
+            content,
+            `${JSON.stringify(animation)}\n`,
+            "the exported JSON is minified with one trailing newline",
+        );
         assert.equal(animation.fr, 24);
         assert.equal(animation.w, 550);
         assert.equal(animation.h, 400);

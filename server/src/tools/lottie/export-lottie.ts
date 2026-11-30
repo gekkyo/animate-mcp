@@ -56,7 +56,7 @@ export const exportLottieTool: ToolDefinition<typeof EXPORT_LOTTIE_INPUT> = {
         const outputName = `${basename(converted.path ? converted.path : converted.name, extname(converted.path || converted.name))}.json`;
         const outputPath = join(outputFolder, outputName);
         await mkdir(dirname(outputPath), { recursive: true });
-        const content = `${JSON.stringify(converted.animation, null, 2)}\n`;
+        const content = `${JSON.stringify(converted.animation)}\n`;
         let writtenPath = outputPath;
         if (onConflict === "overwrite") {
             // Write beside the target, then rename, so a failed write never truncates the existing file.
