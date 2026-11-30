@@ -17,6 +17,8 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 - A new export path states its side effects on the export flow (copy, dirty-state, saved/never-saved document) and tests each branch; a mask path that forces the copy was found only in review.
 - Run long commands with `background: true` and wait for the completion notice; never `sleep` or poll.
 - Before authoring a probe or fixture that calls `createMotionObject`, read the modal notes in `docs/animate-quirks.md` (never on a raw-shape layer; one instance per tween frame).
+- A pure-move lane (split/rename) reports: declaration-level old-vs-new comparison, export set equality, order of side effects (file writes, logs), and any lint autofix that edited a body.
+- Review briefs say scratch files go to `$TMPDIR`, never the repo.
 
 ## Wire formats
 
