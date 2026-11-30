@@ -221,7 +221,7 @@ function extractScope(state, scopeKey, scopeTimeline, from, to, isStage, resetTo
     var previousTimeline = null;
     // The supported mask pair is resolved once per scope; every retry reads the same layers, and an
     // unsupported pair keeps the existing omission and `mask` diagnostic.
-    var maskPlans = readMaskPlans(state, scopeTimeline, from, to, isStage);
+    var maskPlans = readMaskPlans(state, scopeTimeline, from, to, isStage, scopeKey);
     // Omissions recorded before this scope stay; a discarded slot retry must roll back its own.
     var motionOmittedBaseline = state.motionOmittedCount;
     scopeTimelines[scopeMapKey(scopeKey)] = scopeTimeline;

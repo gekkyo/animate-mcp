@@ -374,6 +374,8 @@ function symbolHasTween(state, instance, elapsedFrame, ancestors) {
     var found = false;
     for (var symbolLayer = 0; symbolLayer < symbolTimeline.layers.length; symbolLayer++) {
         var symbolLayerInfo = symbolTimeline.layers[symbolLayer];
+        // A mask pair is read as contours, not as a definition; scanItem records an owning item
+        // whose mask pair has a convertible Classic span, so the walk does not descend into it.
         if (symbolLayerInfo.layerType === "mask" || symbolLayerInfo.layerType === "masked") continue;
         var frame = symbolLayerInfo.frames[innerFrame];
         var elements = frame ? frame.elements : null;
@@ -412,14 +414,13 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
                 // A stage mask's Shape span and a Classic span on a readable single-frame Graphic or
                 // MovieClip are converted on the disposable copy so every frame carries its own mask
                 // contour; every other mask span stays omitted.
-                if (frame.tweenType === "shape" ||
-                    (frame.tweenType === "motion" && maskInstanceFrame(frame, true))) found = true;
+                if (frame.tweenType === "shape" || maskClassicFrame(frame, true)) found = true;
                 continue;
             }
             if (layer.layerType === "masked") {
                 // The masked layer's Classic span on a readable single-frame Graphic is the moving
                 // content the mask plan reads from the converted copy; a MovieClip stays omitted.
-                if (frame.tweenType === "motion" && maskInstanceFrame(frame, false)) found = true;
+                if (maskClassicFrame(frame, false)) found = true;
                 continue;
             }
             if (isBakeableTween(frame)) found = true;
@@ -667,6 +668,30 @@ function maskInstanceFrame(frame, allowMovieClip) {
 }
 
 /**
+ * Prefixes one mask-pair layer's converted-span records for a plain-object map.
+ * The key carries the scope: the stage and every Library item reuse layer indexes, and a Library
+ * item named like a number would collide with a bare layer index.
+ * @param scope Library item name, or an empty string for the main timeline.
+ * @param layerIndex Zero-based mask or masked layer index.
+ * @returns Map key for that layer's converted spans.
+ */
+function maskSpanKey(scope, layerIndex) {
+    return scopeMapKey(scope) + "|" + layerIndex;
+}
+
+/**
+ * Tells whether one mask-pair frame starts a Classic span the export converts.
+ * Only a readable single-frame Graphic (or, on the mask layer, MovieClip) instance qualifies; a
+ * Shape span stays stage-only and a Motion span is outside the mask slice.
+ * @param frame Layer frame record.
+ * @param isMaskLayer Whether the layer is the mask layer of its pair.
+ * @returns True when the frame starts a convertible Classic mask span.
+ */
+function maskClassicFrame(frame, isMaskLayer) {
+    return !!frame && frame.tweenType === "motion" && !!maskInstanceFrame(frame, isMaskLayer);
+}
+
+/**
  * Tells whether an instance can become an instance row in the current scope.
  * A MovieClip row is limited to the stage: a nested clip would follow its parent's time remap
  * and wrap or freeze with it, while a published nested clip plays on its own.
@@ -726,7 +751,19 @@ function scanItem(state, item, ancestors, planChildren) {
     var symbolTimeline = item.timeline;
     for (var layerIndex = 0; layerIndex < symbolTimeline.layers.length; layerIndex++) {
         var layer = symbolTimeline.layers[layerIndex];
-        if (layer.layerType === "mask" || layer.layerType === "masked") continue;
+        var layerType = layer.layerType;
+        if (layerType === "mask" || layerType === "masked") {
+            // A mask pair's Classic instance span is converted on the copy, so the owning item must
+            // be baked; its content is read as a contour, so the scan does not descend into it.
+            for (var maskFrameIndex = 0; maskFrameIndex < symbolTimeline.frameCount; maskFrameIndex++) {
+                if (maskClassicFrame(layer.frames[maskFrameIndex], layerType === "mask")) {
+                    tweenItems[key] = item.name;
+                    state.plannedTween = true;
+                    break;
+                }
+            }
+            continue;
+        }
         for (var frameIndex = 0; frameIndex < symbolTimeline.frameCount; frameIndex++) {
             var frame = layer.frames[frameIndex];
             if (!frame) continue;

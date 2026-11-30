@@ -27,6 +27,8 @@ import {
     assertSymbolInstanceMaskReadback,
     assertSymbolInternalMaskJson,
     assertSymbolInternalMaskReadback,
+    assertSymbolTweenMaskJson,
+    assertSymbolTweenMaskReadback,
     assertTweenMovementMatchesReadback,
     buildInstanceMaskFixtureCode,
     buildMovieClipMaskFixtureCode,
@@ -37,6 +39,7 @@ import {
     buildStaticMaskFixtureCode,
     buildSymbolInstanceMaskFixtureCode,
     buildSymbolInternalMaskFixtureCode,
+    buildSymbolTweenMaskFixtureCode,
     instanceMaskFixturePoses,
     MASK_INSTANCE_FRAMES,
     MASK_INSTANCE_SYMBOL_RECT,
@@ -47,7 +50,6 @@ import {
     MASK_MOVING_MASK_RECT,
     MASK_MOVING_START_X,
     MASK_MOVING_SYMBOL_RECT,
-    MASK_MULTI_FRAMES,
     MASK_MULTI_HOLE_RECT,
     MASK_MULTI_MASKED_RECT,
     MASK_MULTI_RECT_A,
@@ -60,6 +62,10 @@ import {
     MASK_SYMBOL_INSTANCE_MASKED_RECT,
     MASK_SYMBOL_MASKED_RECT,
     MASK_SYMBOL_RING_RECT,
+    MASK_SYMBOL_TWEEN_CONTENT_RECT,
+    MASK_SYMBOL_TWEEN_MASK_X,
+    MASK_SYMBOL_TWEEN_MASKED_RECT,
+    MASK_SYMBOL_TWEEN_SHAPE,
     MASK_TWEEN_END_POINTS,
     MASK_TWEEN_FRAMES,
     MASK_TWEEN_MASKED_RECT,
@@ -68,6 +74,7 @@ import {
     movieClipMaskPoses,
     movieClipMaskProbes,
     symbolInstanceMaskPoses,
+    symbolTweenMaskPoses,
 } from "../smoke/lib/lottie/render/sections-mask.mjs";
 import { assertMotionBoundsFixtureState, assertTweenDocumentUnchanged } from "../smoke/lib/lottie/tween/assertions.mjs";
 import { compareLottieFrames, toolHandler } from "../smoke/lib/smoke-lib.mjs";
@@ -1472,4 +1479,150 @@ test("symbol-instance mask JSON assertion checks both shared comps", () => {
         () => assertSymbolInstanceMaskJson({ ...animation, layers: [{ refId: "comp_sym_g" }] }, poses),
         /one precomp layer/,
     );
+});
+
+test("symbol-tween mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildSymbolTweenMaskFixtureCode("file:///tmp/lottie-mask-symbol-tween-smoke.fla");
+    assert.match(code, /String\.fromCharCode\(10\)/);
+    assert.match(code, /openItem\("graphic", "g_mask_inner"\)/);
+    assert.match(code, /openItem\("graphic", "g_content_inner"\)/);
+    assert.match(code, /authorMaskMove\(\)/);
+    assert.match(code, /authorContentMove\(\)/);
+    assert.match(code, /createMotionTween\(0, LAST\)/);
+    assert.doesNotMatch(code, /JSON\./);
+    const directory = await mkdtemp(join(tmpdir(), "mask-symbol-tween-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+/**
+ * Builds the readback rows the live Classic-tweened symbol mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function symbolTweenMaskReadback() {
+    const last = 3;
+    return [
+        "stagePose\tmask\t1,0,0,1,20,20",
+        "stagePose\tcontent\t1,0,0,1,20,240",
+        "outer\tmask\tsym_mask_tween\tgraphic\t4",
+        "outer\tcontent\tsym_content_tween\tgraphic\t4",
+        "layer\tmask\tmask_shape\tmask\t\t1",
+        "layer\tmask\tmasked_shape\tmasked\tmask_shape\t1",
+        "layer\tcontent\tmask_shape\tmask\t\t1",
+        "layer\tcontent\tmasked_shape\tmasked\tmask_shape\t1",
+        `span\tmask\t0\t${last}\tmotion\t0`,
+        `span\tcontent\t0\t${last}\tmotion\t0`,
+        `pose\tmask\t0\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.start},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.start}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tmotion\t0`,
+        `pose\tmask\t${last}\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tnone\t${last}`,
+        "pose\tcontent\t0\t1,0,0,1,0,0\t0\t0\tmotion\t0",
+        `pose\tcontent\t${last}\t1,0,0,1,40,0\t40\t0\tnone\t${last}`,
+        `maskInstance\tmask\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.start},${MASK_SYMBOL_TWEEN_MASK_X.y}\tg_mask_inner`,
+        "maskInstance\tcontent\t1,0,0,1,20,20\tg_mask_inner",
+        `masked\tmask\tshape\t1,0,0,1,0,0\t${MASK_SYMBOL_TWEEN_MASKED_RECT.left},${MASK_SYMBOL_TWEEN_MASKED_RECT.top},${MASK_SYMBOL_TWEEN_MASKED_RECT.right},${MASK_SYMBOL_TWEEN_MASKED_RECT.bottom},1,1,4`,
+        "masked\tcontent\tinstance\t1,0,0,1,0,0\t",
+        `inner\tg_mask_inner\t1\t1,0,0,1,0,0\t${MASK_SYMBOL_TWEEN_SHAPE.left},${MASK_SYMBOL_TWEEN_SHAPE.top},${MASK_SYMBOL_TWEEN_SHAPE.right},${MASK_SYMBOL_TWEEN_SHAPE.bottom},1,1,4`,
+        `inner\tg_content_inner\t1\t1,0,0,1,0,0\t${MASK_SYMBOL_TWEEN_CONTENT_RECT.left},${MASK_SYMBOL_TWEEN_CONTENT_RECT.top},${MASK_SYMBOL_TWEEN_CONTENT_RECT.right},${MASK_SYMBOL_TWEEN_CONTENT_RECT.bottom},1,1,4`,
+        "document\t#FFFFFF\t550\t400\thtmlcanvas\t4",
+    ].join("\n");
+}
+
+/** Reads the axis-aligned bounds of one quad.
+ * @param {number[][]} quad Corner points.
+ * @returns {{left:number,top:number,right:number,bottom:number}} Bounds.
+ */
+function symbolTweenBounds(quad) {
+    const xs = quad.map(([x]) => x);
+    const ys = quad.map(([, y]) => y);
+    return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+}
+
+test("symbol-tween mask readback derives both moving windows", () => {
+    const poses = assertSymbolTweenMaskReadback(symbolTweenMaskReadback());
+    // Stage (20,20) + mask instance (40,20) over the 80x60 contour.
+    const start = symbolTweenBounds(poses.mask.startQuad);
+    const end = symbolTweenBounds(poses.mask.endQuad);
+    assert.ok(Math.abs(start.left - 60) <= 1 && Math.abs(start.right - 140) <= 1, JSON.stringify(start));
+    assert.ok(Math.abs(end.left - 220) <= 1 && Math.abs(end.right - 300) <= 1, JSON.stringify(end));
+    // Stage (20,240) + static mask instance (20,20) over the same contour.
+    const staticMask = symbolTweenBounds(poses.content.staticWindow);
+    assert.ok(Math.abs(staticMask.left - 40) <= 1 && Math.abs(staticMask.top - 260) <= 1, JSON.stringify(staticMask));
+    const contentEnd = symbolTweenBounds(poses.content.endQuad);
+    assert.ok(Math.abs(contentEnd.left - 60) <= 1 && Math.abs(contentEnd.right - 120) <= 1, JSON.stringify(contentEnd));
+    assert.throws(
+        () =>
+            assertSymbolTweenMaskReadback(
+                symbolTweenMaskReadback().replace("span\tmask\t0\t3\tmotion\t0", "span\tmask\t0\t3\tshape\t0"),
+            ),
+        /Classic tween/,
+    );
+    assert.throws(
+        () =>
+            assertSymbolTweenMaskReadback(
+                symbolTweenMaskReadback().replace(
+                    `pose\tmask\t3\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tnone\t3`,
+                    `pose\tmask\t3\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tmotion\t0`,
+                ),
+            ),
+        /terminal keyframe/,
+    );
+    assert.equal(symbolTweenMaskPoses(symbolTweenMaskReadback()).mask.startQuad.length, 4);
+});
+
+test("symbol-tween mask JSON assertion checks the animated and static comps", () => {
+    const poses = symbolTweenMaskPoses(symbolTweenMaskReadback());
+    /** Builds one animated mask property with one hold key per frame.
+     * @param {number[][]} start Start window quad.
+     * @param {number[][]} end End window quad.
+     * @returns {object} Lottie mask property.
+     */
+    const animated = (start, end) => ({
+        mode: "a",
+        pt: {
+            a: 1,
+            k: [
+                { t: 0, s: [{ c: true, v: start }], h: 1 },
+                { t: 1, s: [{ c: true, v: start }], h: 1 },
+                { t: 2, s: [{ c: true, v: end }], h: 1 },
+                { t: 3, s: [{ c: true, v: end }], h: 1 },
+                { t: 4, s: [{ c: true, v: end }] },
+            ],
+        },
+    });
+    /** Builds one static mask property.
+     * @param {number[][]} quad Window quad.
+     * @returns {object} Lottie mask property.
+     */
+    const staticMask = (quad) => ({ mode: "a", pt: { a: 0, k: { c: true, v: quad } } });
+    const maskComp = {
+        id: "comp_sym_mask_tween",
+        layers: [{ hasMask: true, masksProperties: [animated(poses.mask.localStart, poses.mask.localEnd)] }],
+    };
+    const contentComp = {
+        id: "comp_sym_content_tween",
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [staticMask(poses.content.localStatic)],
+                shapes: [{ ty: "gr", it: [{ ty: "sh", ks: { a: 1, k: [] } }] }],
+            },
+        ],
+    };
+    const animation = { assets: [maskComp, contentComp] };
+    assert.doesNotThrow(() => assertSymbolTweenMaskJson(animation, poses));
+    const staticMaskComp = {
+        ...maskComp,
+        layers: [{ hasMask: true, masksProperties: [staticMask(poses.mask.localStart)] }],
+    };
+    assert.throws(() => assertSymbolTweenMaskJson({ assets: [staticMaskComp, contentComp] }, poses), /per-frame keys/);
+    const shifted = {
+        ...contentComp,
+        layers: [{ ...contentComp.layers[0], masksProperties: [staticMask(poses.mask.startQuad)] }],
+    };
+    assert.throws(() => assertSymbolTweenMaskJson({ assets: [maskComp, shifted] }, poses), /static instance/);
 });
