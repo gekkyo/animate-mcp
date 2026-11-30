@@ -30,5 +30,5 @@ Checklist for a lane brief. Name each item in the brief; this file only lists wh
 - Frame 0 must draw the foreground; a fixture whose first keyframe starts later leaves the first captured frame empty.
 - Every frame the assertions read has a probe covering it — a probe on the last frame only proves the last frame.
 - Holes and multi-contour shapes are authored as one `fl.drawingLayer` path (`makeShape(false, true)`): primitive rectangles plus merge leave separate elements and `punch` is unavailable (`docs/animate-quirks.md`).
-- Before adding a helper to `sections-mask.mjs` or `MASK_JSFL_HELPERS`, grep for an existing one (`stageQuad`, `composeMatrix`, `poseMatrix`, `quadRect`); two slices in a row duplicated them.
+- Before adding a helper to a `render/mask/` band or `MASK_JSFL_HELPERS`, grep for an existing one (`stageQuad`, `composeMatrix`, `poseMatrix`, `quadRect`); two slices in a row duplicated them.
 - Readback assertions run before the live run: drawn state, layer order, quads, matrix and pose values come from Animate, not from the authored rectangle.
