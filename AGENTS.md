@@ -6,7 +6,7 @@ Before closing each implementation lane, run Biome, ESLint and `npm run check:di
 
 When briefing an implementation lane, name the `CODING_STANDARDS.md` rules its change touches and require tests that satisfy them; JSFL slot/instance-run tests feed the extraction through `stageLayerNames` (`server/test/lottie/payload.ts`) so collisions fail in `convert`. A briefing can state current behavior: check it with a focused VM test before building on it, and report a contradiction in the same turn. `docs/agents/implementation-brief.md` lists what a brief keeps forgetting.
 Before closing a ticket or starting the final round (reviews, `npm test`, `smoke:replay`, live smoke, edge probes), read `docs/agents/final-round.md`.
-When a change alters behavior, grep `docs/`, `docs/adr/`, `README*`, `TOOLS*.md`, the tool descriptions (`server/src/tools/`), `CHANGELOG.md`, `CODING_STANDARDS.md`, the tests and `server/verification/smoke/` assertions for the old claim and rewrite each hit in the same turn. `docs/` paragraphs are single very long lines: search with `rg -o '.{0,200}term.{0,200}'` (BSD `grep -E` rejects repeats above 255) or a narrow pattern.
+When a change alters behavior, grep `docs/`, `docs/adr/`, `README*`, `TOOLS*.md`, the tool descriptions (`server/src/tools/`), comments in `server/jsfl/`, `CHANGELOG.md`, `CODING_STANDARDS.md`, the tests and `server/verification/smoke/` assertions for the old claim and rewrite each hit in the same turn. `docs/` paragraphs are single very long lines: search with `rg -o '.{0,200}term.{0,200}'` (BSD `grep -E` rejects repeats above 255) or a narrow pattern.
 
 ## Commits and standards
 
