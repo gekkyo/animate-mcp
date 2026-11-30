@@ -2,6 +2,54 @@
 import { TWEEN_FRAME_COUNT } from "./fixtures-shared.mjs";
 
 /**
+ * The JSFL that writes a Motion span's position channels with two linear keys per property
+ * (`putChannel`) and applies them to a span (`authorMotion`). The including script must bind `doc`;
+ * escaped for a template literal, so the property body regexp reaches JSFL as `[\s\S]`.
+ */
+export const MOTION_AUTHORING_JSFL = `
+/**
+ * Replaces one Motion property's keyframes with a linear two-key segment.
+ * @param source Motion object XML.
+ * @param id Property id.
+ * @param startAnchor Start anchor.
+ * @param endAnchor End anchor.
+ * @param spanStart First span frame.
+ * @param spanEnd Last span frame.
+ * @returns Updated XML.
+ */
+function putChannel(source, id, startAnchor, endAnchor, spanStart, spanEnd) {
+    var expression = new RegExp('(<Property[^>]*id="' + id + '"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
+    var match = expression.exec(source);
+    if (!match) throw new Error("Motion property missing: " + id);
+    var timeScale = Number((source.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
+    var dt = (spanEnd - spanStart) * (timeScale / (doc.frameRate || 24)), delta = endAnchor - startAnchor;
+    var kf0 = '<Keyframe anchor="0,' + startAnchor + '" next="' + dt * 0.25 + "," + (startAnchor + delta * 0.25) + '" previous="0,' + startAnchor + '" roving="0" timevalue="0"/>';
+    var kf1 = '<Keyframe anchor="0,' + endAnchor + '" next="0,' + endAnchor + '" previous="' + -dt * 0.25 + "," + (startAnchor + delta * 0.75) + '" roving="0" timevalue="' + dt + '"/>';
+    return source.slice(0, match.index) + match[1] + kf0 + kf1 + match[3] + source.slice(match.index + match[0].length);
+}
+/**
+ * Writes channels into one Motion span; the span frame must be selected to read its XML.
+ * @param targetTimeline Timeline holding the span.
+ * @param layerIndex Zero-based layer.
+ * @param channels Map of Motion property id to [startAnchor, endAnchor].
+ * @param spanStart First span frame.
+ * @param spanEnd Last span frame.
+ * @returns Nothing.
+ */
+function authorMotion(targetTimeline, layerIndex, channels, spanStart, spanEnd) {
+    targetTimeline.currentLayer = layerIndex;
+    targetTimeline.currentFrame = spanStart;
+    targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+    var spanFrame = targetTimeline.layers[layerIndex].frames[spanStart];
+    if (!spanFrame || spanFrame.tweenType !== "motion object") throw new Error("Layer " + layerIndex + " has no Motion span at frame " + spanStart);
+    var xml = String(spanFrame.getMotionObjectXML());
+    for (var id in channels) xml = putChannel(xml, id, channels[id][0], channels[id][1], spanStart, spanEnd);
+    targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
+    spanFrame.setMotionObjectXML(xml);
+}
+`;
+
+/**
  * Returns a spec's authored keyframes with a closing keyframe at the last exported frame.
  * Every fixture layer must expose all exported frames; a shorter layer leaves `frames[last]`
  * undefined (seen live 2026-11-20) and would not hold its pose through the range. The inserted
@@ -67,47 +115,7 @@ function buildMotionEdgesFixtureCode(pathURI, stage) {
             function drawRect(left, top, right, bottom) {
                 doc.addNewRectangle({left: left, top: top, right: right, bottom: bottom}, 0, false, true);
             }
-            /**
-             * Replaces one Motion property's keyframes with a linear two-key segment.
-             * @param source Motion object XML.
-             * @param id Property id.
-             * @param startAnchor Start anchor.
-             * @param endAnchor End anchor.
-             * @param spanStart First span frame.
-             * @param spanEnd Last span frame.
-             * @returns Updated XML.
-             */
-            function putChannel(source, id, startAnchor, endAnchor, spanStart, spanEnd) {
-                var expression = new RegExp('(<Property[^>]*id="' + id + '"[^>]*>)([\\\\s\\\\S]*?)(</Property>)');
-                var match = expression.exec(source);
-                if (!match) throw new Error("Motion property missing: " + id);
-                var timeScale = Number((source.match(/TimeScale="([0-9]+)"/) || [])[1] || 24000);
-                var dt = (spanEnd - spanStart) * (timeScale / (doc.frameRate || 24)), delta = endAnchor - startAnchor;
-                var kf0 = '<Keyframe anchor="0,' + startAnchor + '" next="' + dt * 0.25 + "," + (startAnchor + delta * 0.25) + '" previous="0,' + startAnchor + '" roving="0" timevalue="0"/>';
-                var kf1 = '<Keyframe anchor="0,' + endAnchor + '" next="0,' + endAnchor + '" previous="' + -dt * 0.25 + "," + (startAnchor + delta * 0.75) + '" roving="0" timevalue="' + dt + '"/>';
-                return source.slice(0, match.index) + match[1] + kf0 + kf1 + match[3] + source.slice(match.index + match[0].length);
-            }
-            /**
-             * Writes channels into one Motion span; the span frame must be selected to read its XML.
-             * @param targetTimeline Timeline holding the span.
-             * @param layerIndex Zero-based layer.
-             * @param channels Map of Motion property id to [startAnchor, endAnchor].
-             * @param spanStart First span frame.
-             * @param spanEnd Last span frame.
-             * @returns Nothing.
-             */
-            function authorMotion(targetTimeline, layerIndex, channels, spanStart, spanEnd) {
-                targetTimeline.currentLayer = layerIndex;
-                targetTimeline.currentFrame = spanStart;
-                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
-                var spanFrame = targetTimeline.layers[layerIndex].frames[spanStart];
-                if (!spanFrame || spanFrame.tweenType !== "motion object") throw new Error("Layer " + layerIndex + " has no Motion span at frame " + spanStart);
-                var xml = String(spanFrame.getMotionObjectXML());
-                for (var id in channels) xml = putChannel(xml, id, channels[id][0], channels[id][1], spanStart, spanEnd);
-                targetTimeline.setSelectedFrames(spanStart, spanStart + 1);
-                spanFrame.setMotionObjectXML(xml);
-            }
-
+${MOTION_AUTHORING_JSFL}
             // The pair is wide so the crossing's thinnest frames keep enough ink for the scale check.
             newItem("graphic", "motion_bar"); doc.library.editItem("motion_bar"); drawRect(0, 0, 80, 16); doc.exitEditMode();
             newItem("graphic", "motion_block"); doc.library.editItem("motion_block"); drawRect(0, 0, 40, 40); doc.exitEditMode();

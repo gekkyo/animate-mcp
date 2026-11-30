@@ -1501,6 +1501,24 @@ test("symbol-tween mask fixture emits syntactically valid JSFL", async () => {
     }
 });
 
+test("motion-tween mask fixture emits syntactically valid JSFL", async () => {
+    const code = buildSymbolTweenMaskFixtureCode("file:///tmp/lottie-mask-motion-tween-smoke.fla", "motion");
+    assert.match(code, /var KIND = "motion"/);
+    assert.match(code, /createMotionObject\(0, LAST \+ 1\)/);
+    assert.match(code, /function authorMotion\(/);
+    assert.match(code, /function putChannel\(/);
+    assert.doesNotMatch(code, /JSON\./);
+    const directory = await mkdtemp(join(tmpdir(), "mask-motion-tween-jsfl-"));
+    const scriptPath = join(directory, "fixture.js");
+    await writeFile(scriptPath, code);
+    try {
+        const checked = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
+        assert.equal(checked.status, 0, `generated JSFL is not parseable: ${checked.stderr}`);
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
 /**
  * Builds the readback rows the live Classic-tweened symbol mask fixture returns.
  * @returns {string} Tab-delimited readback text.
@@ -1559,7 +1577,7 @@ test("symbol-tween mask readback derives both moving windows", () => {
             assertSymbolTweenMaskReadback(
                 symbolTweenMaskReadback().replace("span\tmask\t0\t3\tmotion\t0", "span\tmask\t0\t3\tshape\t0"),
             ),
-        /Classic tween/,
+        /span kind/,
     );
     assert.throws(
         () =>
@@ -1625,4 +1643,84 @@ test("symbol-tween mask JSON assertion checks the animated and static comps", ()
         layers: [{ ...contentComp.layers[0], masksProperties: [staticMask(poses.mask.startQuad)] }],
     };
     assert.throws(() => assertSymbolTweenMaskJson({ assets: [maskComp, shifted] }, poses), /static instance/);
+});
+
+/**
+ * Builds the readback rows the live Motion-tweened symbol mask fixture returns.
+ * @returns {string} Tab-delimited readback text.
+ */
+function symbolTweenMaskMotionReadback() {
+    return symbolTweenMaskReadback()
+        .replace("span\tmask\t0\t3\tmotion\t0", "span\tmask\t0\t3\tmotion object\t0")
+        .replace("span\tcontent\t0\t3\tmotion\t0", "span\tcontent\t0\t3\tmotion object\t0")
+        .replace(
+            `pose\tmask\t3\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tnone\t3`,
+            `pose\tmask\t3\t1,0,0,1,${MASK_SYMBOL_TWEEN_MASK_X.end},${MASK_SYMBOL_TWEEN_MASK_X.y}\t${MASK_SYMBOL_TWEEN_MASK_X.end}\t${MASK_SYMBOL_TWEEN_MASK_X.y}\tmotion object\t3`,
+        )
+        .replace(
+            "pose\tcontent\t3\t1,0,0,1,40,0\t40\t0\tnone\t3",
+            "pose\tcontent\t3\t1,0,0,1,40,0\t40\t0\tmotion object\t3",
+        );
+}
+
+test("motion-tween mask readback requires the Motion span type", () => {
+    const poses = assertSymbolTweenMaskReadback(symbolTweenMaskMotionReadback(), "motion");
+    assert.equal(poses.mask.startQuad.length, 4);
+    // The same rows fail the Classic assertion because their span/terminal types differ.
+    assert.throws(() => assertSymbolTweenMaskReadback(symbolTweenMaskMotionReadback()), /span kind/);
+    assert.throws(() => assertSymbolTweenMaskReadback(symbolTweenMaskReadback(), "motion"), /span kind/);
+});
+
+test("motion-tween mask JSON assertion requires every mask key to advance", () => {
+    const poses = symbolTweenMaskPoses(symbolTweenMaskMotionReadback());
+    /** Shifts one quad horizontally.
+     * @param {number[][]} quad Window.
+     * @param {number} dx Offset.
+     * @returns {number[][]} Shifted window.
+     */
+    const shift = (quad, dx) => quad.map(([x, y]) => [x + dx, y]);
+    /** Builds the animated mask keys of one comp.
+     * @param {number[][]} start Start window.
+     * @param {number[][]} end End window.
+     * @returns {object[]} Mask keys.
+     */
+    const keys = (start, end) => [
+        { t: 0, s: [{ c: true, v: start }], h: 1 },
+        { t: 1, s: [{ c: true, v: shift(start, 60) }], h: 1 },
+        { t: 2, s: [{ c: true, v: shift(end, -60) }], h: 1 },
+        { t: 3, s: [{ c: true, v: end }], h: 1 },
+        { t: 4, s: [{ c: true, v: end }] },
+    ];
+    /** Builds one animated comp.
+     * @param {object[]} maskKeys Mask keys.
+     * @returns {object} Comp asset.
+     */
+    const comp = (maskKeys) => ({
+        id: "comp_sym_mask_tween",
+        layers: [{ hasMask: true, masksProperties: [{ mode: "a", pt: { a: 1, k: maskKeys } }] }],
+    });
+    const contentComp = {
+        id: "comp_sym_content_tween",
+        layers: [
+            {
+                hasMask: true,
+                masksProperties: [{ mode: "a", pt: { a: 0, k: { c: true, v: poses.content.localStatic } } }],
+                shapes: [{ ty: "gr", it: [{ ty: "sh", ks: { a: 1, k: [] } }] }],
+            },
+        ],
+    };
+    const moving = comp(keys(poses.mask.localStart, poses.mask.localEnd));
+    assert.doesNotThrow(() => assertSymbolTweenMaskJson({ assets: [moving, contentComp] }, poses, "motion"));
+    // A mask whose frame 1 still shows the start pose (a stale element matrix) fails the Motion check.
+    const stale = comp([
+        { t: 0, s: [{ c: true, v: poses.mask.localStart }], h: 1 },
+        { t: 1, s: [{ c: true, v: poses.mask.localStart }], h: 1 },
+        { t: 2, s: [{ c: true, v: poses.mask.localEnd }], h: 1 },
+        { t: 3, s: [{ c: true, v: poses.mask.localEnd }], h: 1 },
+        { t: 4, s: [{ c: true, v: poses.mask.localEnd }] },
+    ]);
+    assert.throws(
+        () => assertSymbolTweenMaskJson({ assets: [stale, contentComp] }, poses, "motion"),
+        /advances on frame 1/,
+    );
 });

@@ -241,6 +241,13 @@ type TweenSpanFixture = {
  * @param options.stageMask.instance.span.start First zero-based span frame.
  * @param options.stageMask.instance.span.end Terminal keyframe of the span.
  * @param options.stageMask.instance.span.matrices One matrix per frame from start to end.
+ * @param options.stageMask.instance.motion A Motion span: frames start..end report `motion object`
+ *   and expose per-frame x/y poses; the terminal keyframe is part of the span and later frames hold it.
+ * @param options.stageMask.instance.motion.start First zero-based span frame.
+ * @param options.stageMask.instance.motion.end Terminal keyframe of the span.
+ * @param options.stageMask.instance.motion.matrices One pose per frame from start to end.
+ * @param options.stageMask.instance.motion.xml Motion object XML for the span (defaults to a
+ *   position/rotation/scale-only graph).
  * @param options.stageMask.instance.loop Playback mode; `null` models an unreadable/missing `loop`.
  * @param options.stageMask.instance.firstFrame First inner frame; `null` models a missing `firstFrame`.
  * @param options.stageMask.instance.filters Add one filter entry (a MovieClip mask with filters is outside the slice).
@@ -257,6 +264,11 @@ type TweenSpanFixture = {
  * @param options.stageMask.maskedInstance.span.start First zero-based span frame.
  * @param options.stageMask.maskedInstance.span.end Terminal keyframe of the span.
  * @param options.stageMask.maskedInstance.span.matrices One matrix per frame from start to end.
+ * @param options.stageMask.maskedInstance.motion A Motion span shaped like `stageMask.instance.motion`.
+ * @param options.stageMask.maskedInstance.motion.start First zero-based span frame.
+ * @param options.stageMask.maskedInstance.motion.end Terminal keyframe of the span.
+ * @param options.stageMask.maskedInstance.motion.matrices One pose per frame from start to end.
+ * @param options.stageMask.maskedInstance.motion.xml Motion object XML for the span.
  * @param options.stageMask.maskedInstance.loop Playback mode; `null` models an unreadable/missing `loop`.
  * @param options.stageMask.maskedInstance.firstFrame First inner frame; `null` models a missing `firstFrame`.
  * @param options.stageMask.maskedInstance.alpha Instance alpha percent; a content alpha below 100 is rejected.
@@ -322,6 +334,8 @@ export async function runExportLottieJsfl(options: {
             matrices?: StageMatrix[];
             /** Classic span with one matrix per frame from start to end (inclusive). */
             span?: { start: number; end: number; matrices: StageMatrix[] };
+            /** Motion span: frames start..end report `motion object` with per-frame poses. */
+            motion?: { start: number; end: number; matrices: StageMatrix[]; xml?: string };
             /** Playback mode; `null` models an unreadable/missing `loop`. */
             loop?: string | null;
             /** First inner frame; `null` models a missing `firstFrame`. */
@@ -420,6 +434,8 @@ export async function runExportLottieJsfl(options: {
             matrices?: StageMatrix[];
             /** Classic span with one matrix per frame from start to end (inclusive). */
             span?: { start: number; end: number; matrices: StageMatrix[] };
+            /** Motion span: frames start..end report `motion object` with per-frame poses. */
+            motion?: { start: number; end: number; matrices: StageMatrix[]; xml?: string };
             /** Playback mode; `null` models an unreadable/missing `loop`. */
             loop?: string | null;
             /** First inner frame; `null` models a missing `firstFrame`. */
@@ -996,6 +1012,7 @@ export async function runExportLottieJsfl(options: {
          * @param instance Fixture instance option, or undefined for a raw-shape frame.
          * @param item Library item for the option's symbol.
          * @param symbolType Instance behavior written on the element, or undefined for the item type.
+         * @param frameCount Layer frame count, so a Motion terminal record covers the frames it holds.
          * @returns Frame record holding the instance element.
          */
         const instanceSpanFrame = (
@@ -1006,6 +1023,7 @@ export async function runExportLottieJsfl(options: {
                       matrix?: StageMatrix;
                       matrices?: StageMatrix[];
                       span?: { start: number; end: number; matrices: StageMatrix[] };
+                      motion?: { start: number; end: number; matrices: StageMatrix[]; xml?: string };
                       loop?: string | null;
                       firstFrame?: number | null;
                       alpha?: number;
@@ -1016,7 +1034,50 @@ export async function runExportLottieJsfl(options: {
                 | undefined,
             item: typeof maskInstanceItem,
             symbolType: string | undefined,
+            frameCount: number,
         ) => {
+            const motion = instance?.motion;
+            if (motion) {
+                // A Motion span keeps the element matrix at its start pose and interpolates only
+                // through live x/y reads; the terminal keyframe is part of the span and later
+                // frames hold it (probe verification-runs/mask-tween-probe-rerun7-20261130T034003Z).
+                /** Reads one frame's span matrix, clamped to the span.
+                 * @param index Frame offset from the span start.
+                 * @returns Pose at that offset.
+                 */
+                const poseAt = (index: number) =>
+                    motion.matrices[Math.max(0, Math.min(motion.matrices.length - 1, index))];
+                const lead = frameIndex < motion.start;
+                const element: Record<string, unknown> = {
+                    elementType: "instance",
+                    instanceType: "symbol",
+                    symbolType,
+                    libraryItem: item,
+                    matrix: poseAt(0),
+                    ...(instance?.firstFrame === null ? {} : { firstFrame: instance?.firstFrame ?? 0 }),
+                    ...(instance?.loop === null ? {} : { loop: instance?.loop ?? "loop" }),
+                };
+                defineMotionPose(element, () => poseAt(poseFrame - motion.start));
+                let startFrame = motion.start,
+                    duration = motion.end - motion.start;
+                if (lead) {
+                    startFrame = 0;
+                    duration = 1;
+                } else if (frameIndex >= motion.end) {
+                    // Animate's terminal keyframe record covers the frames it holds, and every held
+                    // frame shares that startFrame and duration.
+                    startFrame = motion.end;
+                    duration = frameCount - motion.end;
+                }
+                return {
+                    elements: [element],
+                    startFrame,
+                    duration,
+                    tweenType: lead ? "none" : "motion object",
+                    // Animate reads the Motion XML from the span's frame record.
+                    getMotionObjectXML: () => motion.xml ?? DEFAULT_MOTION_XML,
+                };
+            }
             const span = instance?.span;
             let matrix = instance?.matrices?.[Math.min(frameIndex, instance.matrices.length - 1)] ??
                 instance?.matrix ?? { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
@@ -1150,6 +1211,7 @@ export async function runExportLottieJsfl(options: {
                     maskOption.instance,
                     maskInstanceItem,
                     maskInstanceSpec?.symbolType,
+                    maskFrameCount,
                 );
                 const later = maskOption.instance.laterKeyframe;
                 if (later && frameIndex >= later.frame) {
@@ -1240,6 +1302,7 @@ export async function runExportLottieJsfl(options: {
                     maskedContentInstance,
                     maskedContentItem,
                     maskedContentSpec?.symbolType,
+                    maskFrameCount,
                 );
                 const laterKeyframe = maskedContentInstance.laterKeyframe;
                 if (laterKeyframe && frameIndex >= laterKeyframe.frame) {

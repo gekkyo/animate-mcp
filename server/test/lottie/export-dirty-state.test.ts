@@ -212,7 +212,9 @@ test("Lottie export takes no copy when the only Motion span is outside the expor
     assert.ok(!String(run.result).includes("copy-required"), String(run.result));
 });
 
-test("Lottie export takes no copy when the only Motion span is on a mask layer", async () => {
+test("Lottie export takes no copy when a Motion span sits on a mask layer no mask pair reads", async () => {
+    // The mask layer holds a two-frame Graphic, so neither the mask plan nor the sampler's target
+    // rule accepts it: the Motion span is not a mask span and takes no copy.
     const run = await runGroupExport({
         symbols: [
             {
@@ -222,7 +224,7 @@ test("Lottie export takes no copy when the only Motion span is on a mask layer",
                 innerMotion: true,
                 innerMatrices: [rotation(0, 10, 0), rotation(0, 110, 0), rotation(0, 210, 0)],
             },
-            { name: "InnerBox", onStage: false, contents: [["shape"]] },
+            { name: "InnerBox", onStage: false, contents: [["shape"], ["shape"]] },
         ],
         parentFrameCount: 3,
     });

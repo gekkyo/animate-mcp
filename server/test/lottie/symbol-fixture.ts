@@ -143,6 +143,22 @@ export type SymbolFixture = {
         maskInstanceSpan?: { start: number; end: number; matrices: Matrix[] };
         /** Masked layer Classic span, shaped like `maskInstanceSpan`; requires `maskedInstance`. */
         maskedInstanceSpan?: { start: number; end: number; matrices: Matrix[] };
+        /**
+         * Mask layer Motion span: frames `start`..`end` report `motion object`, keep the span-start
+         * matrix and expose per-frame x/y poses; the terminal keyframe is part of the span and later
+         * frames hold it (probe verification-runs/mask-tween-probe-rerun7-20261130T034003Z).
+         * Requires `maskInstance`.
+         */
+        maskInstanceMotion?: { start: number; end: number; matrices: Matrix[]; xml?: string };
+        /** Masked layer Motion span, shaped like `maskInstanceMotion`; requires `maskedInstance`. */
+        maskedInstanceMotion?: { start: number; end: number; matrices: Matrix[]; xml?: string };
+        /** A plain (non-tween) keyframe after the mask layer's span; a pose jump must stay omitted. */
+        maskInstanceLaterKeyframe?: { frame: number; matrix: Matrix };
+        /**
+         * A plain (non-tween) keyframe after the masked content's span: models a frame-by-frame pose
+         * change the mask slice must reject unless it holds the previous pose.
+         */
+        maskedInstanceLaterKeyframe?: { frame: number; matrix: Matrix };
         /** The masked layer holds this item as an instance (a Classic span makes it supported). */
         maskedInstance?: string;
         /** Mask element DOMShape matrix, applied to the mask contour in symbol-local coordinates. */
@@ -627,18 +643,73 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
             ]);
 
         /**
-         * Builds the mask layer's frames: a converted Classic instance span, or the static mask.
+         * Builds one layer's frames for a Motion span: frames start..end report `motion object` and
+         * expose per-frame poses through live x/y reads; the terminal keyframe is part of the span
+         * and later frames hold it.
+         * @param count Frame count.
+         * @param span Span start/end, one pose per frame and optional Motion XML.
+         * @param span.start First span frame.
+         * @param span.end Terminal keyframe.
+         * @param span.matrices One pose per frame from `start` to `end`.
+         * @param span.xml Motion object XML for the span.
+         * @param itemName Library item name for the instance element.
+         * @returns Layer frames.
+         */
+        const motionSpanFrames = (
+            count: number,
+            span: { start: number; end: number; matrices: Matrix[]; xml?: string },
+            itemName: string,
+        ) =>
+            Array.from({ length: count }, (_, frameIndex) => {
+                const lead = frameIndex < span.start;
+                const terminal = frameIndex >= span.end;
+                const element = maskInstanceElement(itemName, { matrix: span.matrices[0] }) as Record<string, unknown>;
+                /** Reads one frame's span pose, clamped to the span.
+                 * @param index Frame offset from the span start.
+                 * @returns Pose at that offset.
+                 */
+                const poseAt = (index: number) => span.matrices[Math.max(0, Math.min(span.matrices.length - 1, index))];
+                defineMotionPose(element, () => poseAt(symbolCurrentFrame - span.start));
+                let startFrame = span.start,
+                    duration = span.end - span.start;
+                if (lead) {
+                    startFrame = 0;
+                    duration = span.start;
+                } else if (terminal) {
+                    // Animate's terminal keyframe record covers the frames it holds, and every held
+                    // frame shares that startFrame and duration.
+                    startFrame = span.end;
+                    duration = count - span.end;
+                }
+                return {
+                    startFrame,
+                    duration,
+                    tweenType: lead ? "none" : "motion object",
+                    elements: [element],
+                    // Animate reads the Motion XML from the span's frame record.
+                    getMotionObjectXML: () => span.xml ?? DEFAULT_MOTION_XML,
+                };
+            });
+
+        /**
+         * Builds the mask layer's frames: a converted Classic instance span, a sampled Motion span,
+         * or the static mask.
          * @param fixture Mask fixture spec.
          * @returns Layer frames.
          */
-        const maskLayerFrames = (fixture: NonNullable<SymbolFixture["innerMask"]>) =>
-            fixture.maskInstanceSpan
-                ? classicSpanFrames(fixture.maskInstance ?? "", fixture.maskInstanceSpan)
-                : staticFrames(
-                      frameCount,
-                      (frameIndex) => [maskElement(frameIndex)],
-                      fixture.maskInstanceTween ?? "none",
-                  );
+        const maskLayerFrames = (fixture: NonNullable<SymbolFixture["innerMask"]>) => {
+            if (fixture.maskInstanceMotion) {
+                return motionSpanFrames(frameCount, fixture.maskInstanceMotion, fixture.maskInstance ?? "");
+            }
+            if (fixture.maskInstanceSpan) {
+                return classicSpanFrames(fixture.maskInstance ?? "", fixture.maskInstanceSpan);
+            }
+            return staticFrames(
+                frameCount,
+                (frameIndex) => [maskElement(frameIndex)],
+                fixture.maskInstanceTween ?? "none",
+            );
+        };
         const maskFrames = mask.shapeTween
             ? Array.from({ length: frameCount }, (_, frameIndex) => ({
                   startFrame: 0,
@@ -648,9 +719,37 @@ export function buildSymbolItem(symbol: SymbolFixture, markDirty: () => void, de
               }))
             : maskLayerFrames(mask);
         const maskedInstanceSpan = mask.maskedInstanceSpan;
-        const maskedFrames = maskedInstanceSpan
-            ? classicSpanFrames(mask.maskedInstance ?? "", maskedInstanceSpan)
-            : staticFrames(frameCount, () => [maskedElement()], mask.maskedTween ?? "none");
+        const maskedInstanceMotion = mask.maskedInstanceMotion;
+        let maskedFrames: { startFrame: number; duration: number; tweenType: string; elements: object[] }[];
+        if (maskedInstanceMotion) {
+            maskedFrames = motionSpanFrames(frameCount, maskedInstanceMotion, mask.maskedInstance ?? "");
+        } else if (maskedInstanceSpan) {
+            maskedFrames = classicSpanFrames(mask.maskedInstance ?? "", maskedInstanceSpan);
+        } else {
+            maskedFrames = staticFrames(frameCount, () => [maskedElement()], mask.maskedTween ?? "none");
+        }
+        if (mask.maskInstanceLaterKeyframe && mask.maskInstance) {
+            const later = mask.maskInstanceLaterKeyframe;
+            for (let frameIndex = later.frame; frameIndex < maskFrames.length; frameIndex++) {
+                maskFrames[frameIndex] = {
+                    startFrame: later.frame,
+                    duration: 1,
+                    tweenType: "none",
+                    elements: [maskInstanceElement(mask.maskInstance, { matrix: later.matrix })],
+                };
+            }
+        }
+        if (mask.maskedInstanceLaterKeyframe && mask.maskedInstance) {
+            const later = mask.maskedInstanceLaterKeyframe;
+            for (let frameIndex = later.frame; frameIndex < maskedFrames.length; frameIndex++) {
+                maskedFrames[frameIndex] = {
+                    startFrame: later.frame,
+                    duration: 1,
+                    tweenType: "none",
+                    elements: [maskInstanceElement(mask.maskedInstance, { matrix: later.matrix })],
+                };
+            }
+        }
         const maskLayer = {
             name: "mask_shape",
             layerType: "mask",

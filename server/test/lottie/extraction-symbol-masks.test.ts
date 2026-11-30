@@ -888,12 +888,265 @@ test("production export_lottie JSFL omits a symbol content span whose terminal k
     assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
 });
 
-test("production export_lottie JSFL omits a Motion mask inside a symbol", async () => {
-    const { result, error } = await runExportLottieJsfl({
+// Eased Motion poses: frame 1 (110) is not the linear midpoint (120).
+const symbolMotionMatrices = [40, 110, 200].map((tx) => ({ a: 1, b: 0, c: 0, d: 1, tx, ty: 0 }));
+
+test("production export_lottie JSFL exports a Motion mask inside a Graphic definition", async () => {
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
         parentFrameCount: 1,
         symbols: [
             {
                 name: "SymMotionMask",
+                innerMask: {
+                    points: [maskPoints, maskPoints, maskPoints],
+                    maskInstance: "InnerShape",
+                    maskInstanceMotion: { start: 0, end: 2, matrices: symbolMotionMatrices },
+                },
+            },
+            { name: "InnerShape", onStage: false },
+        ],
+    });
+    assert.equal(error, undefined);
+    // Sampling needs the copy; Motion is never converted.
+    assert.ok(
+        copyEvents.some((event) => event.startsWith("saveAsCopy:")),
+        copyEvents.join(","),
+    );
+    assert.deepEqual(convertCalls, []);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    for (const [frame, row] of kRows.entries()) {
+        assert.deepEqual(
+            parseRowPoints(row),
+            applyAffine(innerSymbolPoints, symbolMotionMatrices[frame]),
+            `the symbol Motion mask follows the sampled pose on frame ${frame}`,
+        );
+    }
+    const mask = symbolMaskLayer(result).masksProperties?.[0];
+    assert.equal(mask?.pt.a, 1, "the Motion mask writes per-frame keys");
+    // The mask instance's definition must not become an instance row or a second comp.
+    assert.equal(rowsByTag(result)("I").length, 1, "only the outer placement writes an I row");
+    assert.equal(convert(String(result)).animation.layers.length, 1);
+});
+
+test("production export_lottie JSFL exports Motion-tweened Graphic content inside a Graphic definition", async () => {
+    const { result, error, copyEvents, convertCalls } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "SymMotionContent",
+                innerMask: {
+                    points: [maskPoints, maskPoints, maskPoints],
+                    maskInstance: "InnerShape",
+                    maskedInstance: "InnerShape",
+                    maskedInstanceMotion: { start: 0, end: 2, matrices: symbolMotionMatrices },
+                },
+            },
+            { name: "InnerShape", onStage: false },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.ok(
+        copyEvents.some((event) => event.startsWith("saveAsCopy:")),
+        copyEvents.join(","),
+    );
+    assert.deepEqual(convertCalls, []);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    for (const row of kRows) {
+        assert.deepEqual(parseRowPoints(row), innerSymbolPoints, "the mask stays one static contour");
+    }
+    const sRows = rowsByTag(result)("S").filter((row) => row.includes("masked_shape"));
+    assert.equal(sRows.length, 3);
+    for (const [frame, row] of sRows.entries()) {
+        assert.deepEqual(parseRowPoints(row), applyAffine(innerSymbolPoints, symbolMotionMatrices[frame]));
+    }
+});
+
+test("production export_lottie JSFL holds a Motion mask's terminal pose after its span", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "SymMotionTail",
+                innerMask: {
+                    points: [maskPoints, maskPoints, maskPoints, maskPoints],
+                    maskInstance: "InnerShape",
+                    maskInstanceMotion: { start: 0, end: 2, matrices: symbolMotionMatrices },
+                },
+            },
+            { name: "InnerShape", onStage: false },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("D"), []);
+    const kRows = rowsByTag(result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2", "3"],
+    );
+    assert.deepEqual(parseRowPoints(kRows[3]), applyAffine(innerSymbolPoints, symbolMotionMatrices[2]));
+});
+
+test("production export_lottie JSFL omits rotated or scaled Motion poses in a symbol mask", async () => {
+    const rotated = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 40, ty: 0 },
+        { a: 0.87, b: 0.5, c: -0.5, d: 0.87, tx: 110, ty: 0 },
+        { a: 0.5, b: 0.87, c: -0.87, d: 0.5, tx: 200, ty: 0 },
+    ];
+    const terminalRotated = [rotated[0], rotated[1]];
+    const cases: [string, typeof rotated][] = [
+        ["three-frame rotation", rotated],
+        ["terminal-only rotation", terminalRotated],
+    ];
+    for (const [label, matrices] of cases) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 1,
+            symbols: [
+                {
+                    name: "SymRotatedMotionMask",
+                    innerMask: {
+                        points: matrices.map(() => maskPoints),
+                        maskInstance: "InnerShape",
+                        maskInstanceMotion: { start: 0, end: matrices.length - 1, matrices },
+                    },
+                },
+                { name: "InnerShape", onStage: false },
+            ],
+        });
+        assert.equal(error, undefined, label);
+        assert.deepEqual(rowsByTag(result)("K"), [], `${label}: no K row`);
+        assert.ok(
+            rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"),
+            `${label}: mask diagnostic`,
+        );
+    }
+});
+
+test("production export_lottie JSFL omits rotated Motion content inside a symbol mask", async () => {
+    const rotated = [
+        { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 },
+        { a: 0.87, b: 0.5, c: -0.5, d: 0.87, tx: 40, ty: 0 },
+        { a: 0.5, b: 0.87, c: -0.87, d: 0.5, tx: 90, ty: 0 },
+    ];
+    const cases: [string, typeof rotated][] = [
+        ["three-frame rotation", rotated],
+        ["terminal-only rotation", rotated.slice(0, 2)],
+    ];
+    for (const [label, matrices] of cases) {
+        const { result, error } = await runExportLottieJsfl({
+            parentFrameCount: 1,
+            symbols: [
+                {
+                    name: "SymRotatedMotionContent",
+                    innerMask: {
+                        points: matrices.map(() => maskPoints),
+                        maskInstance: "InnerShape",
+                        maskedInstance: "InnerShape",
+                        maskedInstanceMotion: { start: 0, end: matrices.length - 1, matrices },
+                    },
+                },
+                { name: "InnerShape", onStage: false },
+            ],
+        });
+        assert.equal(error, undefined, label);
+        assert.deepEqual(rowsByTag(result)("K"), [], `${label}: no K row`);
+        assert.ok(
+            rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"),
+            `${label}: mask diagnostic`,
+        );
+    }
+});
+
+/** A plain keyframe after a span: zero-based start frame and the pose it holds. */
+type LaterKeyframe = { frame: number; matrix: { a: number; b: number; c: number; d: number; tx: number; ty: number } };
+
+test("production export_lottie JSFL mixes a Motion content span with a plain keyframe in a symbol", async () => {
+    const span = { start: 0, end: 1, matrices: symbolMotionMatrices.slice(0, 2) };
+    /** Builds one fixture with the masked content's later keyframe pose.
+     * @param later Later keyframe spec.
+     * @returns The harness run.
+     */
+    const run = (later: LaterKeyframe) =>
+        runExportLottieJsfl({
+            parentFrameCount: 1,
+            symbols: [
+                {
+                    name: "SymMotionMix",
+                    innerMask: {
+                        points: [maskPoints, maskPoints, maskPoints],
+                        maskInstance: "InnerShape",
+                        maskedInstance: "InnerShape",
+                        maskedInstanceMotion: span,
+                        maskedInstanceLaterKeyframe: later,
+                    },
+                },
+                { name: "InnerShape", onStage: false },
+            ],
+        });
+    // A jump away from the span's terminal pose is frame-by-frame content and stays omitted.
+    const jumped = await run({ frame: 2, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 300, ty: 0 } });
+    assert.equal(jumped.error, undefined);
+    assert.deepEqual(rowsByTag(jumped.result)("K"), []);
+    assert.ok(rowsByTag(jumped.result)("D").some((row) => row.split("|")[3] === "mask"));
+    // The same keyframe holding the terminal pose exports the held frame.
+    const held = await run({ frame: 2, matrix: symbolMotionMatrices[1] });
+    assert.equal(held.error, undefined);
+    assert.deepEqual(rowsByTag(held.result)("D"), []);
+    const kRows = rowsByTag(held.result)("K");
+    assert.deepEqual(
+        kRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    for (const row of kRows) {
+        assert.deepEqual(parseRowPoints(row), innerSymbolPoints, "the mask stays one static contour");
+    }
+    // The content keeps the span's terminal pose on the hold keyframe.
+    const sRows = rowsByTag(held.result)("S").filter((row) => row.includes("masked_shape"));
+    assert.deepEqual(
+        sRows.map((row) => row.split("|")[1]),
+        ["0", "1", "2"],
+    );
+    assert.deepEqual(parseRowPoints(sRows[2]), applyAffine(innerSymbolPoints, symbolMotionMatrices[1]));
+});
+
+test("production export_lottie JSFL omits a Motion mask that jumps on a plain keyframe in a symbol", async () => {
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "SymMotionMaskJump",
+                innerMask: {
+                    points: [maskPoints, maskPoints, maskPoints],
+                    maskInstance: "InnerShape",
+                    maskInstanceMotion: { start: 0, end: 1, matrices: symbolMotionMatrices.slice(0, 2) },
+                    maskInstanceLaterKeyframe: { frame: 2, matrix: { a: 1, b: 0, c: 0, d: 1, tx: 300, ty: 0 } },
+                },
+            },
+            { name: "InnerShape", onStage: false },
+        ],
+    });
+    assert.equal(error, undefined);
+    assert.deepEqual(rowsByTag(result)("K"), []);
+    assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
+});
+
+test("production export_lottie JSFL omits a Motion mask whose span cannot be sampled", async () => {
+    // The fixture models a `motion object` frame with no Motion XML, so no pose is recorded; the
+    // pair must stay omitted rather than fall back to the stale element matrix.
+    const { result, error } = await runExportLottieJsfl({
+        parentFrameCount: 1,
+        symbols: [
+            {
+                name: "SymUnsampledMotion",
                 innerMask: {
                     points: [maskPoints, maskPoints, maskPoints],
                     maskInstance: "InnerShape",
@@ -908,12 +1161,12 @@ test("production export_lottie JSFL omits a Motion mask inside a symbol", async 
     assert.ok(rowsByTag(result)("D").some((row) => row.split("|")[3] === "mask"));
 });
 
-test("production export_lottie JSFL omits a Motion-tweened masked content inside a symbol", async () => {
+test("production export_lottie JSFL omits Motion-tweened masked content whose span cannot be sampled", async () => {
     const { result, error } = await runExportLottieJsfl({
         parentFrameCount: 1,
         symbols: [
             {
-                name: "SymMotionContent",
+                name: "SymUnsampledMotionContent",
                 innerMask: { points: [maskPoints], maskInstance: "InnerShape", maskedTween: "motion object" },
             },
             { name: "InnerShape", onStage: false },

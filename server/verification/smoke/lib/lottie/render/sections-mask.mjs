@@ -12,6 +12,7 @@ import { createSavedHtmlCanvasDocument, whiteForeground } from "../../smoke-lib.
 import { CONTOUR_HELPERS_JS } from "../movieclip/assertions-fixtures.mjs";
 import { capturePublishedFrames } from "../movieclip/assertions-runs.mjs";
 import { assertTweenDocumentUnchanged, readLottieDocumentState } from "../tween/assertions.mjs";
+import { MOTION_AUTHORING_JSFL } from "../tween/fixtures-jsfl.mjs";
 import { FRAME_RATE, HEIGHT, WIDTH } from "./fixtures.mjs";
 import { requireToolSuccess, shapeItems } from "./harness.mjs";
 import { renderAndCompare } from "./player.mjs";
@@ -3813,6 +3814,7 @@ export async function runMaskSection(ctx) {
     await runMaskMovieClipCase(ctx, maskDir);
     await runMaskSymbolInstanceCase(ctx, maskDir);
     await runMaskSymbolTweenCase(ctx, maskDir);
+    await runMaskSymbolTweenCase(ctx, maskDir, "motion");
     // Later sections export through the active document; leave the main Lottie document active.
     await restoreMainDocument(runValue, mainDocument?.pathURI);
     await writeFile(
@@ -4643,6 +4645,7 @@ async function runMaskSymbolInstanceCase(ctx, maskDir) {
 }
 
 export const MASK_SYMBOL_TWEEN_DOCUMENT_NAME = "lottie-mask-symbol-tween-smoke";
+export const MASK_MOTION_TWEEN_DOCUMENT_NAME = "lottie-mask-motion-tween-smoke";
 /** Exported frames of the Classic-tweened symbol mask fixture. */
 export const MASK_SYMBOL_TWEEN_FRAMES = 4;
 /** Mask symbol's one raw rectangle (symbol-local). */
@@ -4661,12 +4664,14 @@ export const MASK_SYMBOL_TWEEN_CONTENT_X = { start: 0, end: 40 };
 export const MASK_SYMBOL_TWEEN_STAGE = { mask: { x: 20, y: 20 }, content: { x: 20, y: 240 } };
 
 /**
- * Builds the Classic-tweened symbol mask fixture: one Graphic definition whose mask instance moves
- * over a static masked rectangle, and one whose masked Graphic content moves under a static mask.
+ * Builds the tweened symbol mask fixture: one Graphic definition whose mask instance moves over a
+ * static masked rectangle, and one whose masked Graphic content moves under a static mask. The
+ * moving layer carries either a Classic span or a sampled Motion span.
  * @param {string} pathURI Exact disposable document URI.
+ * @param {"classic" | "motion"} [kind] Span kind (default `classic`).
  * @returns {string} JSFL expression that creates the fixture and returns its readback rows.
  */
-export function buildSymbolTweenMaskFixtureCode(pathURI) {
+export function buildSymbolTweenMaskFixtureCode(pathURI, kind = "classic") {
     return `(function () {
         var doc = fl.getDocumentDOM();
         if (!doc || doc.pathURI !== ${JSON.stringify(pathURI)}) throw new Error("Unexpected symbol tween mask document");
@@ -4676,7 +4681,9 @@ export function buildSymbolTweenMaskFixtureCode(pathURI) {
         var operationError = null, restoreError = null;
 ${CONTOUR_HELPERS_JS}
 ${MASK_JSFL_HELPERS}
+${kind === "motion" ? MOTION_AUTHORING_JSFL : ""}
         var TAB = String.fromCharCode(9), LF = String.fromCharCode(10);
+        var KIND = ${JSON.stringify(kind)};
         var LAST = ${MASK_SYMBOL_TWEEN_FRAMES - 1};
         var SHAPE = ${JSON.stringify(MASK_SYMBOL_TWEEN_SHAPE)};
         var MASKED = ${JSON.stringify(MASK_SYMBOL_TWEEN_MASKED_RECT)};
@@ -4718,7 +4725,7 @@ ${MASK_JSFL_HELPERS}
             if (!doc.library.addItemToDocument({ x: 0, y: 0 }, itemName)) throw new Error(itemName + " not placed");
             return timeline.layers[layerIndex].frames[0].elements[0];
         }
-        /** Turns one placed instance into a Classic translation span from its current pose.
+        /** Turns one placed instance into a Classic or Motion translation span from its current pose.
          * @param timeline Timeline holding the layer.
          * @param layerIndex Zero-based layer.
          * @param endX End pose x.
@@ -4727,6 +4734,10 @@ ${MASK_JSFL_HELPERS}
          */
         function authorSpan(timeline, layerIndex, endX, endY) {
             timeline.currentLayer = layerIndex;
+            timeline.currentFrame = 0;
+            var startElement = timeline.layers[layerIndex].frames[0].elements[0];
+            var startX = Number(startElement.x), startY = Number(startElement.y);
+            timeline.currentLayer = layerIndex;
             timeline.currentFrame = LAST;
             var endElement = timeline.layers[layerIndex].frames[LAST].elements[0];
             endElement.x = endX;
@@ -4734,8 +4745,16 @@ ${MASK_JSFL_HELPERS}
             timeline.currentLayer = layerIndex;
             timeline.currentFrame = 0;
             doc.selection = [];
-            timeline.createMotionTween(0, LAST);
-            timeline.layers[layerIndex].frames[0].tweenEasing = 0;
+            if (KIND === "motion") {
+                // Motion is sampled per frame; the channels carry translation only.
+                timeline.createMotionObject(0, LAST + 1);
+                authorMotion(timeline, layerIndex,
+                    { Motion_X: [0, endX - startX], Motion_Y: [0, endY - startY] }, 0, LAST);
+            } else {
+                timeline.createMotionTween(0, LAST);
+                timeline.layers[layerIndex].frames[0].tweenEasing = 0;
+            }
+            doc.selectNone();
         }
         /** Adds the mask layer above the masked layer and marks the masked layer.
          * @param timeline Timeline holding the pair.
@@ -4970,12 +4989,13 @@ export function symbolTweenMaskPoses(readback) {
 }
 
 /**
- * Asserts the Classic-tweened symbol mask readback: two four-frame definitions with one mask pair
- * each, a Classic span on the moving layer and its terminal keyframe pose.
+ * Asserts the tweened symbol mask readback: two four-frame definitions with one mask pair each, a
+ * Classic or Motion span on the moving layer and its terminal keyframe pose.
  * @param {string} readback Tab-delimited fixture readback rows.
+ * @param {"classic" | "motion"} [kind] Span kind (default `classic`).
  * @returns {ReturnType<typeof symbolTweenMaskPoses>} Expected windows per case.
  */
-export function assertSymbolTweenMaskReadback(readback) {
+export function assertSymbolTweenMaskReadback(readback, kind = "classic") {
     const rows = readbackRows(readback);
     for (const tag of ["mask", "content"]) {
         const outer = rows("outer").find((row) => row[1] === tag);
@@ -4993,12 +5013,16 @@ export function assertSymbolTweenMaskReadback(readback) {
         assert.ok(span, `${tag}: the moving layer reads a span`);
         assert.equal(span[2], "0", `${tag}: the span starts at frame 0`);
         assert.equal(Number(span[3]), MASK_SYMBOL_TWEEN_FRAMES - 1, `${tag}: the span holds the moving frames`);
-        assert.equal(span[4], "motion", `${tag}: the span is a Classic tween`);
+        assert.equal(span[4], kind === "motion" ? "motion object" : "motion", `${tag}: the span kind reads back`);
         const poses = rows("pose").filter((row) => row[1] === tag);
         const first = poses.find((row) => row[2] === "0");
         const terminal = poses.find((row) => row[2] === String(MASK_SYMBOL_TWEEN_FRAMES - 1));
         assert.ok(first && terminal, `${tag}: both endpoint poses read back`);
-        assert.equal(terminal[6], "none", `${tag}: the terminal keyframe is not a tween frame`);
+        assert.equal(
+            terminal[6],
+            kind === "motion" ? "motion object" : "none",
+            `${tag}: the terminal keyframe reads the span's own tween type`,
+        );
         const expectedStart = tag === "mask" ? MASK_SYMBOL_TWEEN_MASK_X.start : MASK_SYMBOL_TWEEN_CONTENT_X.start;
         const expectedEnd = tag === "mask" ? MASK_SYMBOL_TWEEN_MASK_X.end : MASK_SYMBOL_TWEEN_CONTENT_X.end;
         assert.equal(Number(first[4]), expectedStart, `${tag}: start pose x`);
@@ -5049,9 +5073,11 @@ export function assertSymbolTweenMaskReadback(readback) {
  * and the content-side comp keeps a static mask over its per-frame content.
  * @param {LottieAnimation & { assets?: { id: string, layers: LottieLayer[] }[] }} animation Exported Lottie JSON.
  * @param {ReturnType<typeof symbolTweenMaskPoses>} poses Expected windows per case.
+ * @param {"classic" | "motion"} [kind] Span kind (default `classic`); a Motion mask must advance on
+ *     every frame because its sampled poses, not a stale element matrix, feed the keys.
  * @returns {void}
  */
-export function assertSymbolTweenMaskJson(animation, poses) {
+export function assertSymbolTweenMaskJson(animation, poses, kind = "classic") {
     const last = MASK_SYMBOL_TWEEN_FRAMES - 1;
     const maskAsset = (animation.assets ?? []).find((candidate) => candidate.id === "comp_sym_mask_tween");
     const contentAsset = (animation.assets ?? []).find((candidate) => candidate.id === "comp_sym_content_tween");
@@ -5073,6 +5099,16 @@ export function assertSymbolTweenMaskJson(animation, poses) {
         keys.slice(0, MASK_SYMBOL_TWEEN_FRAMES).every((key) => key.h === 1),
         "the mask keys hold",
     );
+    if (kind === "motion") {
+        // A sampled Motion span advances the window every frame; a stale matrix would repeat frame 0.
+        const leftEdges = keys.slice(0, MASK_SYMBOL_TWEEN_FRAMES).map((key) => pathBounds(key.s[0]).left);
+        for (let index = 1; index < leftEdges.length; index++) {
+            assert.ok(
+                leftEdges[index] > leftEdges[index - 1] + 1,
+                `the Motion mask advances on frame ${index}: ${JSON.stringify(leftEdges)}`,
+            );
+        }
+    }
     // The comp's K row is symbol-local, so the expected window must not carry the stage placement.
     assert.ok(
         sameRect(pathBounds(keys[0].s[0]), quadRect(poses.mask.localStart), 1),
@@ -5097,16 +5133,20 @@ export function assertSymbolTweenMaskJson(animation, poses) {
 }
 
 /**
- * Builds one disposable Canvas document with a Classic-tweened mask instance and a Classic-tweened
- * masked instance inside Graphic definitions, asserts the readback and the exported comps, publishes
- * it and compares the published clip with lottie-web on every frame.
+ * Builds one disposable Canvas document with a Classic- or Motion-tweened mask instance and the same
+ * on the masked instance inside Graphic definitions, asserts the readback and the exported comps,
+ * publishes it and compares the published clip with lottie-web on every frame.
  * @param {MaskContext} ctx Shared scenario context.
  * @param {string} maskDir Mask section evidence directory.
- * @returns {Promise<void>} Resolves when the symbol-tween mask case is recorded.
+ * @param {"classic" | "motion"} [kind] Span kind (default `classic`).
+ * @returns {Promise<void>} Resolves when the tweened symbol mask case is recorded.
  */
-async function runMaskSymbolTweenCase(ctx, maskDir) {
+async function runMaskSymbolTweenCase(ctx, maskDir, kind = "classic") {
     const { runJsfl, runValue, runExportLottie, publishDocument, browserMetadata, logPath } = ctx;
-    const tweenDir = join(maskDir, "symbol-tween");
+    const motion = kind === "motion";
+    const tweenDir = join(maskDir, motion ? "motion-tween" : "symbol-tween");
+    const documentName = motion ? MASK_MOTION_TWEEN_DOCUMENT_NAME : MASK_SYMBOL_TWEEN_DOCUMENT_NAME;
+    const label = motion ? "Motion" : "Classic";
     await Promise.all([
         mkdir(join(tweenDir, "lottie"), { recursive: true }),
         mkdir(join(tweenDir, "lottie-png"), { recursive: true }),
@@ -5114,36 +5154,36 @@ async function runMaskSymbolTweenCase(ctx, maskDir) {
     ]);
     const document = await createSavedHtmlCanvasDocument(
         runJsfl,
-        pathToFileURL(join(tweenDir, `${MASK_SYMBOL_TWEEN_DOCUMENT_NAME}.fla`)).href,
+        pathToFileURL(join(tweenDir, `${documentName}.fla`)).href,
     );
     ctx.maskDocuments.push(document);
     const readback = String(
-        await runValue(buildSymbolTweenMaskFixtureCode(document.pathURI), "create symbol tween mask fixture"),
+        await runValue(buildSymbolTweenMaskFixtureCode(document.pathURI, kind), `create ${label} tween mask fixture`),
     );
     await writeFile(join(tweenDir, "fixture-readback.tsv"), `${readback}\n`);
-    const poses = assertSymbolTweenMaskReadback(readback);
+    const poses = assertSymbolTweenMaskReadback(readback, kind);
     await saveMaskDocument(runValue, document.pathURI);
     const stateBefore = await readLottieDocumentState(runValue, document.pathURI);
     /** @type {ExportResult} */
     const exported = requireToolSuccess(
         await runExportLottie({ outputDir: join(tweenDir, "lottie") }),
-        "export_lottie symbol tween mask",
+        `export_lottie ${label} tween mask`,
     );
-    assert.equal(exported.frameCount, MASK_SYMBOL_TWEEN_FRAMES, "the symbol tween mask fixture exports every frame");
+    assert.equal(exported.frameCount, MASK_SYMBOL_TWEEN_FRAMES, "the tween mask fixture exports every frame");
     assert.ok(
         !exported.diagnostics.some(({ kind }) => kind === "mask"),
-        `the supported symbol tween masks report no mask diagnostic: ${JSON.stringify(exported.diagnostics)}`,
+        `the supported ${label} tween masks report no mask diagnostic: ${JSON.stringify(exported.diagnostics)}`,
     );
     const animationPath = exported.path;
     const animation = JSON.parse(await readFile(animationPath, "utf8"));
-    assertSymbolTweenMaskJson(animation, poses);
+    assertSymbolTweenMaskJson(animation, poses, kind);
     await assertTweenDocumentUnchanged(runValue, document.pathURI, stateBefore);
     const published = requireToolSuccess(
         await publishDocument({ document: document.name }),
-        "publish Canvas symbol tween mask movie",
+        `publish Canvas ${label} tween mask movie`,
     );
     assert.equal(published.ok, true, "Canvas publish did not report ok:true");
-    const htmlPath = join(tweenDir, `${MASK_SYMBOL_TWEEN_DOCUMENT_NAME}.html`);
+    const htmlPath = join(tweenDir, `${documentName}.html`);
     assert.ok(
         (await readFile(htmlPath).catch(() => null)) !== null,
         `publish wrote no HTML beside the FLA: ${htmlPath}`,
@@ -5251,5 +5291,5 @@ async function runMaskSymbolTweenCase(ctx, maskDir) {
             2,
         )}\n`,
     );
-    console.log(`Classic-tweened symbol masks read back, exported and compared (${tweenDir}).`);
+    console.log(`${label}-tweened symbol masks read back, exported and compared (${tweenDir}).`);
 }

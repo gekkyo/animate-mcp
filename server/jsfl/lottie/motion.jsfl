@@ -471,7 +471,6 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to, rangeFrom) {
     try {
         for (var layerIndex = 0; layerIndex < spanTimeline.layers.length; layerIndex++) {
             var layerInfo = spanTimeline.layers[layerIndex];
-            if (layerInfo.layerType === "mask" || layerInfo.layerType === "masked") continue;
             // A range starting inside a span must still sample it: begin at the span's own start.
             var firstFrame = layerInfo.frames[from];
             var scanStart = firstFrame && Number(firstFrame.startFrame) < from ? Number(firstFrame.startFrame) : from;
@@ -502,9 +501,18 @@ function sampleMotionSpans(state, spanTimeline, scope, from, to, rangeFrom) {
                 var layerSpanKey = "$" + scope + "|" + layerIndex;
                 var transformAllowed = !motionSpanDisabled[layerSpanKey];
                 if (motionSpanEnds[layerSpanKey] !== undefined && frameIndex <= motionSpanEnds[layerSpanKey]) {
-                    // A one-frame record at the previous span's end is that span's terminal
-                    // keyframe, already sampled with the span; a longer one is an adjacent span.
-                    if (length === 1) continue;
+                    // A frame at the previous span's end is its terminal keyframe, already sampled:
+                    // Animate lets that record cover the frames it holds, so a longer duration is a
+                    // hold, not a second span. A genuine second span has its own terminal keyframe at
+                    // frameIndex + length (a wire shape Animate does not author).
+                    // A genuine second span has a motion-object frame at its own end whose keyframe
+                    // starts there (a real Animate terminal) or at the span start (the VM's wire
+                    // model, which shares the start record across the span).
+                    var nextKey = layerInfo.frames[frameIndex + length];
+                    var nextStart = nextKey ? Number(nextKey.startFrame) : -1;
+                    var adjacent = !!nextKey && nextKey.tweenType === "motion object" &&
+                        (nextStart === frameIndex + length || nextStart === frameIndex);
+                    if (!adjacent) continue;
                     var previousSpanStart = motionSpanStarts[layerSpanKey];
                     delete motionTransformData[bakeKey(scope, layerIndex, previousSpanStart)];
                     for (var clearFrame = previousSpanStart; clearFrame <= motionSpanEnds[layerSpanKey];

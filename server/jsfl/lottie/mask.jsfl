@@ -18,14 +18,22 @@ function sameMaskPoints(left, right) {
 }
 
 /**
+ * Reads one pose matrix as comparable values.
+ * @param matrix Pose matrix object, or null for identity.
+ * @returns Six values in a,b,c,d,tx,ty order.
+ */
+function maskPoseValues(matrix) {
+    if (!matrix) return [1, 0, 0, 1, 0, 0];
+    return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+}
+
+/**
  * Reads one element matrix as comparable values, treating a missing matrix as identity.
  * @param element Raw shape element.
  * @returns Six values in a,b,c,d,tx,ty order.
  */
 function maskMatrixValues(element) {
-    var matrix = element.matrix;
-    if (!matrix) return [1, 0, 0, 1, 0, 0];
-    return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+    return maskPoseValues(element.matrix);
 }
 
 /**
@@ -88,11 +96,49 @@ function maskSpanAt(spans, frameIndex) {
 }
 
 /**
+ * Reads the sampled Motion pose of one mask-pair frame, or null when the frame is not part of a
+ * sampled Motion span. The sampler records one matrix per span frame through the terminal keyframe;
+ * a hold after the span shares the terminal keyframe's start frame and reads that pose.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param scope Library item name, or an empty string for the stage.
+ * @param layerIndex Zero-based mask or masked layer index.
+ * @param frame Layer frame record.
+ * @param frameIndex Zero-based frame being read.
+ * @returns Pose matrix, or null when the frame has no sampled Motion pose.
+ */
+function maskMotionMatrix(state, scope, layerIndex, frame, frameIndex) {
+    if (!frame) return null;
+    var startFrame = Number(frame.startFrame);
+    var sampled = state.motionMatrices[bakeKey(scope, layerIndex, frameIndex)];
+    if (sampled) return sampled;
+    if (!(startFrame >= 0) || startFrame === frameIndex) return null;
+    // A hold of a Motion span reads the keyframe's own sampled pose.
+    return state.motionMatrices[bakeKey(scope, layerIndex, startFrame)] || null;
+}
+
+/**
+ * Tells whether one mask-pair layer has any sampled Motion pose in the exported range, so a plain
+ * keyframe after the span can be read as content and its pose compared instead of being dropped.
+ * @param state Shared export state owned by export-lottie.jsfl.
+ * @param scope Library item name, or an empty string for the stage.
+ * @param layerIndex Zero-based mask or masked layer index.
+ * @param from First exported frame.
+ * @param to Last exported frame.
+ * @returns True when at least one frame of the layer has a sampled Motion pose.
+ */
+function maskLayerHasMotionPose(state, scope, layerIndex, from, to) {
+    for (var frameIndex = from; frameIndex <= to; frameIndex++) {
+        if (state.motionMatrices[bakeKey(scope, layerIndex, frameIndex)]) return true;
+    }
+    return false;
+}
+
+/**
  * Reads the single element a mask pair holds on one frame.
  * A supported static frame holds one raw shape or one readable single-frame Graphic instance; a
- * Shape span's converted frame holds its contour, and a Classic span's converted frame holds the
- * instance with its interpolated matrix. Any other tween frame or a second element leaves the pair
- * outside the supported subset.
+ * Shape span's converted frame holds its contour, a Classic span's converted frame holds the
+ * instance with its interpolated matrix, and a Motion frame holds its instance with the sampled
+ * pose. Any other tween frame or a second element leaves the pair outside the supported subset.
  * @param frame Frame record.
  * @param frameIndex Zero-based frame being read.
  * @param spans Converted Shape spans of the layer, or null.
@@ -103,10 +149,13 @@ function maskSpanAt(spans, frameIndex) {
  * @param allowInstance Whether a symbol instance may be content at all.
  * @param allowMovieClip Whether a one-frame MovieClip instance is accepted (the mask side only; the
  *     masked content keeps the Graphic rule).
- * @returns `{ element, instance }`, or null when the frame is outside the subset.
+ * @param motionPose Sampled Motion pose of this frame, or null outside a sampled Motion span.
+ * @param motionLayer Whether the layer has any sampled Motion pose in the exported range.
+ * @returns `{ element, instance, matrix }` (matrix is the pose override, or null), or null when the
+ *     frame is outside the subset.
  */
 function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeedsSpan, layerFrames, allowInstance,
-    allowMovieClip) {
+    allowMovieClip, motionPose, motionLayer) {
     if (!frame) return null;
     var elements = frame.elements;
     if (!elements || elements.length !== 1) return null;
@@ -114,14 +163,24 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     // Mask-side instances are allowed in both scopes; the masked layer's Classic-hold rule plus the
     // span converter's mask-side gate keep masked content on the Graphic rule.
     if (!tweenType || tweenType === "none") {
-        if (isRawShape(element)) return { element: element, instance: false };
+        if (isRawShape(element)) return { element: element, instance: false, matrix: null };
         if (!allowInstance) return null;
         var staticInstance = maskInstanceEligible(element, allowMovieClip);
-        if (staticInstance && (!instanceNeedsSpan ||
+        if (staticInstance && (!instanceNeedsSpan || motionLayer ||
             maskContentHold(classicSpans, layerFrames, Number(frame.startFrame)))) {
-            return { element: staticInstance, instance: true };
+            return { element: staticInstance, instance: true, matrix: null };
         }
         return null;
+    }
+    // A Motion span keeps `element.matrix` at its start pose, so the sampled frame pose replaces it
+    // (probe verification-runs/mask-tween-probe-rerun7-20261130T034003Z). Motion is sampled, never
+    // converted, so an unreadable span stays omitted instead of falling back to the stale matrix.
+    if (tweenType === "motion object") {
+        if (!motionPose) return null;
+        // Only the mask side accepts a MovieClip; masked content keeps the Graphic rule, so the
+        // stage's MovieClip allowance must not leak into a Motion span here.
+        var motionInstance = maskInstanceEligible(element, allowMovieClip && !instanceNeedsSpan);
+        return motionInstance ? { element: motionInstance, instance: true, matrix: motionPose } : null;
     }
     // Shape tween, not Motion/Classic: a Shape span is read from the disposable copy, where
     // conversion makes every span frame its own keyframe with Animate's true intermediate contour
@@ -130,14 +189,14 @@ function maskContentElement(frame, frameIndex, spans, classicSpans, instanceNeed
     if (Number(frame.startFrame) !== frameIndex) return null;
     if (tweenType === "shape") {
         if (!maskSpanAt(spans, frameIndex) || !isRawShape(element)) return null;
-        return { element: element, instance: false };
+        return { element: element, instance: false, matrix: null };
     }
     // A converted Classic keyframe still reports "motion" with its own matrix (probe
     // verification-runs/mask-instance-probe-20261129T090101Z-props); the span record proves the copy
     // converted it rather than the authored frames still holding the start pose.
     if (tweenType === "motion" && maskSpanAt(classicSpans, frameIndex)) {
         var spanInstance = maskInstanceEligible(element, allowMovieClip);
-        return spanInstance ? { element: spanInstance, instance: true } : null;
+        return spanInstance ? { element: spanInstance, instance: true, matrix: null } : null;
     }
     return null;
 }
@@ -325,12 +384,11 @@ function maskInstanceSet(rectangle) {
 }
 
 /**
- * Reads one element matrix as an object, treating a missing matrix as identity.
- * @param element Animate element.
+ * Reads one pose matrix as an object, treating a missing matrix as identity.
+ * @param matrix Pose matrix, or null.
  * @returns Matrix object, or null when a component is unreadable.
  */
-function maskElementMatrix(element) {
-    var matrix = element.matrix;
+function maskPoseMatrix(matrix) {
     if (!matrix) return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
     var names = ["a", "b", "c", "d", "tx", "ty"], parsed = {}, nameIndex, value;
     for (nameIndex = 0; nameIndex < names.length; nameIndex++) {
@@ -339,6 +397,15 @@ function maskElementMatrix(element) {
         parsed[names[nameIndex]] = value;
     }
     return parsed;
+}
+
+/**
+ * Reads one element matrix as an object, treating a missing matrix as identity.
+ * @param element Animate element.
+ * @returns Matrix object, or null when a component is unreadable.
+ */
+function maskElementMatrix(element) {
+    return maskPoseMatrix(element.matrix);
 }
 
 /**
@@ -379,11 +446,12 @@ function maskInstanceShape(state, instance) {
  * the composed contour the mask probe measured (verification-runs/mask-instance-probe-20261129T090101Z-props).
  * @param state Shared export state owned by export-lottie.jsfl.
  * @param instance Symbol instance on the exported frame.
+ * @param poseMatrix Sampled Motion pose to place the instance with, or null for `instance.matrix`.
  * @returns Rectangle record with transformed points, closed/fill kept for a shape row, or null.
  */
-function maskInstanceRectangle(state, instance) {
+function maskInstanceRectangle(state, instance, poseMatrix) {
     var shape = maskInstanceShape(state, instance);
-    var instanceMatrix = maskElementMatrix(instance);
+    var instanceMatrix = poseMatrix ? maskPoseMatrix(poseMatrix) : maskElementMatrix(instance);
     if (!shape || !instanceMatrix) return null;
     var matrix = composeInstanceMatrix(instanceMatrix, shape.matrix);
     if (!matrix) return null;
@@ -426,17 +494,19 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
     if (parent && parent.layerType !== "folder") return null;
     // A converted span is read one keyframe at a time, so its frames may change contour per frame.
     // A Classic instance span is converted in both scopes; a Shape span, whose contour may carry
-    // any straight vertex count, stays stage-only.
+    // any straight vertex count, stays stage-only. A Motion span is sampled in both scopes.
     var spans = isStage ? (state.maskShapeSpans[maskSpanKey(scope, layerIndex)] || null) : null;
     var classicSpans = state.maskClassicSpans[maskSpanKey(scope, layerIndex)] || null;
     var contours = {}, first = null, previous = null, firstInstanceName = null, instanceMask = null;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
         var maskFrame = layer.frames[frameIndex];
-        // A mask layer accepts a static Graphic or one-frame MovieClip instance in either scope, and
-        // a Classic instance span the copy converted in either scope. Evidence:
+        var motionPose = maskMotionMatrix(state, scope, layerIndex, maskFrame, frameIndex);
+        // A mask layer accepts a static Graphic or one-frame MovieClip instance in either scope, a
+        // Classic instance span the copy converted, and a Motion span the sampler read. Evidence:
         // verification-runs/mask-symbol-instance-probe-20261129T235217Z (static) and
-        // verification-runs/mask-tween-probe-rerun7-20261130T034003Z (Classic, both sides).
-        var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null, true, true);
+        // verification-runs/mask-tween-probe-rerun7-20261130T034003Z (Classic and Motion).
+        var maskEntry = maskContentElement(maskFrame, frameIndex, spans, classicSpans, false, null, true, true,
+            motionPose, false);
         if (!maskEntry) return null;
         // The mask keeps one kind and one symbol definition over the whole range.
         if (instanceMask === null) instanceMask = maskEntry.instance;
@@ -451,13 +521,18 @@ function maskContoursFor(state, layers, layerIndex, from, to, isStage, scope) {
         var keyframeIndex = Number(maskFrame.startFrame);
         var span = maskSpanAt(spans, keyframeIndex) || maskSpanAt(classicSpans, keyframeIndex);
         if (!span && maskSpanEndsAt(layer.frames, keyframeIndex, "shape")) span = true;
+        // A Motion span is animated in both scopes; its sampled pose replaced the stale matrix.
+        if (motionPose) span = true;
         // A Classic span inside a symbol is probed for a translation only (Animate's own
         // createMotionTween matrix is identity + tx/ty), so a rotation or scale tween there stays
         // outside the slice; the stage reads any converted pose per frame.
         if (!isStage && span && maskEntry.instance && !isTranslationMatrix(maskEntry.element.matrix)) return null;
+        // A Motion mask is probed for a translation only in both scopes; a rotation or scale span
+        // there (the terminal keyframe included) stays outside the slice.
+        if (motionPose && !isTranslationMatrix(motionPose)) return null;
         var contourSet = null;
         if (maskEntry.instance) {
-            var instanceRectangle = maskInstanceRectangle(state, maskEntry.element);
+            var instanceRectangle = maskInstanceRectangle(state, maskEntry.element, maskEntry.matrix);
             contourSet = instanceRectangle ? maskInstanceSet(instanceRectangle) : null;
         } else {
             // A raw mask keeps every solid fill as an add entry and every interior no-fill contour as
@@ -542,14 +617,16 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
     }
     if (!maskedParent || maskedParent !== layers[maskLayerIndex]) return null;
     var maskedSpans = state.maskClassicSpans[maskSpanKey(scope, maskedLayerIndex)] || null;
+    var maskedMotion = maskLayerHasMotionPose(state, scope, maskedLayerIndex, from, to);
     var contents = null, firstMasked = false, firstMaskedPoints = null, firstMaskedMatrix = null;
     var contentInstance = undefined, contentName = null, contentPose = null, contentTweened = false;
     for (var frameIndex = from; frameIndex <= to; frameIndex++) {
         var maskedFrame = maskedLayer.frames[frameIndex];
-        // A Classic Graphic-content span converts in both scopes; only the stage also accepts a
-        // one-frame MovieClip as masked content.
+        var motionPose = maskMotionMatrix(state, scope, maskedLayerIndex, maskedFrame, frameIndex);
+        // A Classic or Motion Graphic-content span reads in both scopes; only the stage also accepts
+        // a one-frame MovieClip as masked content.
         var maskedEntry = maskContentElement(maskedFrame, frameIndex, null, maskedSpans, true, maskedLayer.frames,
-            true, isStage);
+            true, isStage, motionPose, maskedMotion);
         if (!maskedEntry) return null;
         // The content keeps one kind and, for an instance, one symbol over the range.
         if (contentInstance === undefined) contentInstance = maskedEntry.instance;
@@ -560,26 +637,28 @@ function maskContentPlanFor(state, layers, maskLayerIndex, maskedLayerIndex, con
                 ? String(maskedEntry.element.libraryItem.name) : "";
             if (contentName === null) contentName = maskedInstanceName;
             else if (contentName !== maskedInstanceName) return null;
-            // The converted span owns its frames' poses. Every other instance frame is a static hold:
-            // it must repeat the previous pose, except the terminal keyframe a converted span ends on.
-            var contentRectangle = maskInstanceRectangle(state, maskedEntry.element);
+            // The converted span owns its frames' poses and a Motion span's sampled pose replaces
+            // the stale element matrix. Every other instance frame is a static hold: it must repeat
+            // the previous pose, except the terminal keyframe a converted span ends on.
+            var contentRectangle = maskInstanceRectangle(state, maskedEntry.element, maskedEntry.matrix);
             if (!contentRectangle || instanceAlpha(maskedEntry.element) !== 100) return null;
-            var frameTweened = !!maskSpanAt(maskedSpans, frameIndex) && maskedFrame.tweenType === "motion";
-            // A symbol content span is probed for a translation only, matching the mask side. Its
-            // terminal keyframe and any hold after it name a frame inside the recorded span through
-            // startFrame, so a rotation or scale pose there is rejected too.
+            // A Motion content span is probed for a translation only in both scopes, terminal
+            // keyframe and holds included; a symbol Classic span is likewise symbol-translation only.
+            if (motionPose && !isTranslationMatrix(motionPose)) return null;
             var keyframeTweened = !!maskSpanAt(maskedSpans, Number(maskedFrame.startFrame));
             if (!isStage && keyframeTweened && !isTranslationMatrix(maskedEntry.element.matrix)) return null;
+            var frameTweened = !!motionPose ||
+                (!!maskSpanAt(maskedSpans, frameIndex) && maskedFrame.tweenType === "motion");
+            var contentMatrix = maskedEntry.matrix ? maskPoseValues(maskedEntry.matrix)
+                : maskMatrixValues(maskedEntry.element);
             if (!frameTweened) {
-                var contentMatrix = maskMatrixValues(maskedEntry.element);
-                var terminalAfterTween = contentTweened &&
-                    !!maskSpanAt(maskedSpans, Number(maskedFrame.startFrame));
+                var terminalAfterTween = contentTweened && keyframeTweened;
                 if (contentPose !== null && !terminalAfterTween && !sameMaskMatrix(contentPose, contentMatrix)) {
                     // A pose jump on a plain keyframe is frame-by-frame content, not a moving tween.
                     return null;
                 }
-                contentPose = contentMatrix;
             }
+            contentPose = contentMatrix;
             contentTweened = frameTweened;
             contents = contents || {};
             contents[frameIndex] = contentRectangle;

@@ -411,16 +411,17 @@ function hasTweenInRange(state, sourceTimeline, from, to) {
             var elements = frame ? frame.elements : null;
             if (!elements) continue;
             if (layer.layerType === "mask") {
-                // A stage mask's Shape span and a Classic span on a readable single-frame Graphic or
-                // MovieClip are converted on the disposable copy so every frame carries its own mask
-                // contour; every other mask span stays omitted.
-                if (frame.tweenType === "shape" || maskClassicFrame(frame, true)) found = true;
+                // A mask's Shape span and a Classic or Motion span on a readable single-frame Graphic
+                // or MovieClip need the disposable copy (converted frames, or sampled poses); every
+                // other mask span stays omitted.
+                if (frame.tweenType === "shape" || maskClassicFrame(frame, true) ||
+                    maskMotionFrame(frame, true)) found = true;
                 continue;
             }
             if (layer.layerType === "masked") {
-                // The masked layer's Classic span on a readable single-frame Graphic is the moving
-                // content the mask plan reads from the converted copy; a MovieClip stays omitted.
-                if (maskClassicFrame(frame, false)) found = true;
+                // The masked layer's Classic or Motion span on a readable single-frame Graphic is the
+                // moving content the mask plan reads; a MovieClip stays omitted.
+                if (maskClassicFrame(frame, false) || maskMotionFrame(frame, false)) found = true;
                 continue;
             }
             if (isBakeableTween(frame)) found = true;
@@ -682,13 +683,25 @@ function maskSpanKey(scope, layerIndex) {
 /**
  * Tells whether one mask-pair frame starts a Classic span the export converts.
  * Only a readable single-frame Graphic (or, on the mask layer, MovieClip) instance qualifies; a
- * Shape span stays stage-only and a Motion span is outside the mask slice.
+ * Shape span stays stage-only.
  * @param frame Layer frame record.
  * @param isMaskLayer Whether the layer is the mask layer of its pair.
  * @returns True when the frame starts a convertible Classic mask span.
  */
 function maskClassicFrame(frame, isMaskLayer) {
     return !!frame && frame.tweenType === "motion" && !!maskInstanceFrame(frame, isMaskLayer);
+}
+
+/**
+ * Tells whether one mask-pair frame starts a Motion span the sampler reads.
+ * The same readable single-frame Graphic (or mask-layer MovieClip) target rule applies; a Motion
+ * span is sampled, never converted.
+ * @param frame Layer frame record.
+ * @param isMaskLayer Whether the layer is the mask layer of its pair.
+ * @returns True when the frame starts a supported Motion mask span.
+ */
+function maskMotionFrame(frame, isMaskLayer) {
+    return !!frame && frame.tweenType === "motion object" && !!maskInstanceFrame(frame, isMaskLayer);
 }
 
 /**
@@ -753,10 +766,12 @@ function scanItem(state, item, ancestors, planChildren) {
         var layer = symbolTimeline.layers[layerIndex];
         var layerType = layer.layerType;
         if (layerType === "mask" || layerType === "masked") {
-            // A mask pair's Classic instance span is converted on the copy, so the owning item must
-            // be baked; its content is read as a contour, so the scan does not descend into it.
+            // A mask pair's Classic or Motion span needs the copy (conversion or sampling), so the
+            // owning item must be baked; its content is read as a contour, so the scan stops here.
             for (var maskFrameIndex = 0; maskFrameIndex < symbolTimeline.frameCount; maskFrameIndex++) {
-                if (maskClassicFrame(layer.frames[maskFrameIndex], layerType === "mask")) {
+                var maskSpanFrame = layer.frames[maskFrameIndex];
+                if (maskClassicFrame(maskSpanFrame, layerType === "mask") ||
+                    maskMotionFrame(maskSpanFrame, layerType === "mask")) {
                     tweenItems[key] = item.name;
                     state.plannedTween = true;
                     break;
