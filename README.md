@@ -224,7 +224,7 @@ The operations below are not separate MCP tools; pass them as `name` to `execute
 |  | `edit_tween` | Create tweens and change easing |
 |  | `edit_elements` | Edit or place symbol instances |
 |  | `edit_text` | Add and edit text fields |
-|  | `export_lottie` | Export a timeline or frame range as Lottie (stage masks may cover several masked layers and several mask stacks per scope; a raw-shape mask pair or a single-frame Graphic/one-frame MovieClip instance mask (static, or, for Graphic instances, moved on either pair layer by a Classic conversion or a sampled Motion translation tween; a Classic-tweened one-frame MovieClip mask is live-verified, while a Motion-tweened one-frame MovieClip mask stays VM-only) inside a Graphic/MovieClip definition exports on its shared comp; each mask may be one or more solid contours with holes, static or Shape-tweened, or a Classic- or Motion-tweened single-frame Graphic or one-frame MovieClip instance (inside a symbol definition its definition's one raw shape may hold the same several contours and holes; a multi-contour MovieClip mask instance is live-verified and a stage instance stays single-contour; a MovieClip mask must be visible, filter-free and normal-blend), and each masked layer may hold one raw shape or one Classic- or Motion-tweened single-frame Graphic instance) |
+|  | `export_lottie` (in development) | Export a timeline or frame range as Lottie (beta: shapes, instances, tweens and masks; unsupported parts are reported in `diagnostics`) |
 |  | `convert_to_symbol` | Convert elements to a symbol |
 | Library | `edit_library` | Organize items, find usages, edit AS3 linkage |
 |  | `import_assets` | Import images and audio into the Library |
